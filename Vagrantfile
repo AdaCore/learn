@@ -66,23 +66,17 @@ $frontend = <<-SHELL
   # The script also runs on the host -- `vm_cache_gnat.sh fetch --all` warms
   # the cache before `vagrant up`.
   export LEARN_VM_CACHE_GNAT=/vagrant_cache/gnat
-  gnat_cache=/vagrant/frontend/vm/vm_cache_gnat.sh
+  export LEARN_VM_TOOLCHAIN_ROOT=${path_ada_toolchain_root}
+  gnat_install=/vagrant/frontend/vm/vm_cache_gnat_install.sh
 
   install_toolchain () {
     local tool=$1
     local ver=$2
-    local tarball
-    local tmp
 
     # Invoked via bash rather than directly: the repo has
     # core.fileMode disabled and the script arrives over a vboxsf
     # share, so the executable bit cannot be relied on here.
-    tarball=$(bash ${gnat_cache} fetch "${tool}" "${ver}")
-    # Extract on the VM's own disk, never onto the shared cache folder.
-    tmp=$(mktemp -d)
-    tar xzf "${tarball}" -C "${tmp}"
-    mv "${tmp}"/${tool}-* ${path_ada_toolchain_root}/${tool}/${ver}
-    rm -rf "${tmp}"
+    bash ${gnat_install} "${tool}" "${ver}"
   }
 
   # Install FSF GNAT
@@ -219,23 +213,17 @@ $epub = <<-SHELL
   # The script also runs on the host -- `vm_cache_gnat.sh fetch --all` warms
   # the cache before `vagrant up`.
   export LEARN_VM_CACHE_GNAT=/vagrant_cache/gnat
-  gnat_cache=/vagrant/frontend/vm/vm_cache_gnat.sh
+  export LEARN_VM_TOOLCHAIN_ROOT=${path_ada_toolchain_root}
+  gnat_install=/vagrant/frontend/vm/vm_cache_gnat_install.sh
 
   install_toolchain () {
     local tool=$1
     local ver=$2
-    local tarball
-    local tmp
 
     # Invoked via bash rather than directly: the repo has
     # core.fileMode disabled and the script arrives over a vboxsf
     # share, so the executable bit cannot be relied on here.
-    tarball=$(bash ${gnat_cache} fetch "${tool}" "${ver}")
-    # Extract on the VM's own disk, never onto the shared cache folder.
-    tmp=$(mktemp -d)
-    tar xzf "${tarball}" -C "${tmp}"
-    mv "${tmp}"/${tool}-* ${path_ada_toolchain_root}/${tool}/${ver}
-    rm -rf "${tmp}"
+    bash ${gnat_install} "${tool}" "${ver}"
   }
 
   # Install FSF GNAT
