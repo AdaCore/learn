@@ -29,6 +29,22 @@ buckets:
   does the example get (or keep) a `gnat=`/`gnatprove=`/`gprbuild=` pin to
   whichever version is already known to produce correct output for it.
 
+### Examples that now work
+
+The opposite movement exists too: an example that failed under the old
+toolchain and passes under the candidate -- because it was broken as
+published (the checker reports it, but a hidden chapter is not blocking),
+or because it was pinned to an older version for a failure the candidate
+no longer has. The comparison tells these apart from regressions by the
+checker's own verdict on each side (`change_kind: improvement`, derived
+from `block_checks.json`, which already accounts for what a block expects:
+an `ada-expect-compile-error` block whose build newly succeeds is a
+*regression* of the example's point, not an improvement). An improvement
+is reviewed like any other difference, and the normal decision is
+`ignored_diff`: the example passes from now on, and a pin it carried is
+dropped at apply time like any pin no longer needed. Only prose that
+describes the old failure turns it into a content author's decision.
+
 ## Fixing instead of pinning
 
 A fix is a change to the example's code block only (the lines between the

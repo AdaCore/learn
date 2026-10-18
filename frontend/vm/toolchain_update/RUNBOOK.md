@@ -182,6 +182,29 @@ ref/dut logs under `$RUN_DIR`, then edit `examples.yaml` to set:
 - `ai_reasoning`: a short, concrete justification (what was compared, what
   matched, what didn't)
 
+Start from the record's `change_kind`, which says how the checker's own
+pass/fail verdict moved between the sides (the checker already accounts
+for what a block expects, so an `ada-expect-compile-error` block whose
+build newly *succeeds* counts as failing):
+
+- `output_differs`: the checker is satisfied on both sides; judge the
+  output (addresses, random values, reworded messages are benign). Read
+  the DUT log even so: an `ada-expect-compile-error` block is satisfied
+  by *any* build failure, including a compiler crash ("GNAT BUG
+  DETECTED"), which is a `failed`, not a benign difference.
+- `regression`: passed under REF, fails under DUT; fix the example or let
+  it be pinned (next paragraphs).
+- `improvement`: failed under REF, passes under DUT. The example was
+  broken as published, or pinned for a failure the candidate no longer
+  has, and works now. The verdict is normally `ignored_diff` -- the example
+  passes from now on, and a pin it had is dropped at apply time -- with
+  `ai_reasoning` saying so. The exception is prose that describes the old
+  failure: then say that in the reasoning, since only a content author can
+  decide what the example should show.
+- `still_failing`: fails on both sides, only the failure's output differs;
+  usually `ignored_diff` (nothing changes for the reader), and worth a
+  sentence in the reasoning so the broken example gets noticed.
+
 Then, for every example whose verdict is `failed`, try to **fix the example
 before leaving it to be pinned** (PROCESS.md's "Fixing instead of
 pinning"): read the DUT log and the block's source, and if the cause is a
