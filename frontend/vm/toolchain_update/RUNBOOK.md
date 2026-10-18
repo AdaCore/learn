@@ -123,7 +123,8 @@ python3 $TC/toolchain_update_restore.py \
 Confirm `content/` and `toolchain.ini` are back to their starting state
 (`git status` should show nothing from steps 2–4 left over; the `.ini` is
 edited value by value, so a clean restore leaves no diff) before
-continuing.
+continuing. Run that `git status` on the host: `/vagrant` on the VM is a
+pair of synced folders, not a git checkout.
 
 ## 6. Lint for variable-output candidates
 
@@ -227,6 +228,13 @@ python3 $TC/toolchain_update_fix.py snapshot --examples "$RUN_DIR/examples.yaml"
 python3 $TC/toolchain_update_fix.py check --examples "$RUN_DIR/examples.yaml" --key "<key>" \
   --toolchain-ini "$INI" --dut-gnat "$DUT_GNAT" --dut-gnatprove "$DUT_GNATPROVE" --dut-gprbuild "$DUT_GPRBUILD"
 ```
+
+Find the block that actually holds the faulty code first: the make log's
+`.rst:line` names the block the checker was running, which for a project
+built from several blocks is its *last* block, while the error's file name
+(`<unit>.ads:15:32` in the residual diff) says which block declares that
+unit. Snapshot that block (`--block-line`, below), not the one the log
+names.
 
 Before any of that, decide whether a fix is allowed at all: it is not when
 the example's point is a diagnostic the candidate no longer reports, when
