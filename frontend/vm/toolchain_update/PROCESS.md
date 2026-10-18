@@ -1,0 +1,177 @@
+# The policy, in detail
+
+This file explains exactly what the comparison decides and why a given
+example ends up where it does. For how to actually run an update, see
+[README.md](README.md); for the exact commands, see
+[RUNBOOK.md](RUNBOOK.md).
+
+## What happens to each example
+
+Once REF and DUT have both run, every example's output lands in one of two
+buckets:
+
+- **It matches exactly.** Nothing more to do — the example passes.
+- **It differs at all.** The comparison step never auto-explains a
+  difference on its own — even an obviously benign one, like a printed
+  pointer address or a random number. Every difference is escalated and
+  gets an actual verdict (see "Judgment calls" below): if that verdict is
+  that the difference is expected and benign, the example still ends up
+  passing, recorded as `ignored_diff`; otherwise it's a real failure, and
+  one of two things happens to the example: it is **fixed**, or it is
+  **pinned**. A fix comes first: a newer compiler often rejects something an
+  older one accepted (Ada 2022 syntax it only now checks properly, a formal
+  package actual that needs named notation, a literal function that has to
+  be a primitive), and the right answer to that is a small change to the
+  example's code, not freezing it on an old compiler. The AI session
+  attempts such a fix, checks the changed block under the candidate with
+  the pipeline's own checker, and records it for the reviewer with a diff
+  (see "Fixing instead of pinning" below). Only when no simple fix exists
+  does the example get (or keep) a `gnat=`/`gnatprove=`/`gprbuild=` pin to
+  whichever version is already known to produce correct output for it.
+
+## Fixing instead of pinning
+
+A fix is a change to the example's code block only (the lines between the
+`.. code::` directive and the next paragraph), made by the AI session
+during RUNBOOK.md's step 8 through `toolchain_update_fix.py`: `snapshot`
+records the block's current text, the block is edited, `check` runs the
+pipeline's checker on that one block with the candidate toolchain, and
+`record` stores the fixed text, the diff and the check result in
+`examples.yaml` and sets the first-pass verdict to `fixed`. A fix that does
+not pass the check is not recorded; it is reverted and the example falls
+back to a pin. Prose next to the block that paraphrases an old compiler
+message is not touched; the record carries a note for the reviewer instead.
+
+The check is against the candidate only: if the update goes through, the
+candidate is the default the fixed example runs under; if it is aborted,
+every fix is reverted with everything else (RUNBOOK.md step 9), so nothing
+the old default never saw survives. An example that was pinned before and
+is fixed now loses its pin at apply time like any pin no longer needed.
+
+The reviewer sees the fix next to the REF/DUT output and decides `fixed`
+(accept it; no pin) or anything else, in which case the apply step reverts
+the change before doing whatever that other decision means -- the
+reviewer's decision is what ends up in `content/`, never the attempt.
+
+Each example's record also says which toolchain versions each side
+actually ran under (a block that already carried a pin ran under that pin
+on the REF side and under the candidate on the DUT side, and that matters
+when reading a prove-stage difference), which stages differ
+(`failed_stages`; per stage, `diffs.<stage>.status` is `pass`, `differs`
+or `absent` -- "differs", because a build that used to fail and now
+compiles differs just as much as the reverse), and the block's `:class:`
+values (`classes`), so a reviewer can tell an `ada-expect-compile-error`
+block, which is supposed to fail to build, from one that is not.
+
+## What a pin costs
+
+The checker only accepts a toolchain pin on a `no_button` block. Pinning an
+example that has a `run_button`, `compile_button`, or `prove_button`
+therefore means replacing that button with `no_button`. A `no_button` block
+asks the checker for nothing on its own, so the apply step also adds the
+class the pipeline treats as that button's equivalent (`ada-run` for
+`run_button`, `ada-compile` for `compile_button`, `ada-prove`,
+`ada-prove-flow`, `ada-prove-flow-report-all` or `ada-prove-report-all` for
+the prove buttons) -- the same way every pinned block already in `content/`
+is written. The example keeps building, running and proving in the test
+suite, but stops being interactive on the published page. That is a
+reader-visible regression, which is why the apply step records every such
+block under `applied.interactivity_lost` in `report.yaml` (flagging the
+ones in hidden content) and prints the list at the end, and why the final
+report in RUNBOOK.md's step 12 has to include it. Dropping a pin does not bring a
+button back — nothing records what the block had before it was first
+pinned — so an example whose pin went away keeps `no_button` until someone
+restores a button by hand.
+
+## The variable-output class
+
+`toolchain_update_lint_variable_output.py` flags blocks that likely need
+the `ada-run-expect-variable-output` class — a durable, content-visible
+note from the author that *this* example's run output is known to vary
+(a printed address, a random number, a clock read). The pipeline itself
+does not interpret the class. Within this process, the comparison records
+it per example (`expect_variable_output`) and the review tools show it, so
+whoever decides a run-stage difference knows it was expected all along.
+The class never says *what* varies in a specific comparison; that judgment
+is made fresh every time a difference actually shows up, not looked up from
+anything stored.
+
+## Threshold
+
+The comparison is bounded by a threshold: if too many published examples
+fail, the update is aborted outright — no `toolchain.ini` change, no
+`content/` change, nothing applied. That threshold lives at
+`toolchain_update_compare.py`'s `--threshold-percent` option; run the
+script with `--help` to see the current default. Hidden content is
+reported separately and doesn't count toward it.
+
+`toolchain_update_compare.py` itself counts every unresolved difference as
+a failure, since nothing has been decided about it yet at that point.
+`toolchain_update_recompute_report.py`, run once judgment calls are made
+(see below), brings the threshold check up to date with what was actually
+decided — check the decision only after running it. An example parked as
+"needs investigation" keeps counting as a failure until it is decided, and
+the apply step refuses to run while any example is undecided or parked.
+
+## Judgment calls
+
+Every difference gets an AI first-pass verdict and confidence score.
+Regardless of that confidence, though, it's always sent on to a human for
+the final call. Three tools can do this, all run on your own machine rather
+than the VM: `toolchain_update_review_gui.py` (the primary one),
+`toolchain_update_review_difftool.py` (launches `meld`/`tkdiff`/etc. per
+example if a GUI toolkit isn't wanted), and `toolchain_update_review.py`
+(plain terminal text, the last resort). This is the one point in the whole
+process that always needs you — see README.md's "Where you come in."
+
+Four decisions are possible: `ignored_diff` (benign, the example passes),
+`fixed` (offered only when a fix was recorded for the example: accept the
+change to its code, no pin), `failed` (a real regression; the example gets
+pinned, with the button cost described above, and a recorded fix is
+reverted first), and `needs_investigation` (park it; the example stays
+pending and comes back in the review tools, with the note that was left,
+until it gets one of the others). A recorded `ignored_diff`, `fixed` or
+`failed` is final as far as the tools are concerned; changing one means
+editing `examples.yaml` by hand.
+
+Nothing here is looked up from a stored list of "known" differences —
+recognizing a printed pointer address or a random number is a judgment an
+AI session can make fresh, correctly, every time it comes up, which is
+also why there's no persisted registry of ignorable patterns to maintain
+(and nothing that can drift out of sync with content that moves or
+changes, the way such a registry did when this was tried).
+
+## Checking for a newer version
+
+Before updating, it's worth seeing what's actually available:
+`toolchain_update_check_versions.py` queries the releases of
+`alire-project/GNAT-FSF-builds` (<https://github.com/alire-project/GNAT-FSF-builds/releases>)
+and proposes the latest stable release of each tool (`gnat`, `gnatprove`,
+`gprbuild`), skipping drafts, pre-releases, `-rc`, `-snapshot`, and
+anything not built for `x86_64-linux`.
+[`vm_cache_gnat_fetch.sh`](../vm_cache_gnat_fetch.sh) is what downloads a
+release, and [`vm_cache_gnat_install.sh`](../vm_cache_gnat_install.sh)
+installs it on the VM.
+
+## Switching the default
+
+On the VM, "the default toolchain" is two things that have to agree: the
+`[default_version]` lines in `toolchain.ini`, which the Python pipeline
+reads, and the `/opt/ada/default/<tool>` symlinks, which the VM's `PATH`
+goes through for every block without a pin. Provisioning creates the links
+once; nothing re-points them afterwards on its own. Every step of this
+process that changes the default (the provisional switch to the candidate,
+the restore, and the final bump) goes through
+`toolchain_update_set_default.py`, which does both, and every test run
+starts with `toolchain_update_preflight.py`, which refuses to run if the
+compiler on `PATH` is not the one `toolchain.ini` names.
+
+## Shrinking the toolchain list
+
+Once an update has gone through, the toolchain list can be tidied up:
+`toolchain_update_prune_ini.py` removes a version from `toolchain.ini`'s
+`[toolchains]` once nothing pins it and it isn't the current default, and
+`toolchain_update_vm_cleanup.sh` then removes the now-unlisted installs
+from `/opt/ada` — after checking that none of them is still the target of a
+`default` or `selected` link, in which case it removes nothing and says
+why. Both only run after a successful, applied update.
