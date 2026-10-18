@@ -451,10 +451,14 @@ def main() -> int:
     except (FileNotFoundError, IsADirectoryError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    applied.append({"action": "default_version_bumped", "versions": dut_versions})
+    applied.append({"action": "default_version_bumped", "versions": dut_versions, "ok": True})
 
     report["applied"] = {
         "timestamp": utc_now_iso(),
+        # Every line number below is the one recorded before this run's
+        # edits (the same numbers examples.yaml and the unpin manifest use);
+        # the run's line_shifts.yaml says how far each has moved since.
+        "line_numbers": "as recorded before this run's edits; see line_shifts.yaml",
         "changes": applied,
         "interactivity_lost": interactivity_lost,
     }
@@ -470,6 +474,9 @@ def main() -> int:
             print(f"  - {item['project']} ({item['rst_file']}:{item['line']})")
 
     failed_changes = [c for c in applied if c.get("ok") is False]
+    print("\n(Line numbers above and in the report are those recorded before this run's "
+          "edits; after inserted lines, a block may now sit a few lines further down -- "
+          "the run's line_shifts.yaml records every shift.)")
     print(f"\nApplied {len(applied) - len(failed_changes)} change(s)"
           + (f"; {len(failed_changes)} could not be applied (see the warnings above)"
              if failed_changes else "")
