@@ -175,12 +175,15 @@ fills them in: for each example with `disposition: escalated_to_human` and
 that newly succeeds there is the regression), its `ref_toolchain`/
 `dut_toolchain` (which versions each side actually ran under; a `selected`
 entry means a pin), its `expect_variable_output` flag, and the referenced
-ref/dut logs under `$RUN_DIR`, then edit `examples.yaml` to set:
+ref/dut logs under `$RUN_DIR`, then record the verdict (this writes
+`examples.yaml` the same atomic way every other script does; don't edit
+the file by hand):
 
-- `ai_verdict`: `ignored_diff` or `failed`
-- `ai_confidence`: 0.0-1.0
-- `ai_reasoning`: a short, concrete justification (what was compared, what
-  matched, what didn't)
+```bash
+python3 $TC/toolchain_update_fix.py verdict --examples "$RUN_DIR/examples.yaml" --key "<key>" \
+  --verdict ignored_diff|failed --confidence <0.0-1.0> \
+  --reasoning "<short, concrete: what was compared, what matched, what didn't>"
+```
 
 Start from the record's `change_kind`, which says how the checker's own
 pass/fail verdict moved between the sides (the checker already accounts
@@ -236,7 +239,9 @@ python3 $TC/toolchain_update_fix.py record --examples "$RUN_DIR/examples.yaml" -
   --description "<what changed and why>" [--note-for-reviewer "<e.g. prose that quotes the old message>"]
 ```
 
-which sets the verdict to `fixed` and keeps the diff for the reviewer. If
+which sets the verdict to `fixed` (`--confidence`, default 0.9), keeps the
+diff for the reviewer, and appends the earlier first-pass analysis to the
+reasoning rather than replacing it. If
 no simple fix works, put the block back and leave the verdict at `failed`
 (the example will be pinned):
 
