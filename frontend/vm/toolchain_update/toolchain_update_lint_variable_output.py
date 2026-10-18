@@ -16,7 +16,10 @@ constructs known to produce output that changes from one run to the next:
 - ``Ada.Numerics.Float_Random`` / ``Discrete_Random`` (see
   content/courses/intro-to-ada/chapters/standard_library_numerics.rst)
 - a ``Clock`` read from ``Ada.Calendar`` / ``Ada.Real_Time``
-- ``Ada.Task_Identification`` image of a task
+- ``Ada.Task_Identification`` image of a task, or ``'Image`` of a task
+  object or task type
+- ``'Image`` of an array of access values
+- in a C block, ``printf`` with a ``%p`` conversion
 - output written from more than one task at once (two task bodies that
   print, or a task body and the main program both printing; also a task
   *type* whose body prints, since such a type exists to be instantiated
@@ -70,18 +73,38 @@ IDENT = r"[A-Za-z]\w*"
 ACCESS_TYPE_DECL_RE = re.compile(
     rf"\btype\s+({IDENT})\s+is\s+(?:not\s+null\s+)?access\b", re.IGNORECASE)
 ACCESS_OBJECT_DECL_RE = re.compile(
-    rf"\b({IDENT}(?:\s*,\s*{IDENT})*)\s*:\s*(?:aliased\s+)?(?:constant\s+)?(?:not\s+null\s+)?access\b",
+    rf"\b({IDENT}(?:\s*,\s*{IDENT})*)[ \t]*:[ \t]*(?:aliased\s+)?(?:constant\s+)?(?:not\s+null\s+)?access\b",
     re.IGNORECASE)
 OBJECT_DECL_RE = re.compile(
-    rf"\b({IDENT}(?:\s*,\s*{IDENT})*)\s*:\s*(?:aliased\s+)?(?:constant\s+)?(?:not\s+null\s+)?({IDENT})\b",
+    rf"\b({IDENT}(?:\s*,\s*{IDENT})*)[ \t]*:[ \t]*(?:aliased\s+)?(?:constant\s+)?(?:not\s+null\s+)?({IDENT})\b",
     re.IGNORECASE)
 OUTPUT_LINE_RE = re.compile(r"\bPut(?:_Line)?\b|'Image\b|'Img\b", re.IGNORECASE)
 
 
+ACCESS_ARRAY_TYPE_DECL_RE = re.compile(
+    rf"\btype\s+({IDENT})\s+is\s+array\b[^;]*?\bof\s+(?:not\s+null\s+)?access\b", re.IGNORECASE | re.DOTALL)
+ACCESS_ARRAY_OBJECT_DECL_RE = re.compile(
+    rf"\b({IDENT}(?:\s*,\s*{IDENT})*)[ \t]*:[ \t]*(?:aliased\s+)?(?:constant\s+)?array\b[^;]*?\bof\s+(?:not\s+null\s+)?access\b",
+    re.IGNORECASE | re.DOTALL)
+ARRAY_OF_NAMED_TYPE_DECL_RE = re.compile(
+    rf"\btype\s+({IDENT})\s+is\s+array\b[^;]*?\bof\s+(?:not\s+null\s+)?({IDENT})\s*;", re.IGNORECASE | re.DOTALL)
+TASK_OBJECT_DECL_RE = re.compile(
+    rf"\b({IDENT}(?:\s*,\s*{IDENT})*)[ \t]*:[ \t]*({IDENT})\s*;", re.IGNORECASE)
+
+
 def access_image_printed(text: str) -> bool:
-    """``X'Image`` where X is an access object, or ``T'Image (...)`` for an access type T."""
+    """``X'Image`` where X is an access object (or an array of access
+    values), or ``T'Image (...)`` for an access type T."""
     access_types = {m.group(1).lower() for m in ACCESS_TYPE_DECL_RE.finditer(text)}
+    access_types |= {m.group(1).lower() for m in ACCESS_ARRAY_TYPE_DECL_RE.finditer(text)}
+    # An array type whose component type is itself an access type (named,
+    # not spelled with the `access` keyword): its objects print addresses.
+    for m in ARRAY_OF_NAMED_TYPE_DECL_RE.finditer(text):
+        if m.group(2).lower() in access_types:
+            access_types.add(m.group(1).lower())
     access_objects: set[str] = set()
+    for m in ACCESS_ARRAY_OBJECT_DECL_RE.finditer(text):
+        access_objects.update(n.strip().lower() for n in m.group(1).split(","))
     for m in ACCESS_OBJECT_DECL_RE.finditer(text):
         access_objects.update(n.strip().lower() for n in m.group(1).split(","))
     for m in OBJECT_DECL_RE.finditer(text):
@@ -110,6 +133,26 @@ def clock_read(text: str) -> bool:
 def task_id_printed(text: str) -> bool:
     return (re.search(r"\bAda\.Task_Identification\b", text) is not None
             and re.search(r"\bImage\b", text) is not None)
+
+
+def task_image_printed(text: str) -> bool:
+    """``T'Image`` where T is a task object or task type (prints an
+    address-like identity)."""
+    task_types = {m.group(1).lower()
+                  for m in re.finditer(rf"\btask\s+type\s+({IDENT})", text, re.IGNORECASE)}
+    task_objects = {m.group(1).lower()
+                    for m in re.finditer(rf"\btask\s+({IDENT})\s*(?:;|is\b)", text, re.IGNORECASE)
+                    if m.group(1).lower() not in ("type", "body")}
+    for m in TASK_OBJECT_DECL_RE.finditer(text):
+        if m.group(2).lower() in task_types:
+            task_objects.update(n.strip().lower() for n in m.group(1).split(","))
+    return any(m.group(1).lower() in task_objects | task_types
+               for m in re.finditer(rf"\b({IDENT})'Image\b", text, re.IGNORECASE))
+
+
+def c_pointer_printed(text: str) -> bool:
+    """A C ``printf`` family call with a ``%p`` conversion."""
+    return re.search(r"\bprintf\s*\([^;]*%p", text) is not None
 
 
 TASK_BODY_RE = re.compile(r"^\s*task\s+body\s+(\w+)\s+is\b", re.IGNORECASE | re.MULTILINE)
@@ -150,7 +193,14 @@ CONSTRUCTS = [
      lambda t: re.search(r"Ada\.Numerics\.(Float_Random|Discrete_Random)\b", t) is not None),
     ("Ada.Calendar / Ada.Real_Time clock read", clock_read),
     ("Ada.Task_Identification image", task_id_printed),
+    ("'Image of a task", task_image_printed),
     ("output from more than one task (interleaving)", task_output_interleaved),
+]
+
+# Heuristics for C blocks: the pipeline runs C examples too, and a printed
+# pointer varies just like an Ada address does.
+C_CONSTRUCTS = [
+    ("pointer printed with %p", c_pointer_printed),
 ]
 
 
@@ -173,8 +223,17 @@ def find_rst_files(content_dir: str) -> list[str]:
     )
 
 
-def matching_constructs(text: str) -> list[str]:
-    return [label for label, predicate in CONSTRUCTS if predicate(text)]
+COMMENT_RE = re.compile(r"--[^\n]*")
+
+
+def matching_constructs(text: str, language: str = "ada") -> list[str]:
+    """The rules see the code without its comments: a comment ending in a
+    colon followed by a declaration on the next line read as a declaration
+    of the comment's last word, which hid the real one."""
+    if language == "ada":
+        text = COMMENT_RE.sub("", text)
+    rules = CONSTRUCTS if language == "ada" else C_CONSTRUCTS
+    return [label for label, predicate in rules if predicate(text)]
 
 
 def lint_file(rst_file: str) -> list[Finding]:
@@ -189,13 +248,13 @@ def lint_file(rst_file: str) -> list[Finding]:
     for block in rst_blocks.Block.get_blocks_from_rst(rst_file, source):
         if not isinstance(block, rst_blocks.CodeBlock):
             continue
-        if block.language != "ada":
+        if block.language not in ("ada", "c"):
             continue
         project_texts.setdefault(block.project, []).append(block.text)
         if not block.run_it:
-            continue  # the lint is about *runtime* output, so only ada-run examples qualify
+            continue  # the lint is about *runtime* output, so only run examples qualify
 
-        constructs = matching_constructs("\n".join(project_texts[block.project]))
+        constructs = matching_constructs("\n".join(project_texts[block.project]), block.language)
         has_class = VARIABLE_OUTPUT_CLASS in block.classes
         if not constructs and not has_class:
             continue
