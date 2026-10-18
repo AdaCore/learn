@@ -188,7 +188,10 @@ def record_example(example: dict, ledger: EditLedger, run_dir: str, description:
     judgment = example["judgment"]
     judgment["ai_verdict"] = "fixed"
     judgment["ai_confidence"] = confidence
-    judgment["ai_reasoning"] = f"Fixed: {description}"
+    # The first-pass analysis of the difference is kept; the fix is a
+    # consequence of it, not a replacement for it.
+    earlier = (judgment.get("ai_reasoning") or "").strip()
+    judgment["ai_reasoning"] = f"Fixed: {description}" + (f" (Analysis: {earlier})" if earlier else "")
     print(f"recorded fix for {example_label(example)} ({len(original)} -> {len(fixed)} lines); "
           f"first-pass verdict set to 'fixed'. It still goes to review.")
 
