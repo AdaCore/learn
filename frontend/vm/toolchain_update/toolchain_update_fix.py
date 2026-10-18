@@ -215,6 +215,7 @@ def revert_example(example: dict, ledger: EditLedger) -> tuple[bool, str | None]
     if fix.get("fixed_lines") is not None:
         ledger.record(rst_file, fixed_block_location(example)[1],
                       len(fix["original_lines"]) - len(current), "fix reverted")
+    had_fix = fix.get("fixed_lines") is not None
     fix["reverted"] = True
     fix["reverted_timestamp"] = utc_now_iso()
     if example["judgment"].get("ai_verdict") == "fixed":
@@ -226,7 +227,11 @@ def revert_example(example: dict, ledger: EditLedger) -> tuple[bool, str | None]
     # reviewed-and-accepted fix is being reverted by an aborted update.
     if example.get("status") == "fixed":
         example["status"] = "failed"
-    print(f"reverted the fix of {example_label(example)} ({rst_file}:{start + 1})")
+    if had_fix:
+        print(f"reverted the fix of {example_label(example)} ({rst_file}:{start + 1})")
+    else:
+        print(f"restored the snapshot of {example_label(example)} ({rst_file}:{start + 1}); "
+              f"no fix had been recorded")
     return True, None
 
 
