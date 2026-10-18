@@ -228,6 +228,14 @@ python3 $TC/toolchain_update_fix.py check --examples "$RUN_DIR/examples.yaml" --
   --toolchain-ini "$INI" --dut-gnat "$DUT_GNAT" --dut-gnatprove "$DUT_GNATPROVE" --dut-gprbuild "$DUT_GPRBUILD"
 ```
 
+Before any of that, decide whether a fix is allowed at all: it is not when
+the example's point is a diagnostic the candidate no longer reports, when
+the prose would have to change to stay true, or when the change would alter
+what the example shows (PROCESS.md's "Fixing instead of pinning" lists the
+cases). Then the verdict stays `failed` -- the example is pinned to the
+older toolchain, exactly as published -- and `ai_reasoning` says what a
+content author would have to decide. Never edit prose.
+
 `check` runs the pipeline's own checker on the example's block with the
 candidate toolchain -- on a scratch copy of the file holding that block
 and the earlier blocks of the same project it is built from -- and prints
@@ -241,12 +249,14 @@ says it shows:
 
 ```bash
 python3 $TC/toolchain_update_fix.py record --examples "$RUN_DIR/examples.yaml" --key "<key>" \
-  --description "<what changed and why>" [--note-for-reviewer "<e.g. prose that quotes the old message>"]
+  --description "<what changed and why>" [--note-for-reviewer "<anything the reviewer should weigh>"]
 ```
 
 which sets the verdict to `fixed` (`--confidence`, default 0.9), keeps the
 diff for the reviewer, and appends the earlier first-pass analysis to the
-reasoning rather than replacing it. If
+reasoning rather than replacing it. (If
+writing the note makes you realize the prose would have to change, that is
+the signal to `revert` and pin instead.) If
 no simple fix works, put the block back and leave the verdict at `failed`
 (the example will be pinned):
 

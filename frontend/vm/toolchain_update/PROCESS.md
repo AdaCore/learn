@@ -62,8 +62,36 @@ pipeline's checker on that one block with the candidate toolchain, and
 `record` stores the fixed text, the diff and the check result in
 `examples.yaml` and sets the first-pass verdict to `fixed`. A fix that does
 not pass the check is not recorded; it is reverted and the example falls
-back to a pin. Prose next to the block that paraphrases an old compiler
-message is not touched; the record carries a note for the reviewer instead.
+back to a pin.
+
+A fix is only acceptable when the prose around the block stays correct
+word for word. The prose is the course; the code block illustrates it, and
+rewriting the illustration so that the text no longer matches it is not a
+fix. So an example is **pinned, not fixed**, whenever:
+
+- its point is a diagnostic (a compile error, a flow or proof message, a
+  runtime failure) that the candidate no longer produces -- no code change
+  brings back an error the compiler has stopped reporting, and the prose
+  describing that error has to stay as it is until a content author
+  rewrites the example;
+- the change would need the prose to be updated to stay true (it names a
+  construct, a declaration place, or a message that the fix changes), or
+  the prose quotes or paraphrases the old compiler message;
+- the change would alter what the example demonstrates: an annotation the
+  prose does not explain, a workaround that is not the idiom being taught,
+  or a restructuring that changes what the reader is shown. Moving a
+  declaration without changing it (into a package, so that a function is a
+  primitive) keeps the demonstration and is allowed; replacing the
+  construct the prose talks about is not. The test is always the same:
+  does the prose still describe the block as it now reads?
+
+In every such case the pin keeps the example exactly as published, under
+the older toolchain, and the fix record's note (or the review note) says
+what a content author would have to decide later. A fix that keeps the
+prose true -- a named association where the Ada reference manual requires
+one, a declaration moved so that it is a primitive, an initialization the
+prover asks for and the text does not contradict -- is what this path is
+for.
 
 The check is against the candidate only: if the update goes through, the
 candidate is the default the fixed example runs under; if it is aborted,
