@@ -40,11 +40,19 @@ Two outcomes per example at this step:
   ``pass``, ``differs`` or ``absent`` -- "differs" and not "failed", because
   a difference says nothing about which side succeeded: a build that used
   to fail and now compiles differs just as much as the reverse. The
-  stages that differ are also listed flat under ``failed_stages``, the
+  stages that differ are also listed flat under ``failed_stages``. A stage
+  whose log exists on one side only (the other side never ran it, e.g. a
+  run after a build that newly fails) is ``differs`` with a ``reason`` and
+  only that side's log path, and no ``residual_diff``. The
   block's ``:class:`` values under ``classes`` (an
   ``ada-expect-compile-error`` block is *supposed* to fail to build), and
   every log path is absolute, as seen from the machine the comparison
-  ran on, so the host-side review tools can translate it. This script does not itself render one --
+  ran on, so the host-side review tools can translate it. ``change_kind``
+  says how the checker's own verdict (``block_checks.json``, which already
+  accounts for what the block expects) moved between the sides:
+  ``regression``, ``improvement`` (failed under REF, passes under DUT --
+  a previously broken or needlessly pinned example), ``output_differs``,
+  ``still_failing`` or ``unknown``; see ``change_kind()``. This script does not itself render one --
   producing ``ai_verdict``/``ai_confidence``/``ai_reasoning`` is deliberately
   left to whatever is running this step (an AI session following
   RUNBOOK.md, which can recognize a known-benign shape -- a printed pointer
@@ -86,6 +94,7 @@ import argparse
 import difflib
 import fnmatch
 import glob
+import json
 import os
 import sys
 
@@ -216,8 +225,46 @@ def find_checked_blocks(run_root: str) -> dict[str, dict]:
                     tool: list(getattr(block, f"{tool}_version")) for tool in TOOLS
                 },
                 "classes": list(block.classes or []),
+                # The checker's own verdict for the block on this side, read
+                # from block_checks.json: status_ok already folds in what
+                # the block *expects* (an ada-expect-compile-error block
+                # whose build fails is ok; one whose build succeeds is not).
+                "check_ok": _check_status(block_dir),
             }
     return mapping
+
+
+def _check_status(block_dir: str) -> bool | None:
+    path = os.path.join(block_dir, rst_constants.BLOCK_CHECKS_FILENAME)
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return bool(json.load(f).get("status_ok"))
+    except (OSError, ValueError):
+        return None
+
+
+def change_kind(ref_ok: bool | None, dut_ok: bool | None) -> str:
+    """How the checker's verdict moved between the two sides.
+
+    ``regression``: passed under REF, fails under DUT. ``improvement``:
+    failed under REF, passes under DUT -- an example that was broken as
+    published (or pinned for a failure that the candidate no longer has)
+    and now works; the diff is good news, not a regression, unless the
+    prose describes the old failure. ``output_differs``: the checker is
+    satisfied on both sides and only the recorded output differs (the usual
+    case: addresses, reworded messages). ``still_failing``: the checker
+    fails on both sides and the output differs. ``unknown``: no checker
+    record on at least one side.
+    """
+    if ref_ok is None or dut_ok is None:
+        return "unknown"
+    if ref_ok and not dut_ok:
+        return "regression"
+    if not ref_ok and dut_ok:
+        return "improvement"
+    return "output_differs" if ref_ok else "still_failing"
 
 
 def read_log(project_dir: str, log_name: str) -> list[str] | None:
@@ -282,10 +329,16 @@ def compare_block(key: str, info: dict, ref_info: dict | None, dut_info: dict | 
     first_failed_stage = failed_stages[0] if failed_stages else None
 
     status = "failed" if failed_stages else "pass"
+    ref_ok = ref_info.get("check_ok") if ref_info else None
+    dut_ok = dut_info.get("check_ok") if dut_info else None
+    kind = change_kind(ref_ok, dut_ok) if failed_stages else None
     record = {
         "key": info["key"], "project": project, "rst_file": rst_file, "line": line,
         "status": status, "hidden": hidden,
         "failed_stages": failed_stages,
+        "change_kind": kind,
+        "ref_check_ok": ref_ok,
+        "dut_check_ok": dut_ok,
         "classes": sorted(classes),
         "ref_toolchain": ref_info["toolchain"] if ref_info else None,
         "dut_toolchain": dut_info["toolchain"] if dut_info else None,
@@ -298,6 +351,20 @@ def compare_block(key: str, info: dict, ref_info: dict | None, dut_info: dict | 
             " This block carries the ada-run-expect-variable-output class, so a "
             "run-stage difference was expected by the content author; check that "
             "the difference is of that kind and nothing more." if expect_variable else "")
+        kind_hint = {
+            "regression": " The checker passed this block under REF and fails it under DUT: "
+                          "a regression, to be fixed in the example or pinned.",
+            "improvement": " The checker FAILED this block under REF and passes it under DUT: "
+                           "the example was broken (or pinned for a failure the candidate no "
+                           "longer has) and now works. That is normally 'ignored_diff' -- the "
+                           "example passes from now on, and a pin it had is dropped -- unless "
+                           "the prose describes the old failure, in which case a content "
+                           "author has to decide.",
+            "still_failing": " The checker fails this block on both sides; only the output of "
+                             "the failure differs.",
+            "output_differs": "",
+            "unknown": " (No checker record on one side; the kind of change is unknown.)",
+        }[kind]
         record["disposition"] = "escalated_to_human"
         record["judgment"] = {
             "ai_verdict": None,
@@ -314,9 +381,10 @@ def compare_block(key: str, info: dict, ref_info: dict | None, dut_info: dict | 
                     f"Apply step then pins the REF version for this block, which also "
                     f"replaces any button on it with no_button (the checker only allows "
                     f"pins on no_button blocks), so the example stops being interactive "
-                    f"on the published page. Or park it as 'needs investigation'; it "
-                    f"stays pending until decided."
-                    + variable_hint
+                    f"on the published page. If a fix to the example's code was recorded "
+                    f"(shown above the instructions), 'fixed' accepts it instead of a pin. "
+                    f"Or park it as 'needs investigation'; it stays pending until decided."
+                    + kind_hint + variable_hint
                 ),
                 "reviewer": None,
                 "decision": None,
@@ -407,9 +475,14 @@ def main() -> int:
         print(f"hidden: {counts_line(s['hidden'])} (not counted toward the decision)")
     total_failed = ps["failed"] + s["hidden"]["failed"]
     if total_failed:
-        print(f"{total_failed} example(s) need review -- see RUNBOOK.md's Review step, "
-              f"then run toolchain_update_recompute_report.py before checking the "
-              f"decision again.")
+        kinds: dict[str, int] = {}
+        for e in examples:
+            if e.get("change_kind"):
+                kinds[e["change_kind"]] = kinds.get(e["change_kind"], 0) + 1
+        print("by kind of change: " + ", ".join(f"{k} {n}" for k, n in sorted(kinds.items())))
+        print(f"{total_failed} example(s) need review -- see RUNBOOK.md's step 8, "
+              f"then run toolchain_update_recompute_report.py (step 9) before checking "
+              f"the decision again.")
 
     return 0
 

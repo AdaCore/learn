@@ -36,7 +36,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (  # noqa: E402
-    atomic_write_yaml, example_label, fix_summary, load_yaml, pending_examples,
+    atomic_write_yaml, change_summary, example_label, fix_summary, load_yaml, pending_examples,
     prior_investigation_note, prompt_decision, record_review_decision, toolchain_summary,
 )
 
@@ -45,6 +45,8 @@ def print_example(e: dict) -> None:
     print("\n" + "=" * 72)
     print(f"Project: {example_label(e)}")
     print(f"Toolchains: {toolchain_summary(e)}")
+    if change_summary(e):
+        print(change_summary(e))
     if e.get("expect_variable_output"):
         print("Note: this block carries ada-run-expect-variable-output (run output expected to vary)")
     prior = prior_investigation_note(e)

@@ -44,7 +44,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (  # noqa: E402
-    DECISIONS, DECISION_LABELS, atomic_write_yaml, decisions_for, example_label, fix_summary,
+    DECISIONS, DECISION_LABELS, atomic_write_yaml, change_summary, decisions_for, example_label,
+    fix_summary,
     load_yaml, pending_examples, prior_investigation_note, read_full_log,
     record_review_decision, repo_root, toolchain_summary, vm_path_to_host,
 )
@@ -438,7 +439,8 @@ class ReviewWindow(QMainWindow):
 
         self.project_name_label.setText(e["project"])
         self.project_path_label.setText(
-            f"{e.get('rst_file')}:{e.get('line')}\n{toolchain_summary(e)}")
+            f"{e.get('rst_file')}:{e.get('line')}\n{toolchain_summary(e)}"
+            + (f"\n{change_summary(e)}" if change_summary(e) else ""))
 
         jr = e.get("judgment", {})
         self.ai_card.set_assessment(
