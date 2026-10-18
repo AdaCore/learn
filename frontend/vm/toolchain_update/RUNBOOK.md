@@ -185,6 +185,11 @@ python3 $TC/toolchain_update_fix.py verdict --examples "$RUN_DIR/examples.yaml" 
   --reasoning "<short, concrete: what was compared, what matched, what didn't>"
 ```
 
+For a pinned block, "REF" means the version it was pinned to, not the old
+default (`ref_toolchain` shows `selected`). A pinned block decided
+`ignored_diff` (or `fixed`) loses its pin at apply time -- that is the
+point of running it unpinned under the candidate.
+
 Start from the record's `change_kind`, which says how the checker's own
 pass/fail verdict moved between the sides (the checker already accounts
 for what a block expects, so an `ada-expect-compile-error` block whose
@@ -361,9 +366,16 @@ bash $TC/toolchain_update_vm_cleanup.sh
 **Stop here and present the final report to whoever asked for this update**
 before deleting anything: whether the update succeeded (`$RUN_DIR/report.yaml`'s
 `summary.decision`), the published/hidden pass-fail counts, which examples
-got a new or dropped pin and which lost their button, published or hidden
-(`$RUN_DIR/report.yaml`'s `applied` section), and the toolchain versions
-the dry run above says it would remove. Ask explicitly whether they're ready for the cleanup to run --
+got a new or dropped pin, which kept one (`pin_retained`: a pinned example
+that still fails under the candidate), which were fixed instead, and which
+lost their button, published or hidden (`$RUN_DIR/report.yaml`'s `applied`
+section), and the toolchain versions the dry run above says it would
+remove. Two things to say in that report: every line number in `applied`
+is the one recorded *before* this run's edits (an inserted `:class:` line
+or a fix moves later blocks; `$RUN_DIR/line_shifts.yaml` has every shift);
+and a new pin names every tool whose version differed between the runs
+(PROCESS.md's "What a pin costs"), so a build or prove regression also
+pins gprbuild, which keeps that gprbuild version installed. Ask explicitly whether they're ready for the cleanup to run --
 this is the one point in the whole process where stopping to ask genuinely
 matters, since it's the only step that deletes something.
 

@@ -29,6 +29,13 @@ buckets:
   does the example get (or keep) a `gnat=`/`gnatprove=`/`gprbuild=` pin to
   whichever version is already known to produce correct output for it.
 
+A block that already carried a pin runs under that pin on the REF side and
+under the candidate on the DUT side (step 2 removes every pin for the DUT
+run). If the two agree, or differ only benignly (`ignored_diff`), or the
+example is fixed, the pin has served its purpose and is dropped at apply
+time; only a pin whose example still fails under the candidate is kept
+(`pin_retained`).
+
 ### Examples that now work
 
 The opposite movement exists too: an example that failed under the old
@@ -90,7 +97,11 @@ class the pipeline treats as that button's equivalent (`ada-run` for
 `ada-prove-flow`, `ada-prove-flow-report-all` or `ada-prove-report-all` for
 the prove buttons) -- the same way every pinned block already in `content/`
 is written. The example keeps building, running and proving in the test
-suite, but stops being interactive on the published page. That is a
+suite, but stops being interactive on the published page. A new pin names
+every tool whose version differed between the two runs, to the versions
+the REF side actually ran under: a regression seen at the build or prove
+stage cannot be attributed to one tool from the outside, so all three are
+frozen together, which also keeps that gprbuild version installed. That is a
 reader-visible regression, which is why the apply step records every such
 block under `applied.interactivity_lost` in `report.yaml` (flagging the
 ones in hidden content) and prints the list at the end, and why the final
