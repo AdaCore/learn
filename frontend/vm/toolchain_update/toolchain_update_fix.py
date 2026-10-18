@@ -40,6 +40,12 @@ reversible exactly like a pin decision:
     fallback is ``revert`` followed by a pin. The lines the fix added or
     removed go into the run's edit ledger (see ``_common.EditLedger``), so
     every later line number in the same file still finds its block.
+``verdict``
+    Writes the first-pass verdict (``ai_verdict``/``ai_confidence``/
+    ``ai_reasoning``) of one example, through the same atomic write every
+    other script uses, so the AI session never edits ``examples.yaml`` by
+    hand. Where a difference is benign or a regression that will not be
+    fixed, this is the only step 8 command an example needs.
 ``revert``
     Puts the snapshot back, for one example or for every recorded fix
     (``--all``): a reviewer who decides ``failed`` instead of ``fixed``
@@ -58,6 +64,8 @@ Usage (on the VM, from the repository root, venv active):
     toolchain_update_fix.py record   --examples E --key K --description TEXT \\
         [--note-for-reviewer TEXT] [--confidence 0.9]
     toolchain_update_fix.py revert   --examples E (--key K | --all)
+    toolchain_update_fix.py verdict  --examples E --key K --verdict ignored_diff|failed \\
+        --confidence 0.9 --reasoning TEXT
 """
 
 from __future__ import annotations
@@ -418,6 +426,11 @@ def main() -> int:
     p_record.add_argument("--note-for-reviewer",
                           help="e.g. prose nearby that may need a matching edit by hand")
     p_record.add_argument("--confidence", type=float, default=0.9)
+    p_verdict = sub.add_parser("verdict", help="record the first-pass verdict of one example")
+    common(p_verdict)
+    p_verdict.add_argument("--verdict", required=True, choices=["ignored_diff", "failed"])
+    p_verdict.add_argument("--confidence", type=float, required=True)
+    p_verdict.add_argument("--reasoning", required=True)
     p_revert = sub.add_parser("revert", help="restore the snapshot")
     common(p_revert, key_required=False)
     p_revert.add_argument("--all", action="store_true", help="every recorded fix in the run")
@@ -440,6 +453,14 @@ def main() -> int:
     elif args.command == "record":
         record_example(find_example(examples, args.key), ledger, run_dir, args.description,
                        args.note_for_reviewer, args.confidence)
+    elif args.command == "verdict":
+        e = find_example(examples, args.key)
+        if e.get("disposition") != "escalated_to_human":
+            raise SystemExit(f"error: {example_label(e)} was not escalated; nothing to decide")
+        e["judgment"]["ai_verdict"] = args.verdict
+        e["judgment"]["ai_confidence"] = args.confidence
+        e["judgment"]["ai_reasoning"] = args.reasoning
+        print(f"verdict for {example_label(e)}: {args.verdict} ({args.confidence})")
     elif args.command == "revert":
         if not args.all and not args.key:
             parser.error("revert needs --key or --all")
