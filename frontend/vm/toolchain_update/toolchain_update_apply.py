@@ -541,13 +541,6 @@ def main() -> int:
             print(f"  - {item['project']} ({item['rst_file']}:{item['line']})")
 
     failed_changes = [c for c in applied if c.get("ok") is False]
-    print("\n(Line numbers above and in the report are those recorded before this run's "
-          "edits; after inserted lines, a block may now sit a few lines further down -- "
-          "the run's line_shifts.yaml records every shift.)")
-    print(f"\nApplied {len(applied) - len(failed_changes)} change(s)"
-          + (f"; {len(failed_changes)} could not be applied (see the warnings above)"
-             if failed_changes else "")
-          + f". See {args.report} for the full record.")
     if interactivity_lost:
         hidden_count = sum(1 for item in interactivity_lost if item["hidden"])
         print(f"\n{len(interactivity_lost)} example(s) lost their button because they had "
@@ -557,6 +550,19 @@ def main() -> int:
             print(f"  - {item['project']} ({item['rst_file']}:{item['line']}): "
                   f"{', '.join(item['buttons'])} -> no_button"
                   + (" [hidden]" if item["hidden"] else ""))
+    retained = [c for c in applied if c["action"] == "pin_retained"]
+    if retained:
+        print(f"\n{len(retained)} pinned example(s) still fail under the candidate and keep "
+              f"their pin:")
+        for item in retained:
+            print(f"  - {item['project']} ({item['rst_file']}:{item['line']})")
+    print("\n(Line numbers above and in the report are those recorded before this run's "
+          "edits; after inserted lines, a block may now sit a few lines further down -- "
+          "the run's line_shifts.yaml records every shift.)")
+    print(f"\nApplied {len(applied) - len(failed_changes)} change(s)"
+          + (f"; {len(failed_changes)} could not be applied (see the warnings above)"
+             if failed_changes else "")
+          + f". See {args.report} for the full record.")
     return 1 if failed_changes else 0
 
 
