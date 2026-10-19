@@ -36,6 +36,14 @@ the record of what ``toolchain_update_unpin.py`` temporarily removed:
   being tested. That is a real, reader-visible cost, so every such block is
   listed under ``applied.interactivity_lost`` in ``report.yaml`` (with a
   ``hidden`` flag) and printed at the end.
+- The reverse holds when a pin is dropped: the website's backend only runs
+  the default toolchain, so a pinned block was given ``no_button`` *only*
+  because its toolchain could not be offered to the reader. Once the pin
+  goes, the block's equivalent classes are turned back into the buttons
+  they stand for (``ada-run`` -> ``run_button``, and so on; the same table
+  read the other way), those classes are removed again, and the block is
+  listed under ``applied.interactivity_restored``. A pin and its removal
+  therefore round-trip a block exactly.
 - An example whose reviewer decision is ``fixed`` (its code was changed
   during review so it works with the candidate, see
   ``toolchain_update_fix.py``) needs no pin; the change is already in
@@ -105,6 +113,40 @@ BUTTON_EQUIVALENT_CLASS = {
     "prove_flow_report_all": "ada-prove-flow-report-all",
     "prove_report_all": "ada-prove-report-all",
 }
+
+
+# The same pairs read the other way, in the order buttons are written back
+# onto a directive (the order content/ itself uses: compile before prove).
+BUTTON_FOR_CLASS = {cls: button for button, cls in BUTTON_EQUIVALENT_CLASS.items()}
+BUTTON_ORDER = ["compile", "run", "prove", "prove_flow", "prove_flow_report_all",
+                "prove_report_all"]
+
+
+def _restore_buttons(lines: list[str], directive_index: int) -> list[str]:
+    """Turn a ``no_button`` block's equivalent classes back into buttons.
+
+    Reads the ``:class:`` line, maps every class that stands in for a
+    button back to that button, writes the buttons where ``no_button``
+    stood and removes those classes (deleting the ``:class:`` line if
+    nothing else is on it). Returns the buttons written, in order; an empty
+    list means the directive was left alone (no ``no_button``, or no
+    equivalent class to turn back).
+    """
+    line = lines[directive_index]
+    if not re.search(r"\s+no_button\b", line):
+        return []
+    class_index = directive_index + 1
+    class_match = CLASS_LINE_RE.match(lines[class_index]) if class_index < len(lines) else None
+    if not class_match:
+        return []
+    classes = [c.strip() for c in class_match.group(2).split(",") if c.strip()]
+    buttons = [b for b in BUTTON_ORDER if BUTTON_EQUIVALENT_CLASS[b] in classes]
+    if not buttons:
+        return []
+    lines[directive_index] = re.sub(
+        r"\s+no_button\b", " " + " ".join(b + "_button" for b in buttons), line, count=1)
+    _edit_classes(lines, directive_index, remove=[BUTTON_EQUIVALENT_CLASS[b] for b in buttons])
+    return buttons
 
 
 # The run's edit ledger; set in main() once the run directory is known.
@@ -195,20 +237,24 @@ def _read_directive(rst_file: str, line_no: int, what: str) -> tuple[list[str], 
     return lines, idx
 
 
-def drop_pin(unpin_entry: dict) -> tuple[bool, str | None]:
-    """Drop the pin restore.py put back, if the block is still the one that was tested."""
+def drop_pin(unpin_entry: dict) -> tuple[bool, str | None, list[str]]:
+    """Drop the pin restore.py put back, if the block is still the one that
+    was tested, and give the block back the buttons its classes stand for.
+
+    Returns ``(dropped, reason-if-not, buttons restored)``.
+    """
     rst_file = unpin_entry["file"]
     line_no = LEDGER.adjusted(rst_file, unpin_entry["line"])
     read = _read_directive(rst_file, line_no, "drop its pin")
     if read is None:
-        return False, "directive line missing"
+        return False, "directive line missing", []
     lines, idx = read
     current = lines[idx].rstrip("\n")
     if current != unpin_entry["original_line"]:
         print(f"warning: {rst_file}:{line_no} no longer matches the restored pinned "
               f"line -- leaving it alone.\n  expected: {unpin_entry['original_line']}\n"
               f"  found:    {current}")
-        return False, "directive line changed"
+        return False, "directive line changed", []
 
     recorded = unpin_entry.get("block_checksum")
     if recorded:
@@ -217,14 +263,20 @@ def drop_pin(unpin_entry: dict) -> tuple[bool, str | None]:
             print(f"warning: {rst_file}:{line_no}: the block's body changed since the "
                   f"comparison ran (checksum differs) -- keeping its pin, since the "
                   f"result doesn't describe this code anymore.")
-            return False, "block body changed since the run"
+            return False, "block body changed since the run", []
 
     new_line, _removed = _strip_pins(current)
     lines[idx] = new_line + "\n"
+    lines_before = len(lines)
+    buttons = _restore_buttons(lines, idx)
+    if len(lines) != lines_before:
+        # The whole :class: line went away with the last equivalent class.
+        LEDGER.record(rst_file, unpin_entry["line"], len(lines) - lines_before, "class line removed")
     with open(rst_file, "w", encoding="utf-8") as f:
         f.writelines(lines)
-    print(f"dropped pin at {rst_file}:{unpin_entry['line']}")
-    return True, None
+    note = f" (restored {', '.join(b + '_button' for b in buttons)})" if buttons else ""
+    print(f"dropped pin at {rst_file}:{unpin_entry['line']}{note}")
+    return True, None, buttons
 
 
 def add_pin(rst_file: str, line_no: int, project: str,
@@ -389,6 +441,7 @@ def main() -> int:
 
     applied: list[dict] = []
     interactivity_lost: list[dict] = []
+    interactivity_restored: list[dict] = []
     examples_changed = False
 
     for e in examples:
@@ -411,10 +464,14 @@ def main() -> int:
             examples_changed = True
 
         if unpin_entry and status in ("pass", "ignored_diff", "fixed"):
-            ok, reason = drop_pin(unpin_entry)
-            entry = {**base, "action": "pin_dropped", "ok": ok,
-                     "note": "block keeps no_button; restore an interactive button by hand "
-                             "if the example should be interactive again"}
+            ok, reason, buttons = drop_pin(unpin_entry)
+            entry = {**base, "action": "pin_dropped", "ok": ok}
+            if buttons:
+                entry["buttons_restored"] = [b + "_button" for b in buttons]
+                interactivity_restored.append({**base, "buttons": entry["buttons_restored"],
+                                               "hidden": bool(e.get("hidden"))})
+            elif ok:
+                entry["note"] = "no_button kept: no class on the block stands for a button"
             if reason:
                 entry["reason"] = reason
             applied.append(entry)
@@ -461,11 +518,21 @@ def main() -> int:
         "line_numbers": "as recorded before this run's edits; see line_shifts.yaml",
         "changes": applied,
         "interactivity_lost": interactivity_lost,
+        "interactivity_restored": interactivity_restored,
     }
     atomic_write_yaml(args.report, report)
     if examples_changed:
         atomic_write_yaml(args.examples, examples_data)
 
+    if interactivity_restored:
+        hidden_count = sum(1 for item in interactivity_restored if item["hidden"])
+        print(f"\n{len(interactivity_restored)} example(s) got their button back because their "
+              f"pin was dropped ({len(interactivity_restored) - hidden_count} published, "
+              f"{hidden_count} in hidden content):")
+        for item in interactivity_restored:
+            print(f"  - {item['project']} ({item['rst_file']}:{item['line']}): "
+                  f"no_button -> {', '.join(item['buttons'])}"
+                  + (" [hidden]" if item["hidden"] else ""))
     fixes = [c for c in applied if c["action"] == "fix_accepted"]
     if fixes:
         print(f"\n{len(fixes)} example(s) were fixed instead of pinned (their code changed "
