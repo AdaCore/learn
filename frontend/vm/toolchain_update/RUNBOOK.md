@@ -187,6 +187,11 @@ python3 $TC/toolchain_update_fix.py verdict --examples "$RUN_DIR/examples.yaml" 
   --reasoning "<short, concrete: what was compared, what matched, what didn't>"
 ```
 
+With more than a handful of examples, write the verdicts to a JSON file
+(`{"<key>": {"verdict": ..., "confidence": ..., "reasoning": ...}, ...}`)
+and record them in one go with `verdict --examples ... --batch <file>`;
+it spares quoting every reasoning text on a command line.
+
 For a pinned block, "REF" means the version it was pinned to, not the old
 default (`ref_toolchain` shows `selected`). A pinned block decided
 `ignored_diff` (or `fixed`) loses its pin at apply time -- that is the
