@@ -74,7 +74,9 @@ At a high level, running it (RUNBOOK.md's steps 0–12) means, in order:
    setting the new default version. A newly pinned example loses its
    button (the checker only allows a pin on a `no_button` block) but keeps
    being tested, through the class that stands in for the button; the
-   final report lists every example that stopped being interactive.
+   final report lists every example that stopped being interactive. An
+   example whose pin is no longer needed gets its button back the same
+   way, from that class, and is listed too.
 7. **AI asks, then cleans up:** if the update succeeded, a script removes
    the GNAT toolchain versions nothing needs anymore from the VM — but only
    after presenting you the final report and asking whether you're ready.

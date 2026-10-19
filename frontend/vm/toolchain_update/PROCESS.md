@@ -133,10 +133,17 @@ frozen together, which also keeps that gprbuild version installed. That is a
 reader-visible regression, which is why the apply step records every such
 block under `applied.interactivity_lost` in `report.yaml` (flagging the
 ones in hidden content) and prints the list at the end, and why the final
-report in RUNBOOK.md's step 12 has to include it. Dropping a pin does not bring a
-button back — nothing records what the block had before it was first
-pinned — so an example whose pin went away keeps `no_button` until someone
-restores a button by hand.
+report in RUNBOOK.md's step 12 has to include it.
+
+The reverse happens when a pin is dropped. The website's backend runs only
+the default toolchain, so a pinned block carries `no_button` for one reason
+alone: its toolchain cannot be offered to the reader. Once the pin goes,
+the apply step turns the block's equivalent classes back into the buttons
+they stand for (`ada-run` becomes `run_button`, `ada-compile`
+`compile_button`, the prove classes their prove buttons) and removes those
+classes, so a pin and its removal round-trip a block exactly; every such
+block is listed under `applied.interactivity_restored` and in the step 12
+report.
 
 ## The variable-output class
 

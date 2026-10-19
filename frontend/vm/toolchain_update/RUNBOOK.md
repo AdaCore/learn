@@ -362,7 +362,9 @@ pins on `no_button` blocks) plus the class that keeps the same check alive
 (`ada-run` for a `run_button`, and so on -- see PROCESS.md's "What a pin
 costs"); every such block is listed under `applied.interactivity_lost` in
 `report.yaml` and printed at the end, published and hidden ones told apart
--- it belongs in the final report of step 12. The script exits non-zero if
+-- it belongs in the final report of step 12. A block whose pin is dropped
+gets the reverse treatment: its equivalent classes become buttons again
+and are removed, and it is listed under `applied.interactivity_restored`. The script exits non-zero if
 any change could not be applied; the `applied.changes` entries with
 `ok: false` say which, and nothing in step 11 or 12 should run before that
 is understood.
@@ -386,9 +388,10 @@ bash $TC/toolchain_update_vm_cleanup.sh
 before deleting anything: whether the update succeeded (`$RUN_DIR/report.yaml`'s
 `summary.decision`), the published/hidden pass-fail counts, which examples
 got a new or dropped pin, which kept one (`pin_retained`: a pinned example
-that still fails under the candidate), which were fixed instead, and which
-lost their button, published or hidden (`$RUN_DIR/report.yaml`'s `applied`
-section), and the toolchain versions the dry run above says it would
+that still fails under the candidate), which were fixed instead, which
+lost their button and which got one back (`interactivity_lost` and
+`interactivity_restored`), published or hidden (`$RUN_DIR/report.yaml`'s
+`applied` section), and the toolchain versions the dry run above says it would
 remove. Two things to say in that report: every line number in `applied`
 is the one recorded *before* this run's edits (an inserted `:class:` line
 or a fix moves later blocks; `$RUN_DIR/line_shifts.yaml` has every shift);
