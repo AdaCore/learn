@@ -69,6 +69,7 @@ from _common import VARIABLE_OUTPUT_CLASS, atomic_write_yaml, find_directive_ind
 
 from rst_code_example_pipeline import blocks as rst_blocks  # noqa: E402
 
+EXPECT_COMPILE_ERROR_CLASSES = ("ada-expect-compile-error", "c-expect-compile-error")
 IDENT = r"[A-Za-z]\w*"
 ACCESS_TYPE_DECL_RE = re.compile(
     rf"\btype\s+({IDENT})\s+is\s+(?:not\s+null\s+)?access\b", re.IGNORECASE)
@@ -253,6 +254,8 @@ def lint_file(rst_file: str) -> list[Finding]:
         project_texts.setdefault(block.project, []).append(block.text)
         if not block.run_it:
             continue  # the lint is about *runtime* output, so only run examples qualify
+        if any(c in block.classes for c in EXPECT_COMPILE_ERROR_CLASSES):
+            continue  # expected to fail to compile: it never runs, so its output never varies
 
         constructs = matching_constructs("\n".join(project_texts[block.project]), block.language)
         has_class = VARIABLE_OUTPUT_CLASS in block.classes
