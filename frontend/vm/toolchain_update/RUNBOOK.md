@@ -192,6 +192,11 @@ With more than a handful of examples, write the verdicts to a JSON file
 and record them in one go with `verdict --examples ... --batch <file>`;
 it spares quoting every reasoning text on a command line.
 
+A note on line numbers: the key is the `.. code::` directive's line; the
+make log and the checker's `ERROR at <file>:<line>` name the block's last
+option line instead, which is one below the directive for a block with a
+`:class:` line.
+
 For a pinned block, "REF" means the version it was pinned to, not the old
 default (`ref_toolchain` shows `selected`). A pinned block decided
 `ignored_diff` (or `fixed`) loses its pin at apply time -- that is the
@@ -253,8 +258,10 @@ content author would have to decide. Never edit prose.
 `check` runs the pipeline's own checker on the example's block with the
 candidate toolchain -- on a scratch copy of the file holding that block
 and the earlier blocks of the same project it is built from -- and prints
-its logs (and the line-width limit it applied, read from the Makefile for
-the block's course); it leaves `toolchain.ini` and the VM's links alone.
+its logs. It applies the course's line-width limit from the Makefile (50
+columns for Intro to Ada and Advanced Ada, 80 for the others) and prints
+which, so a fix that compiles can still fail on a line that is too long;
+wrap it and check again. It leaves `toolchain.ini` and the VM's links alone.
 When the faulty code is in an earlier block of the same project (the error
 names a file that block declares), snapshot *that* block instead with
 `--block-line <its directive line, as in the committed file>`; the check is
