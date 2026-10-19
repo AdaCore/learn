@@ -66,6 +66,7 @@ Usage (on the VM, from the repository root, venv active):
     toolchain_update_fix.py revert   --examples E (--key K | --all)
     toolchain_update_fix.py verdict  --examples E --key K --verdict ignored_diff|failed \\
         --confidence 0.9 --reasoning TEXT
+    toolchain_update_fix.py verdict  --examples E --batch verdicts.json
 """
 
 from __future__ import annotations
@@ -441,11 +442,14 @@ def main() -> int:
     p_record.add_argument("--note-for-reviewer",
                           help="e.g. prose nearby that may need a matching edit by hand")
     p_record.add_argument("--confidence", type=float, default=0.9)
-    p_verdict = sub.add_parser("verdict", help="record the first-pass verdict of one example")
-    common(p_verdict)
-    p_verdict.add_argument("--verdict", required=True, choices=["ignored_diff", "failed"])
-    p_verdict.add_argument("--confidence", type=float, required=True)
-    p_verdict.add_argument("--reasoning", required=True)
+    p_verdict = sub.add_parser("verdict", help="record first-pass verdicts (one, or a batch)")
+    common(p_verdict, key_required=False)
+    p_verdict.add_argument("--verdict", choices=["ignored_diff", "failed"])
+    p_verdict.add_argument("--confidence", type=float)
+    p_verdict.add_argument("--reasoning")
+    p_verdict.add_argument("--batch", help="JSON file mapping an example key to "
+                           "{\"verdict\": ..., \"confidence\": ..., \"reasoning\": ...}; "
+                           "avoids quoting long reasoning texts on the command line")
     p_revert = sub.add_parser("revert", help="restore the snapshot")
     common(p_revert, key_required=False)
     p_revert.add_argument("--all", action="store_true", help="every recorded fix in the run")
@@ -469,13 +473,25 @@ def main() -> int:
         record_example(find_example(examples, args.key), ledger, run_dir, args.description,
                        args.note_for_reviewer, args.confidence)
     elif args.command == "verdict":
-        e = find_example(examples, args.key)
-        if e.get("disposition") != "escalated_to_human":
-            raise SystemExit(f"error: {example_label(e)} was not escalated; nothing to decide")
-        e["judgment"]["ai_verdict"] = args.verdict
-        e["judgment"]["ai_confidence"] = args.confidence
-        e["judgment"]["ai_reasoning"] = args.reasoning
-        print(f"verdict for {example_label(e)}: {args.verdict} ({args.confidence})")
+        if args.batch:
+            with open(args.batch, "r", encoding="utf-8") as f:
+                batch = json.load(f)
+        elif args.key and args.verdict and args.confidence is not None and args.reasoning:
+            batch = {args.key: {"verdict": args.verdict, "confidence": args.confidence,
+                                "reasoning": args.reasoning}}
+        else:
+            parser.error("verdict needs --batch FILE, or --key, --verdict, --confidence and "
+                         "--reasoning")
+        for key, v in batch.items():
+            e = find_example(examples, key)
+            if e.get("disposition") != "escalated_to_human":
+                raise SystemExit(f"error: {example_label(e)} was not escalated; nothing to decide")
+            if v["verdict"] not in ("ignored_diff", "failed"):
+                raise SystemExit(f"error: {key}: verdict must be ignored_diff or failed")
+            e["judgment"]["ai_verdict"] = v["verdict"]
+            e["judgment"]["ai_confidence"] = float(v["confidence"])
+            e["judgment"]["ai_reasoning"] = v["reasoning"]
+            print(f"verdict for {example_label(e)}: {v['verdict']} ({v['confidence']})")
     elif args.command == "revert":
         if not args.all and not args.key:
             parser.error("revert needs --key or --all")
