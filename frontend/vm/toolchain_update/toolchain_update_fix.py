@@ -327,10 +327,17 @@ def check_example(example: dict, ledger: EditLedger, run_dir: str, toolchain_ini
     shutil.rmtree(build_dir, ignore_errors=True)
     os.makedirs(build_dir)
     scratch_rst = os.path.join(build_dir, os.path.basename(rst_file))
+    pin_re = re.compile(r"\s+(?:gnat|gnatprove|gprbuild)=\S+")
     with open(scratch_rst, "w", encoding="utf-8") as f:
         for i, (b_start, b_end) in enumerate(project_blocks):
             f.write(f"Block {i + 1} of {len(project_blocks)} of this project.\n\n")
-            f.writelines(lines[b_start:b_end])
+            # Pins come off in the scratch copy, as RUNBOOK step 2 takes
+            # them off for the DUT run: the checker chooses its gnatprove
+            # switches from the version a block *declares*, so a block
+            # still pinned to an old version would be run with that
+            # version's switches against the candidate on PATH.
+            f.write(pin_re.sub("", lines[b_start]))
+            f.writelines(lines[b_start + 1:b_end])
             if not lines[b_end - 1].endswith("\n"):
                 f.write("\n")
             f.write("\n")
