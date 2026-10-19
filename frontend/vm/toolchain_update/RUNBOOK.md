@@ -47,16 +47,17 @@ DUT_GNAT=<confirmed gnat version>
 DUT_GNATPROVE=<confirmed gnatprove version>
 DUT_GPRBUILD=<confirmed gprbuild version>
 
-RUN_DIR="frontend/.toolchain_update/runs/$(date +%Y-%m-%d_%H%M)"
+RUN_DIR="$TC/.runs/$(date +%Y-%m-%d_%H%M)"
 mkdir -p "$RUN_DIR"
 ```
 
-`RUN_DIR` lives under `frontend/`, not the repo root -- the Vagrantfile only syncs
-`./frontend` and `./content` into the VM (`config.vm.synced_folder '.', '/vagrant',
-disabled: true` disables syncing the root itself). A run's output has to be
-inside one of the synced paths, or it's stuck on the VM's own disk and
-invisible from the host -- which matters because the review GUI (step 8)
-runs on the host, not the VM.
+`RUN_DIR` lives inside this tool's own folder (`frontend/vm/toolchain_update/.runs/`,
+ignored by git through the folder's `.gitignore`), which is under `frontend/`
+-- the Vagrantfile only syncs `./frontend` and `./content` into the VM
+(`config.vm.synced_folder '.', '/vagrant', disabled: true` disables syncing
+the root itself). A run's output has to be inside one of the synced paths,
+or it's stuck on the VM's own disk and invisible from the host -- which
+matters because the review GUI (step 8) runs on the host, not the VM.
 
 Make sure the candidate toolchain is actually installed before step 3:
 

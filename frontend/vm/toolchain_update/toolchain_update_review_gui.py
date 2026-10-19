@@ -4,10 +4,11 @@
 
 **Primary review tool.** Run this on your own machine, not the VM: it needs
 a display, which a plain SSH session into the epub VM doesn't have, and
-`.toolchain_update/` lives under `frontend/`, one of the two paths the
-Vagrantfile actually syncs between the VM and the host (`frontend` and
-`content` -- the repo root itself is not synced), so the run's `examples.yaml`
-and logs are already visible here without needing the VM at all. Requires
+the run directories (`.runs/` next to this script) live under `frontend/`,
+one of the two paths the Vagrantfile actually syncs between the VM and the
+host (`frontend` and `content` -- the repo root itself is not synced), so
+the run's `examples.yaml` and logs are already visible here without needing
+the VM at all. Requires
 PySide6 -- see README.md for the install command.
 (`toolchain_update_review_difftool.py`, which launches `meld`/`tkdiff`/etc.
 per example, is the first fallback if a GUI toolkit isn't wanted;
@@ -27,7 +28,7 @@ terminal tool), so reviewing can be interrupted and resumed without losing
 progress.
 
 Log paths in `examples.yaml` are recorded as seen from the VM (e.g.
-`/vagrant/frontend/.toolchain_update/...`), since `compare.py` runs there.
+`/vagrant/frontend/vm/toolchain_update/.runs/...`), since `compare.py` runs there.
 `vm_path_to_host` translates those back to this machine's paths using the
 same two synced directories the Vagrantfile defines -- if a path doesn't
 match either prefix, it's assumed to already be a host path (e.g. someone
