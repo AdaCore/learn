@@ -126,8 +126,9 @@ def main() -> int:
     print(
         "\nProposal: use the 'latest stable available' column above for each "
         "tool, unless there is a specific reason to target a different "
-        "version. Confirm this with whoever asked for the update before "
-        "continuing to RUNBOOK.md's step 1."
+        "version. Confirm this with whoever asked for the update, then finish "
+        "RUNBOOK.md's step 0 (record REF and DUT, create the run directory, "
+        "install the candidates) before step 1."
     )
     return 0
 
