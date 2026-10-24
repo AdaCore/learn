@@ -213,11 +213,44 @@ python3 $TC/toolchain_update_compare.py \
 
 Every example whose output isn't bit-exact is escalated here -- there's no
 automatic pass for an obviously-benign difference (a pointer address, a
-random number) at this step; that judgment happens in step 8. If `compare`
-warns that many blocks appear on only one side, one of the runs was
-probably cut short: check `$RUN_DIR/ref.run.yaml`, `dut.run.yaml` and the
-make logs before going on. Otherwise move on to step 8 for every example
-this reports as needing review.
+random number) at this step; that judgment happens in step 8. A comparison
+decision is meaningful only after checking its inputs and coverage.
+
+A comparison result of `pass` means the recorded logs match. Check the
+checker results separately: the example may have failed in both runs.
+
+Check both run records and make logs, the checked file/block inventories,
+and the comparison totals against the courses and files selected by the
+Makefile. A warning about blocks present on one side requires investigation
+even when the number is small. Matching counts alone are insufficient:
+both runs can omit the same examples. Syntax-only and unchecked blocks
+may legitimately have no build/run/prove logs, so reconcile those
+separately rather than equating extraction counts with comparison counts.
+
+If identical code blocks share a project, verify that each occurrence was
+checked with its own preceding project sources. The current extractor can
+reuse an earlier occurrence's sources. A successful whole-file run or fix
+check alone does not establish coverage in this case. Resolve any
+unverified contexts before accepting the update.
+
+Before deciding whether the candidate can be adopted, check that both
+runs produced comparison data and inspect every failure reported by the
+pipeline's checker. The comparison reads build/run/prove logs, which can
+remain identical even when a syntax or button check fails. Run this check
+on the VM:
+
+```bash
+python3 $TC/toolchain_update_check_results.py --run-dir "$RUN_DIR"
+```
+
+The script stops with an error if comparison data is missing or empty,
+or the report total differs from the number of comparison examples.
+Otherwise it prints the counts and every recorded checker failure.
+A listed failure still needs a decision; a zero exit status does
+not mean every example passed. Compare the failures with the examples sent
+for review. If a new checker failure is missing from that list, stop and
+report it before accepting the update. Also verify that the runs covered
+all intended source files; matching counts alone cannot prove that.
 
 ## 8. Render a first-pass verdict, then review
 
@@ -317,6 +350,11 @@ its logs. It applies the course's line-width limit from the Makefile (50
 columns for Intro to Ada and Advanced Ada, 80 for the others) and prints
 which, so a fix that compiles can still fail on a line that is too long;
 wrap it and check again. It leaves `toolchain.ini` and the VM's links alone.
+
+The repeated-block limitation in [step 7](#7-compare) also applies to this
+scratch check. Confirm the intended project sources before accepting its
+result.
+
 When the faulty code is in an earlier block of the same project (the error
 names a file that block declares), snapshot *that* block instead with
 `--block-line <its directive line, as in the committed file>`; the check is
