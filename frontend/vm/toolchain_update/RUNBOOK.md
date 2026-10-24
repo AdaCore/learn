@@ -517,6 +517,60 @@ and changed files so the result can be inspected. Follow **Recovery** to
 restore the starting state before trying again: running apply twice on
 the same content can add the same version pins twice.
 
+### Verify the applied result
+
+Before pruning, inspect the complete host diff for `content/` and
+`toolchain.ini` against the recorded starting state. A git diff may also
+include edits that predate this run. Compare accepted fixes with the text
+actually left in the files; an earlier passing check does not cover later
+edits.
+
+On the host, from the repository root with the run variables loaded as in
+step 8, save the changed ReST file list for the VM:
+
+```bash
+git diff --name-only HEAD -- content | sed -n '/\.rst$/p' > "$RUN_DIR/changed-rst.txt"
+```
+
+Reconcile this list with the saved starting files and the fix/apply
+records. Include every file changed by this run, and distinguish those
+changes from any pre-existing edits.
+
+On the VM, from `/vagrant` in the activated venv, check every file on that
+list in full, including later blocks of shared projects. Use the column
+limit from its course's target in `frontend/Makefile` (50 for Intro to Ada
+and Advanced Ada, 80 for the other course targets), and a fresh output
+directory for each file or group:
+
+```bash
+python3 frontend/tests/compile_blocks.py --keep_files \
+  --max-columns <course-limit> \
+  --build-dir "$RUN_DIR/validation/<distinct-file-or-group>" \
+  <whole-changed-rst-file-or-files>
+python3 $TC/toolchain_update_preflight.py --toolchain-ini "$INI"
+```
+
+Inspect both command status and the resulting checker records. Every new
+failure blocks pruning and cleanup; any accepted baseline failure must
+match the record made after REF. Confirm that fixed examples use DUT and
+pinned examples use their recorded versions. For repeated identical blocks,
+also verify the project sources as described in [step 7](#7-compare): a
+fresh output directory does not prevent reuse between occurrences within
+the same file.
+
+If directive headers or options changed, also build the affected units
+with Sphinx, using the normal frontend environment, to check their
+formatting:
+
+```bash
+make -C frontend local UNIT=courses/<affected-course>
+```
+
+Record the checks and outcomes in the run's final report. The decision
+`proceed` authorizes the reviewed update; it is not proof that the final
+content was applied and validated successfully. Only continue when that
+validation is complete.
+
 ## 11. Prune the toolchain list
 
 ```bash
@@ -533,8 +587,9 @@ bash $TC/toolchain_update_vm_cleanup.sh
 ```
 
 **Stop here and present the final report to whoever asked for this update**
-before deleting anything: whether the update succeeded (`$RUN_DIR/report.yaml`'s
-`summary.decision`), the published/hidden pass-fail counts, which examples
+before deleting anything: the policy decision (`$RUN_DIR/report.yaml`'s
+`summary.decision`) and the separate result of step 10's final validation,
+the published/hidden pass-fail counts, which examples
 got a new or dropped pin, which kept one (`pin_retained`: a pinned example
 that still fails under the candidate), which were fixed instead, which
 lost their button and which got one back (`interactivity_lost` and
