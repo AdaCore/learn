@@ -112,6 +112,13 @@ build.
 bash $TC/toolchain_update_run.sh ref --run-dir "$RUN_DIR"
 ```
 
+Inspect `ref.run.yaml` and `ref.make.log` before unpinning. A zero exit
+from the wrapper does not mean make passed. Every reference failure must
+be explained and recorded before continuing; an infrastructure failure or
+an unexplained missing course invalidates the baseline. If an existing
+content failure is accepted as part of the baseline, record its exact file,
+block and failed checks so it can be distinguished from a new failure.
+
 ## 2. Unpin every example
 
 ```bash
@@ -142,6 +149,12 @@ python3 $TC/toolchain_update_set_default.py --toolchain-ini "$INI" \
 ```bash
 bash $TC/toolchain_update_run.sh dut --run-dir "$RUN_DIR"
 ```
+
+Inspect `dut.run.yaml` and `dut.make.log`. A nonzero make status can be
+expected when the candidate breaks examples, but every error must belong
+to an identified example or an explained baseline failure. An interrupted
+driver, failed extraction or skipped course is not a compiler-regression
+verdict. Restore the starting state before retrying a failed run.
 
 ## 5. Restore
 
