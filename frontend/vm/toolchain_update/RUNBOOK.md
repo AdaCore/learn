@@ -19,6 +19,18 @@ otherwise. `TC=frontend/vm/toolchain_update` is used as shorthand. Run shell
 scripts with `bash <script>` so they do not depend on executable
 permissions.
 
+Record the source revision and starting state of `content/` and
+`toolchain.ini`, including any existing local edits. The snapshots in
+step 0 preserve that state for comparison and recovery. Keep the source
+files and toolchain selection unchanged by other operations while the
+comparison and checks are running.
+
+Stop on a failed command unless the step explicitly describes that failure
+as data. In particular, the run script's exit status and the recorded
+make exit status have different meanings. If a command fails or the
+session is interrupted during or after step 2, follow **Recovery** below
+before restarting; the steps are not safe to repeat indiscriminately.
+
 ## 0. Set up
 
 ```bash
@@ -47,9 +59,27 @@ DUT_GNAT=<confirmed gnat version>
 DUT_GNATPROVE=<confirmed gnatprove version>
 DUT_GPRBUILD=<confirmed gprbuild version>
 
-RUN_DIR="$TC/.runs/$(date +%Y-%m-%d_%H%M)"
-mkdir -p "$RUN_DIR"
+mkdir -p "$TC/.runs"
+RUN_DIR=$(mktemp -d "$TC/.runs/$(date +%Y-%m-%d_%H%M%S).XXXXXX")
+printf 'RUN_DIR=%s\n' "$RUN_DIR"
+
+declare -p TC INI REF_GNAT REF_GNATPROVE REF_GPRBUILD \
+  DUT_GNAT DUT_GNATPROVE DUT_GPRBUILD RUN_DIR > "$RUN_DIR/environment.sh"
+tar -czf "$RUN_DIR/before.tar.gz" content "$INI"
+find content -type f -name '*.rst' -print0 | sort -z | \
+  xargs -0 sha256sum > "$RUN_DIR/before.sha256"
+sha256sum "$INI" >> "$RUN_DIR/before.sha256"
 ```
+
+Keep the printed or recorded `RUN_DIR` path with the session notes. Each
+run needs a fresh directory: reusing one can mix old examples, decisions,
+manifests and line shifts with a new comparison. The archive preserves the
+starting content and configuration, including recovery information that
+could be missing from a partially written unpin manifest.
+
+In a new VM shell, activate the same venv, return to `/vagrant`, and source
+that run's `environment.sh`; also repeat the cache export from above.
+Do not re-read the REF versions from a provisionally changed `.ini`.
 
 `RUN_DIR` lives inside this tool's own folder (`frontend/vm/toolchain_update/.runs/`,
 ignored by git through the folder's `.gitignore`), which is under `frontend/`
@@ -90,6 +120,11 @@ python3 $TC/toolchain_update_unpin.py \
   --manifest "$RUN_DIR/unpin_manifest.yaml"
 ```
 
+Confirm the manifest exists and accounts for the removed pins before
+step 3. If unpinning fails, content may already have changed before its
+manifest was saved. Do not rerun it or treat an empty restore as proof
+that nothing changed; use **Recovery**.
+
 ## 3. Switch to the candidate toolchain
 
 This changes `[default_version]` in `toolchain.ini` *and* re-points the
@@ -121,11 +156,18 @@ python3 $TC/toolchain_update_restore.py \
   --ref-gnat "$REF_GNAT" --ref-gnatprove "$REF_GNATPROVE" --ref-gprbuild "$REF_GPRBUILD"
 ```
 
-Confirm `content/` and `toolchain.ini` are back to their starting state
-(`git status` should show nothing from steps 2–4 left over; the `.ini` is
-edited value by value, so a clean restore leaves no diff) before
-continuing. Run that `git status` on the host: `/vagrant` on the VM is a
-pair of synced folders, not a git checkout.
+Verify the saved starting bytes and the active toolchain on the VM:
+
+```bash
+sha256sum --quiet --check "$RUN_DIR/before.sha256"
+python3 $TC/toolchain_update_preflight.py --toolchain-ini "$INI"
+```
+
+Also check `git status` for `content/` and `toolchain.ini` on the host,
+including added or removed files. Both paths must match their starting
+state before continuing. `/vagrant` on the VM is a pair of synced folders,
+not a git checkout. A skipped restore, checksum mismatch or changed
+toolchain link must be resolved first.
 
 ## 6. Lint for variable-output candidates
 
@@ -342,16 +384,25 @@ python3 $TC/toolchain_update_recompute_report.py \
   --report "$RUN_DIR/report.yaml" --examples "$RUN_DIR/examples.yaml"
 ```
 
-Check `$RUN_DIR/report.yaml`'s `summary.decision`. If it says `abort`, stop
-here — do not run step 10. `toolchain.ini` has not changed since step 5's
-restore; the only thing in `content/` that may have is a fix recorded in
-step 8, so revert them all, and an abort leaves no trace, as required:
+Check `$RUN_DIR/report.yaml`'s `summary.decision`. If it says `abort`, do not run
+step 10. `toolchain.ini` should still match step 5's restored state; revert
+the fix attempts from step 8:
 
 ```bash
 python3 $TC/toolchain_update_fix.py revert --examples "$RUN_DIR/examples.yaml" --all
+sha256sum --quiet --check "$RUN_DIR/before.sha256"
+python3 $TC/toolchain_update_preflight.py --toolchain-ini "$INI"
 ```
 
-If it says `proceed`, continue.
+Read the revert output even when it exits zero: a block changed since its
+fix was recorded is left untouched and reported as `not reverted`.
+Check host `git status` as in step 5. An abort is complete only when the
+starting content/configuration and REF links have been verified restored;
+otherwise use **Recovery** and report what remains unresolved.
+
+If it says `proceed`, ensure nothing has changed since review and
+recomputation, then continue. Any further edit to a checked fix requires
+another check and review of the new text.
 
 ## 10. Apply
 
@@ -380,6 +431,13 @@ and are removed, and it is listed under `applied.interactivity_restored`. The sc
 any change could not be applied; the `applied.changes` entries with
 `ok: false` say which, and nothing in step 11 or 12 should run before that
 is understood.
+
+If apply reports an error, some files may already have changed and the
+candidate may already be the VM's default toolchain. The script does not
+undo completed changes when a later change fails. Stop and keep the report
+and changed files so the result can be inspected. Follow **Recovery** to
+restore the starting state before trying again: running apply twice on
+the same content can add the same version pins twice.
 
 ## 11. Prune the toolchain list
 
@@ -418,3 +476,48 @@ Once they say go ahead:
 ```bash
 bash $TC/toolchain_update_vm_cleanup.sh --delete
 ```
+
+## Recovery
+
+Keep the run directory and its evidence. Stop all commands that read the
+synced content before changing it on the host. In a VM login shell,
+activate the venv, change to `/vagrant`, and source this run's saved
+`environment.sh` to recover its REF/DUT versions.
+
+- **Interrupted steps 2–4:** use step 5 to restore the pins and REF
+  defaults when the manifest is complete. Verify the saved checksums,
+  host status and preflight afterward. Do not continue with comparison
+  until restoration and the run's coverage have been checked.
+- **Missing/incomplete manifest or skipped restore:** the content may
+  already be edited even when restore reports zero restored and zero
+  skipped. Extract `before.tar.gz` into a separate recovery directory
+  under the run directory, compare the affected files with it, and
+  restore only the run's changes after checking for unrelated edits.
+- **Abort with unreverted fixes, or failed apply:** compare the current
+  files, report and edit ledger against the saved starting state. An
+  apply failure can leave a mixture of completed and failed edits plus
+  the candidate default. Preserve that result for inspection before
+  restoring affected files; do not simply run apply again.
+
+To inspect the saved files without overwriting current content:
+
+```bash
+RECOVERY_DIR=$(mktemp -d "$RUN_DIR/recovery.XXXXXX")
+tar -xzf "$RUN_DIR/before.tar.gz" -C "$RECOVERY_DIR"
+```
+
+After restoring content and configuration for a rollback, re-point the
+live links explicitly to the saved REF versions and verify both halves:
+
+```bash
+python3 $TC/toolchain_update_set_default.py --toolchain-ini "$INI" \
+  --gnat "$REF_GNAT" --gnatprove "$REF_GNATPROVE" --gprbuild "$REF_GPRBUILD"
+sha256sum --quiet --check "$RUN_DIR/before.sha256"
+python3 $TC/toolchain_update_preflight.py --toolchain-ini "$INI"
+```
+
+Also verify host status for added or removed files. Restore only the
+changes made by this run and preserve unrelated edits. Toolchain removal
+is a separate step after a successful update. If safe restoration is
+unclear, stop and report the affected paths and remaining state to the
+operator.
