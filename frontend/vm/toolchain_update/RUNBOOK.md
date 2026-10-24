@@ -350,15 +350,35 @@ calls" for why). If a human is running this RUNBOOK without an AI session,
 skip straight to the review tool below; the verdict fields are optional
 context, not a requirement.
 
-**Run the review tool on your own machine, not the VM** -- it needs a
-display, which a plain SSH session into the epub VM doesn't have, and
-`examples.yaml`/the logs it points at are already visible from the host (see
-step 0's note on `RUN_DIR`). The GUI is the primary tool:
+**Run the GUI on the host machine, where the display is available.** It
+needs a host Python virtual environment with PySide6 and PyYAML installed.
+The VM's `/vagrant/venv` is used for compilation and checking; it is not
+the GUI's Python environment.
+
+In a host Bash shell, change to the repository directory and load the
+saved run variables:
 
 ```bash
-python3 -m venv frontend/vm/toolchain_update/.venv   # one-time
+source frontend/vm/toolchain_update/.runs/<this-run>/environment.sh
+```
+
+This file sets variables such as `RUN_DIR`, identifying the comparison to
+review. It does not create or activate a Python virtual environment. The
+run's files are available on the host through the synced `frontend/`
+directory. Confirm `"$RUN_DIR/examples.yaml"` exists there.
+
+Create the host GUI venv and install its dependencies once:
+
+```bash
+python3 -m venv frontend/vm/toolchain_update/.venv
 frontend/vm/toolchain_update/.venv/bin/pip install \
-  -r frontend/vm/toolchain_update/requirements-gui.txt   # one-time
+  -r frontend/vm/toolchain_update/requirements-gui.txt
+```
+
+Then start the GUI using that venv's Python. No activation is needed when
+the interpreter is named explicitly:
+
+```bash
 frontend/vm/toolchain_update/.venv/bin/python3 \
   frontend/vm/toolchain_update/toolchain_update_review_gui.py \
   --examples "$RUN_DIR/examples.yaml"
@@ -366,14 +386,17 @@ frontend/vm/toolchain_update/.venv/bin/python3 \
 
 Two fallbacks, in order, for when the GUI isn't wanted:
 
+For these commands, `python3` must be a host Python with PyYAML installed.
+The GUI venv above provides it too; use that venv's Python when the system
+Python does not. The terminal tool itself does not require a display.
+
 ```bash
 # Launches meld (or --diff-tool tkdiff, vimdiff, ...) per example, asks for
 # the decision on the terminal.
 python3 frontend/vm/toolchain_update/toolchain_update_review_difftool.py \
   --examples "$RUN_DIR/examples.yaml" --reviewer "<your name>"
 
-# Plain terminal text, no highlighting, nothing extra to install -- the
-# last resort.
+# Plain terminal text; requires PyYAML but no GUI toolkit.
 python3 frontend/vm/toolchain_update/toolchain_update_review.py \
   --examples "$RUN_DIR/examples.yaml" --reviewer "<your name>"
 ```
@@ -386,6 +409,10 @@ or `failed` is final as far as the tools go; to change one, edit
 `examples.yaml` by hand.
 
 ## 9. Recompute the decision, then check it
+
+Return to the VM shell, activate `/vagrant/venv`, change to `/vagrant`,
+and source the run's `environment.sh` to restore the run variables if
+necessary before this step.
 
 `compare` (step 7) counted every example step 8 resolves as `failed`
 against the threshold, since nothing was decided yet at that point. Bring
