@@ -6,6 +6,13 @@ infer anything beyond filling in the candidate version numbers. The
 reasoning behind each step is in [README.md](README.md) and
 [PROCESS.md](PROCESS.md); this file is only the procedure.
 
+The goal is to adopt the candidate toolchain and remove obsolete toolchain
+requirements. Changing the defaults alone does not complete the update.
+Fix examples where practical while preserving what they teach, remove
+unnecessary version pins, and retain an older version only when an example
+still needs it. Steps 11–12 remove unused versions from the configuration
+and, after approval, from the VM.
+
 Run everything below on the **epub VM** (it has `gnat`, `gnatprove`, and
 `gprbuild`; the web VM only has `gnat`), from inside the activated venv:
 
@@ -573,9 +580,19 @@ validation is complete.
 
 ## 11. Prune the toolchain list
 
+Keep only the default versions and versions still required by explicit
+content pins. Do not carry unused older versions forward merely because
+they were listed before this update.
+
 ```bash
 python3 $TC/toolchain_update_prune_ini.py --toolchain-ini "$INI" --content-dir content
 ```
+
+Inspect the resulting `toolchain.ini`. Every retained non-default version
+must correspond to a remaining content pin whose need was checked during
+review. If no pins remain, each tool's list should contain only its default
+version. This step changes the configuration; step 12 removes the unused
+installations.
 
 ## 12. Present the report, then clean up the VM
 
