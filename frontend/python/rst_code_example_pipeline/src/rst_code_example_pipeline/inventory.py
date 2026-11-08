@@ -24,11 +24,11 @@ import math
 import os
 from pathlib import Path
 import shutil
-import tempfile
-from typing import Any
+from typing import Any, Callable
 
 from . import blocks
 from . import checks
+from . import catalog
 from . import constants
 from . import fmt_utils
 from . import identities
@@ -298,7 +298,8 @@ class Inventory:
     not provide a whole-output rollback.
     """
 
-    def __init__(self, build_dir: str | Path) -> None:
+    def __init__(self, build_dir: str | Path,
+                 source_names: list[str] | None = None) -> None:
         """Load and validate state for build_dir without writing it.
 
         build_dir is the directory containing extracted projects. The constructor
@@ -310,18 +311,103 @@ class Inventory:
         """
         self.root = Path(build_dir).resolve()
         self.path = _inventory_path(self.root)
-        self.sources: dict[str, Any] = {}
-        if os.path.lexists(self.path):
-            if not self.path.is_file():
-                raise ValueError("Source inventory is not a regular file: " + str(self.path))
+        self.catalog = catalog.Catalog(self.root)
+        self.catalog_path = self.catalog.path
+        self._scope = ([identities.source_path(name) for name in source_names]
+                       if source_names is not None else None)
+        self._legacy_all: dict[str, Any] = {}
+        self._generations: dict[str, int] = {}
+        if self.catalog.exists:
+            self.sources, self._generations = self.catalog.sources(self._scope)
+            validate_sources(self.sources)
+        else:
+            if os.path.lexists(self.path):
+                try:
+                    data = json.loads(self.path.read_text())
+                    if (not isinstance(data, dict) or type(data.get("schema")) is not int or
+                            data["schema"] != 1):
+                        raise ValueError("Unsupported source inventory schema")
+                    self._legacy_all = validate_sources(data.get("sources"))
+                except (TypeError, ValueError, RecursionError) as error:
+                    raise ValueError("Invalid source inventory: " + str(self.path)) from error
+            self.sources = copy.deepcopy({source: entry for source, entry in self._legacy_all.items()
+                                          if self._scope is None or source in self._scope})
+        self._baseline = copy.deepcopy(self.sources)
+
+    def source_names(self) -> list[str]:
+        return self.catalog.source_names() if self.catalog.exists else list(self._legacy_all)
+
+    def _migration(self, excluded: set[str] | None = None) -> tuple[dict[str, Any], dict[str, Any], dict[str, str]]:
+        sources = copy.deepcopy(self._legacy_all)
+        unknown: dict[str, Any] = {}
+        errors: dict[str, str] = {}
+        known_references = {str((self.root / reference).resolve())
+                            for entry in sources.values()
+                            for reference in {**entry["records"], **entry.get("retained_records", {})}}
+        for path in sorted((self.root / "projects").rglob(constants.BLOCK_INFO_FILENAME)):
+            if str(path.resolve()) in known_references:
+                continue
+            reference = path.relative_to(self.root).as_posix()
             try:
-                data = json.loads(self.path.read_text())
-                if (not isinstance(data, dict) or type(data.get("schema")) is not int or
-                        data["schema"] != 1):
-                    raise ValueError("Unsupported source inventory schema")
-                self.sources = validate_sources(data.get("sources"))
-            except (TypeError, ValueError, RecursionError) as error:
-                raise ValueError("Invalid source inventory: " + str(self.path)) from error
+                block = blocks.CodeBlock.from_json_file(str(path))
+                if (block is None or not isinstance(block.rst_file, str) or not block.project):
+                    raise ValueError("Legacy block has no source or project")
+                source = identities.source_path(str(self.root / block.rst_file))
+                if source in sources or source in (excluded or set()):
+                    continue
+                try:
+                    record = self.record(reference, source)
+                except OSError:
+                    payload = {**vars(block), "rst_file": source}
+                    names = set(block.source_files) | set(block.effective_sources or {})
+                    names.update(item.name for item in path.parent.iterdir()
+                                 if item.is_file() and item.suffix in {".adb", ".ads", ".c", ".h", ".gpr", ".adc"})
+                    files = {}
+                    for name in names:
+                        if Path(name).name != name:
+                            raise ValueError("Invalid legacy source filename: " + name)
+                        try:
+                            files[name] = digest((path.parent / name).read_bytes())
+                        except OSError:
+                            pass
+                    record = {"block": payload, "metadata_sha256": digest(path.read_bytes()),
+                              "text_sha256": digest(block.text.encode("utf-8")), "files": files,
+                              "fingerprint": record_fingerprint(payload, files), "check": None}
+                validate_sources({source: {"sha256": None, "complete": False,
+                                           "records": {reference: record},
+                                           "projects": project_fingerprints({reference: record})}})
+                entry = unknown.setdefault(source, {"sha256": None, "complete": False,
+                                                    "records": {}, "projects": {}})
+                entry["records"][reference] = record
+            except (OSError, ValueError, TypeError, RecursionError) as error:
+                errors[reference] = str(error)
+        for entry in unknown.values():
+            entry["projects"] = project_fingerprints(entry["records"])
+        sources.update(unknown)
+        validate_sources(sources)
+        results: dict[str, Any] = {}
+        for entry in sources.values():
+            for reference, record in entry["records"].items():
+                path = (self.root / reference).resolve()
+                try:
+                    if digest(path.read_bytes()) != record["metadata_sha256"]:
+                        continue
+                    saved = path.parent / constants.BLOCK_CHECKS_FILENAME
+                    if not saved.is_file():
+                        continue
+                    results[reference] = catalog.validate_result(json.loads(saved.read_text()))
+                except (OSError, ValueError, TypeError, RecursionError) as error:
+                    fmt_utils.warning(reference, "Legacy checking evidence was not imported: " + str(error))
+        return sources, results, errors
+
+    def adopt_legacy(self) -> None:
+        if self.catalog.exists:
+            return
+        sources, results, errors = self._migration()
+        if any(entry["records"] for entry in sources.values()) or errors:
+            self.catalog.initialize(sources, results, errors)
+            self.sources, self._generations = self.catalog.sources(self._scope)
+            self._baseline = copy.deepcopy(self.sources)
 
     def save(self) -> None:
         """Validate sources and replace the persistent inventory file.
@@ -335,24 +421,26 @@ class Inventory:
         This save covers only the inventory file. It neither saves occurrence or
         selection files nor undoes earlier changes to sources when saving fails.
         """
+        self._save()
+
+    def _save(self, reconcile_source: str | None = None,
+              reconcile: Callable[[], None] | None = None) -> None:
         validate_sources(self.sources)
-        self.path = _inventory_path(self.root)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary: str | None = None
-        try:
-            with tempfile.NamedTemporaryFile(mode="w", dir=self.path.parent,
-                                             prefix=".inventory-", delete=False) as output:
-                temporary = output.name
-                json.dump({"schema": 1, "sources": self.sources}, output,
-                          sort_keys=True, indent=2)
-            os.replace(temporary, self.path)
-            temporary = None
-        finally:
-            if temporary is not None:
-                try:
-                    Path(temporary).unlink(missing_ok=True)
-                except OSError as error:
-                    fmt_utils.warning(temporary, "Inventory temporary file was not removed: " + str(error))
+        changes = {source: copy.deepcopy(self.sources.get(source))
+                   for source in self.sources.keys() | self._baseline.keys()
+                   if self.sources.get(source) != self._baseline.get(source)}
+        if reconcile_source is not None:
+            changes[reconcile_source] = copy.deepcopy(self.sources.get(reconcile_source))
+        if not changes and self.catalog.exists:
+            return
+        if self.catalog.exists:
+            initial, results, errors = {}, {}, {}
+        else:
+            initial, results, errors = self._migration(set(changes) - set(self._baseline))
+        self.catalog.apply(changes, self._baseline, self._generations,
+                           initial, results, errors, before_commit=reconcile)
+        self.sources, self._generations = self.catalog.sources(self._scope)
+        self._baseline = copy.deepcopy(self.sources)
 
     def record(self, reference: str, source: str) -> dict[str, Any]:
         """Capture one saved block description and the digests of its output files.
@@ -408,6 +496,8 @@ class Inventory:
         This source-specific search is not a complete migration of older output.
         """
         records = {}
+        if self.catalog.exists:
+            return records
         for path in (self.root / "projects").rglob(constants.BLOCK_INFO_FILENAME):
             try:
                 block = blocks.CodeBlock.from_json_file(str(path))
@@ -500,8 +590,6 @@ class Inventory:
                 except (OSError, ValueError, RuntimeError):
                     continue
             records = {**retained, **records}
-        if not partial:
-            self._prune_records(source, old_records, records)
         entry = {"sha256": source_digest, "complete": complete,
                  "records": records, "projects": project_fingerprints(records)}
         if partial:
@@ -512,8 +600,34 @@ class Inventory:
                 entry["retained_records"] = retained_records
         if extraction is not None:
             entry["extraction"] = extraction
+        legacy_cleanup_failed = False
+
+        def reconcile() -> None:
+            nonlocal legacy_cleanup_failed
+            try:
+                self._prune_records(source, old_records, records)
+            except BaseException:
+                if previous is None:
+                    self.sources.pop(source, None)
+                    if old_records:
+                        self.sources[source] = {
+                            "sha256": None, "complete": False, "records": {},
+                            "projects": {}, "retained_records": _ownership_records(old_records)}
+                        legacy_cleanup_failed = True
+                else:
+                    self.sources[source] = previous
+                raise
+
         self.sources[source] = entry
-        self.save()
+        if partial:
+            self.save()
+        else:
+            try:
+                self._save(source, reconcile)
+            except Exception:
+                if legacy_cleanup_failed:
+                    self.save()
+                raise
 
     def _prune_records(self, source: str, old_records: dict[str, Any],
                        records: dict[str, Any]) -> None:
@@ -588,13 +702,26 @@ class Inventory:
                  if previous is not None else self._legacy_records(source))
         if previous is None and not owned:
             return
-        try:
-            self._prune_records(source, owned, {})
-        except (OSError, ValueError, TypeError):
-            self.invalidate_source(source)
-            raise
+        cleanup_failed = False
+
+        def reconcile() -> None:
+            nonlocal cleanup_failed
+            try:
+                self._prune_records(source, owned, {})
+            except (OSError, ValueError, TypeError):
+                cleanup_failed = True
+                raise
+
         self.sources.pop(source, None)
-        self.save()
+        try:
+            self._save(source, reconcile)
+        except (OSError, ValueError, TypeError):
+            if cleanup_failed:
+                self.sources[source] = (previous if previous is not None else {
+                    "sha256": None, "complete": False, "records": {},
+                    "projects": {}, "retained_records": _ownership_records(owned)})
+                self.invalidate_source(source)
+            raise
 
     def invalidate_source(self, source: str) -> None:
         """Save an incomplete source entry with unknown identity and no current rows.
@@ -713,10 +840,14 @@ def record_check(json_file: str, result: checks.BlockCheck,
     for root in path.parents:
         if not os.path.lexists(root / STATE_DIRECTORY):
             continue
-        inventory = Inventory(root)
-        if not os.path.lexists(inventory.path):
-            continue
+        store = catalog.Catalog(root)
         reference = path.relative_to(root).as_posix()
+        token = store.token(reference) if store.exists else None
+        if store.exists and token is None:
+            return
+        inventory = Inventory(root, source_names=[token["source"]] if token is not None else None)
+        if not store.exists and not os.path.lexists(inventory.path):
+            continue
         for entry in inventory.sources.values():
             record = entry["records"].get(reference)
             if record is None:
@@ -726,9 +857,15 @@ def record_check(json_file: str, result: checks.BlockCheck,
             if result.fingerprint != current_fingerprint or type(result.status_ok) is not bool:
                 raise ValueError("Check result does not match current checking identity")
             previous = record.get("check")
+            timestamp = result.timestamp
             if reused:
-                saved = json.loads((path.parent / constants.BLOCK_CHECKS_FILENAME).read_text())
+                saved = (store.result(reference) if store.exists else
+                         json.loads((path.parent / constants.BLOCK_CHECKS_FILENAME).read_text()))
                 timestamp = saved.get("timestamp") if isinstance(saved, dict) else None
+                if (store.exists and isinstance(saved, dict) and
+                        (saved.get("fingerprint") != result.fingerprint or
+                         saved.get("status_ok") != result.status_ok)):
+                    timestamp = None
                 if not _is_timestamp(timestamp):
                     if (previous is not None and previous.get("fingerprint") == result.fingerprint and
                             previous["status_ok"] == result.status_ok):
@@ -739,11 +876,64 @@ def record_check(json_file: str, result: checks.BlockCheck,
                     return
             successful = (previous.get("last_successful") if previous is not None else None)
             if result.status_ok:
-                successful = {"timestamp": result.timestamp, "fingerprint": result.fingerprint}
-            outcome = {"timestamp": result.timestamp, "fingerprint": result.fingerprint,
+                successful = {"timestamp": timestamp, "fingerprint": result.fingerprint}
+            outcome = {"timestamp": timestamp, "fingerprint": result.fingerprint,
                        "status_ok": result.status_ok, "last_successful": successful}
             if record.get("check") != outcome:
                 record["check"] = outcome
                 inventory.save()
             return
         return
+
+
+class CheckSession:
+    def __init__(self, json_file: str) -> None:
+        self.path = Path(json_file).resolve()
+        self.catalog = catalog.locate(self.path)
+        self.reference = (self.path.relative_to(self.catalog.root).as_posix()
+                          if self.catalog is not None else "")
+        self.token = self.catalog.token(self.reference) if self.catalog is not None else None
+        self._loaded_raw: dict[str, Any] | None = None
+        self._loaded_normalized: str | None = None
+        if self.catalog is not None:
+            if self.token is None:
+                raise catalog.ConflictError("Block is not current in the catalog: " + str(self.path))
+            if digest(self.path.read_bytes()) != self.token["metadata_sha256"]:
+                raise catalog.ConflictError("Block metadata does not match catalog: " + str(self.path))
+
+    def load(self) -> checks.BlockCheck | None:
+        if self.catalog is None:
+            path = self.path.parent / constants.BLOCK_CHECKS_FILENAME
+            if not path.is_file():
+                return None
+            value = json.loads(path.read_text())
+            if not catalog.reusable_times(value):
+                return None
+            return checks.BlockCheck(**value)
+        value = self.catalog.result(self.reference)
+        if value is None or not catalog.reusable_times(value):
+            return None
+        result = checks.BlockCheck(**value)
+        self._loaded_raw = copy.deepcopy(value)
+        self._loaded_normalized = json.dumps(vars(result), sort_keys=True, default=lambda item: vars(item))
+        return result
+
+    def save(self, result: checks.BlockCheck, current_fingerprint: str | None,
+             reused: bool = False) -> None:
+        if self.catalog is not None:
+            assert self.token is not None
+            if not reused:
+                result.completed_checks = sorted(result.checks)
+            value = json.loads(json.dumps(vars(result), default=lambda item: vars(item)))
+            if reused:
+                if self._loaded_raw is None or json.dumps(value, sort_keys=True) != self._loaded_normalized:
+                    raise catalog.CatalogError("Reused result must match evidence loaded by this session")
+                value = copy.deepcopy(self._loaded_raw)
+            self.catalog.publish(self.reference, value, self.token, current_fingerprint,
+                                 expected_result=value if reused else None)
+            return
+        if catalog.locate(self.path) is not None:
+            raise catalog.ConflictError("Catalog ownership initialized during checking; rerun: " + str(self.path))
+        if not reused:
+            result.to_json_file(str(self.path.parent / constants.BLOCK_CHECKS_FILENAME))
+        record_check(str(self.path), result, current_fingerprint, reused=reused)
