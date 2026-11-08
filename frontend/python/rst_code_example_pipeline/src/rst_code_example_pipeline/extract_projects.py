@@ -47,6 +47,7 @@ from . import constants
 from . import extraction_cache
 from . import fmt_utils
 from . import identities
+from . import inventory
 from . import toolchain_setup
 
 
@@ -237,7 +238,8 @@ class ProjectsList(object):
         return None
 
     def __init__(self, projects: dict[str, bool] | None = None,
-                 records: dict[str, list[str]] | None = None) -> None:
+                 records: dict[str, list[str]] | None = None,
+                 sources: dict[str, object] | None = None) -> None:
         """Create a selection from project names and optional exact record paths.
 
         Args:
@@ -262,7 +264,17 @@ class ProjectsList(object):
                     any(not isinstance(path, str) for path in paths)
                     for source, paths in records.items())):
             raise ValueError("Invalid extracted record selection")
+        if (not isinstance(self.projects, dict) or
+                any(not isinstance(name, str) or type(value) is not bool
+                    for name, value in self.projects.items())):
+            raise ValueError("Invalid extracted project mapping")
         self.records = records
+        self.sources = inventory.validate_sources(sources) if sources is not None else None
+        if self.sources is not None and (
+                self.records is None or set(self.sources) != set(self.records) or
+                any(set(entry["records"]) != set(self.records[source])
+                    for source, entry in self.sources.items())):
+            raise ValueError("Source inventory does not match record selection")
 
     def to_json_file(self, json_filename: str) -> None:
         """Write the selection to json_filename, including records when not None.
@@ -274,6 +286,9 @@ class ProjectsList(object):
         projects_info: dict[str, object] = {"projects": self.projects}
         if self.records is not None:
             projects_info["records"] = self.records
+
+        if self.sources is not None:
+            projects_info["sources"] = self.sources
 
         with open(json_filename, u'w') as f:
             json.dump(projects_info, f, indent=4)
@@ -316,6 +331,26 @@ class ProjectsList(object):
                     if record not in records:
                         records.append(record)
         self.records[identities.source_path(rst_file)] = paths
+        self.refresh_inventory(build_dir)
+
+    def refresh_inventory(self, build_dir: str) -> None:
+        if self.records is None:
+            return
+        root = Path(build_dir).resolve()
+        normalized: dict[str, list[str]] = {}
+        for source, references in self.records.items():
+            paths = normalized.setdefault(identities.source_path(source), [])
+            for reference in references:
+                path = (root / reference).resolve()
+                if not path.is_relative_to(root):
+                    raise ValueError("Selected record escapes the build directory: " + reference)
+                relative = path.relative_to(root).as_posix()
+                if relative not in paths:
+                    paths.append(relative)
+        self.records = normalized
+        self.sources = inventory.Inventory(root).selected_sources(self.records)
+        self.projects = {project: True for entry in self.sources.values()
+                         for project in entry["projects"]}
 
 
 @contextmanager
@@ -523,13 +558,21 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
     """
 
     caller_directory = os.getcwd()
+    source_inventory = inventory.Inventory(caller_directory)
     try:
-        return _analyze_file(rst_file, extracted_projects_list_file)
+        return _analyze_file(rst_file, extracted_projects_list_file, source_inventory)
+    except (Exception, SystemExit):
+        try:
+            source_inventory.invalidate_source(rst_file)
+        except (OSError, ValueError, TypeError) as error:
+            fmt_utils.error(rst_file, "Source inventory could not be invalidated: " + str(error))
+        raise
     finally:
         os.chdir(caller_directory)
 
 
-def _analyze_file(rst_file: str, extracted_projects_list_file: str | None) -> bool:
+def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
+                  source_inventory: inventory.Inventory) -> bool:
     """Extract one document using the current directory as the build root.
 
     This is the implementation called by [analyze_file()](extract_projects.py).
@@ -548,8 +591,8 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None) -> bo
     analysis_error = False
     rst_file = identities.source_path(rst_file)
 
-    with open(rst_file) as f:
-        content = f.read()
+    raw_content = Path(rst_file).read_bytes()
+    content = raw_content.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
     all_blocks = list(enumerate(filter(
         lambda b: b.language in ["ada", "c"] if isinstance(b, blocks.CodeBlock) else True,
@@ -812,6 +855,11 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None) -> bo
                         directory.unlink()
                     else:
                         shutil.rmtree(directory)
+
+    source_inventory.replace_source(
+        rst_file, inventory.digest(raw_content), emitted_records,
+        complete=not analysis_error and not bool(code_block_at),
+        partial=bool(code_block_at))
 
     if extr_prjs is not None and extracted_projects_list_file is not None:
         extr_prjs.replace_records(rst_file, emitted_records, work_dir)

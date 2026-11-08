@@ -114,7 +114,8 @@ def inputs(block: blocks.CodeBlock) -> dict[str, Any] | None:
             name: hashlib.sha256((package / name).read_bytes()).hexdigest()
             for name in ("blocks.py", "chop.py", "resource.py", "constants.py",
                          "extract_projects.py", "extraction_cache.py",
-                         "toolchain_setup.py", "toolchain_info.py", "data/toolchain.ini")
+                         "toolchain_setup.py", "toolchain_info.py", "inventory.py",
+                         "data/toolchain.ini")
         }
         identity = {
             "schema": 1,
