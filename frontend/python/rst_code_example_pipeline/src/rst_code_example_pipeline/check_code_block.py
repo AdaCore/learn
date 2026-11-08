@@ -35,6 +35,7 @@ import glob
 import re
 
 from . import blocks
+from . import cache
 from . import checks
 from . import constants
 from . import fmt_utils
@@ -166,22 +167,13 @@ def check_block(block: blocks.CodeBlock,
         return output
 
     def set_versions():
-        gcc_version = None
-        gnat_version = None
-        gnat_prove_version = None
-        gprbuild_version = None
-        try:
-            gcc_version = run("gcc", "--version").partition('\n')[0]
-            gnat_version = run("gnat", "--version").partition('\n')[0]
-            gnat_prove_version = run("gnatprove", "--version").partition('\n')[0]
-            gprbuild_version = run("gprbuild", "--version").partition('\n')[0]
-        except Exception:
-            gcc_version = "<unknown>" if gcc_version is None else gcc_version
-            gnat_version = "<unknown>" if gnat_version is None else gnat_version
-            gnat_prove_version = "<unknown>" if gnat_prove_version is None else gnat_prove_version
-            gprbuild_version = "<unknown>" if gprbuild_version is None else gprbuild_version
-
-        return gcc_version, gnat_version, gnat_prove_version, gprbuild_version
+        versions = []
+        for tool in ("gcc", "gnat", "gnatprove", "gprbuild"):
+            try:
+                versions.append(run(tool, "--version").partition('\n')[0])
+            except (OSError, S.CalledProcessError):
+                versions.append("<unknown>")
+        return versions
 
     def extract_diagnostics(lines):
         diags = []
@@ -279,6 +271,12 @@ def check_block(block: blocks.CodeBlock,
                     "Wrong language selected for run class '{}'".format(
                         code_class))
 
+    gcc_version, gnat_version, gnat_prove_version, gprbuild_version = set_versions()
+    fingerprint = cache.input_fingerprint(block, max_columns, {
+        "gcc": gcc_version, "gnat": gnat_version,
+        "gnatprove": gnat_prove_version, "gprbuild": gprbuild_version,
+    })
+
     if LOOK_FOR_PREVIOUS_CHECKS:
         ref_block_check = None
 
@@ -287,7 +285,8 @@ def check_block(block: blocks.CodeBlock,
         except Exception:
             pass
 
-        if ref_block_check is not None and not force_checks:
+        if (ref_block_check is not None and not force_checks and
+                cache.can_reuse(ref_block_check, fingerprint, block)):
             has_error = not ref_block_check.status_ok
             if verbose:
                 print("Code block {} already checked. Skipping...".format(loc))
@@ -301,8 +300,6 @@ def check_block(block: blocks.CodeBlock,
 
     if verbose:
         print(fmt_utils.header("Checking code block {}".format(loc)))
-
-    gcc_version, gnat_version, gnat_prove_version, gprbuild_version = set_versions()
 
     if verbose:
         import shutil
@@ -321,7 +318,9 @@ def check_block(block: blocks.CodeBlock,
         print("Specified GNATprove version {}".format(block.gnatprove_version))
         print("Specified GPRbuild version {}".format(block.gprbuild_version))
 
-    block_check = checks.BlockCheck(text_hash=block.text_hash, text_hash_short=block.text_hash_short)
+    block_check = checks.BlockCheck(text_hash=block.text_hash,
+                                   text_hash_short=block.text_hash_short,
+                                   fingerprint=fingerprint)
     block_check.status_ok = True
 
     # Syntax check
@@ -373,6 +372,7 @@ def check_block(block: blocks.CodeBlock,
 
     if block.compile_it:
         check_error = False
+        build_returncode = 0
 
         if block.language == "ada":
             cmdline = None
@@ -390,6 +390,7 @@ def check_block(block: blocks.CodeBlock,
                 out = run(*cmdline)
 
             except S.CalledProcessError as e:
+                build_returncode = e.returncode
                 if constants.CLASS_ADA_EXPECT_COMPILE_ERROR in block.classes:
                     compile_error = True
                 else:
@@ -405,7 +406,8 @@ def check_block(block: blocks.CodeBlock,
             code_check = checks.CodeCheck(version=gnat_version,
                                           status_ok=(not check_error),
                                           logfile="build.log",
-                                          cmdline=str(cmdline))
+                                          cmdline=str(cmdline),
+                                          returncode=build_returncode)
 
             block_check.add_check("BUILD", code_check)
 
@@ -428,6 +430,7 @@ def check_block(block: blocks.CodeBlock,
                     cmdline = ["gcc", "-c"] + sources
                 out = run(*cmdline)
             except S.CalledProcessError as e:
+                build_returncode = e.returncode
                 if constants.CLASS_C_EXPECT_COMPILE_ERROR in block.classes:
                     compile_error = True
                 else:
@@ -441,7 +444,8 @@ def check_block(block: blocks.CodeBlock,
             code_check = checks.CodeCheck(version=gcc_version,
                                           status_ok=(not check_error),
                                           logfile="build.log",
-                                          cmdline=str(cmdline))
+                                          cmdline=str(cmdline),
+                                          returncode=build_returncode)
 
             block_check.add_check("BUILD", code_check)
 
