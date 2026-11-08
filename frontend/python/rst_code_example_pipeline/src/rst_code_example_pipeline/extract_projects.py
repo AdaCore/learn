@@ -408,7 +408,7 @@ class ProjectsList(object):
                 if relative not in paths:
                     paths.append(relative)
         self.records = normalized
-        self.sources = inventory.Inventory(root).selected_sources(self.records)
+        self.sources = inventory.Inventory(root, source_names=list(self.records)).selected_sources(self.records)
         self.projects = {project: True for entry in self.sources.values()
                          for project in entry["projects"]}
 
@@ -642,7 +642,7 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
     """
 
     caller_directory = os.getcwd()
-    source_inventory = inventory.Inventory(caller_directory)
+    source_inventory = inventory.Inventory(caller_directory, source_names=[rst_file])
     try:
         return _analyze_file(rst_file, extracted_projects_list_file, source_inventory)
     except (Exception, SystemExit):

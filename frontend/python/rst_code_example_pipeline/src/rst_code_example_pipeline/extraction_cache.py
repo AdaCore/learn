@@ -89,7 +89,7 @@ def revision() -> dict[str, str]:
             for name in ("blocks.py", "chop.py", "resource.py", "constants.py",
                          "identities.py", "extract_projects.py", "extraction_cache.py",
                          "incremental.py", "toolchain_setup.py", "toolchain_info.py",
-                         "inventory.py", "data/toolchain.ini")}
+                         "inventory.py", "catalog.py", "data/toolchain.ini")}
 
 
 def configuration() -> dict[str, Any]:

@@ -32,6 +32,7 @@ from . import blocks
 from . import cache
 from . import inventory
 from . import checks
+from . import catalog
 from . import constants
 from . import fmt_utils
 from . import toolchain_setup
@@ -242,6 +243,7 @@ def check_block(block: blocks.CodeBlock,
                     "Wrong language selected for run class '{}'".format(
                         code_class))
 
+    check_session = inventory.CheckSession(json_file)
     gcc_version, gnat_version, gnat_prove_version, gprbuild_version = set_versions()
     fingerprint = cache.input_fingerprint(block, max_columns, {
         "gcc": gcc_version, "gnat": gnat_version,
@@ -252,7 +254,9 @@ def check_block(block: blocks.CodeBlock,
         ref_block_check = None
 
         try:
-            ref_block_check = checks.BlockCheck.from_json_file()
+            ref_block_check = check_session.load()
+        except catalog.CatalogError:
+            raise
         except Exception:
             pass
 
@@ -267,7 +271,7 @@ def check_block(block: blocks.CodeBlock,
                 print_error(
                     loc, "Previous check of example has failed"
                 )
-            inventory.record_check(json_file, ref_block_check, fingerprint, reused=True)
+            check_session.save(ref_block_check, fingerprint, reused=True)
             return has_error or bool(wrong_language_classes)
 
     if verbose:
@@ -335,8 +339,7 @@ def check_block(block: blocks.CodeBlock,
         # return comes before the declaration checks that would carry it.
         has_error = has_error or bool(wrong_language_classes)
         block_check.status_ok = not has_error
-        block_check.to_json_file()
-        inventory.record_check(json_file, block_check, fingerprint)
+        check_session.save(block_check, fingerprint)
         return has_error
 
     compile_error = False
@@ -645,8 +648,7 @@ def check_block(block: blocks.CodeBlock,
         print_diags()
 
     block_check.status_ok = not has_error
-    block_check.to_json_file()
-    inventory.record_check(json_file, block_check, fingerprint)
+    check_session.save(block_check, fingerprint)
 
     toolchain_setup.reset_toolchain()
 

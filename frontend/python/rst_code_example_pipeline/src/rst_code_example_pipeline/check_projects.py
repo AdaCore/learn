@@ -180,10 +180,11 @@ def get_projects(build_dir: str, projects_list_file: str | None = None,
         describes the format, its producers, and inventory summaries.
     """
     json_files_regex_list: list[str] = list()
+    catalog_projects: list[str] | None = None
 
     os.chdir(build_dir)
     try:
-        inventory.Inventory(Path.cwd())
+        source_inventory = inventory.Inventory(Path.cwd(), source_names=[])
     except (OSError, ValueError, TypeError, RecursionError) as error:
         print("ERROR: Could not load source inventory: " + str(error))
         if skipped is not None:
@@ -232,8 +233,27 @@ def get_projects(build_dir: str, projects_list_file: str | None = None,
                                 reference, error))
                             if skipped is not None:
                                 skipped.append(reference)
+                if paths:
+                    try:
+                        source_inventory.adopt_legacy()
+                        if source_inventory.catalog.exists:
+                            current = source_inventory.catalog.records(
+                                [str(Path(path).relative_to(root)) for path in paths])
+                            for path, source in list(paths.items()):
+                                row = current.get(Path(path).relative_to(root).as_posix())
+                                if row is None or row["source"] != source:
+                                    print("ERROR: Selected record is not current in catalog: " + path)
+                                    if skipped is not None:
+                                        skipped.append(path)
+                                    paths.pop(path)
+                    except (OSError, ValueError, TypeError, RecursionError) as error:
+                        print("ERROR: Could not read selected catalog records: " + str(error))
+                        if skipped is not None:
+                            skipped.append(str(source_inventory.catalog_path))
+                        return {}
                 return get_blocks(list(paths), skipped, literal=True,
                                   expected_sources=paths, expected_records=expected_records)
+            catalog_projects = list(extracted_projects.projects)
             for prj in extracted_projects.projects:
                 json_files_regex_list.append(extract_projects.get_project_dir(prj) +
                                             "/**/" + constants.BLOCK_INFO_FILENAME)
@@ -242,6 +262,26 @@ def get_projects(build_dir: str, projects_list_file: str | None = None,
     else:
         json_files_regex_list.append("./**/" + constants.BLOCK_INFO_FILENAME)
 
+    if json_files_regex_list:
+        try:
+            source_inventory.adopt_legacy()
+            if source_inventory.catalog.exists:
+                current = source_inventory.catalog.records(projects=catalog_projects)
+                root = Path.cwd()
+                for reference, message in source_inventory.catalog.errors(projects=catalog_projects).items():
+                    path = str(root / reference)
+                    print("ERROR: Legacy record could not be adopted: " + path + ": " + message)
+                    if skipped is not None:
+                        skipped.append(path)
+                paths = {str(root / reference): row["source"] for reference, row in current.items()}
+                expected = {str(root / reference): row["record"] for reference, row in current.items()}
+                return get_blocks(list(paths), skipped, literal=True,
+                                  expected_sources=paths, expected_records=expected)
+        except (OSError, ValueError, TypeError, RecursionError) as error:
+            print("ERROR: Could not read catalog records: " + str(error))
+            if skipped is not None:
+                skipped.append(str(source_inventory.catalog_path))
+            return {}
     projects = get_blocks(json_files_regex_list, skipped)
 
     return projects

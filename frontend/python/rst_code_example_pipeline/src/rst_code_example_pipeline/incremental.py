@@ -76,6 +76,7 @@ def _scope(paths: list[str], store: inventory.Inventory) -> _Scope:
     raise ValueError; path-resolution and file-inspection errors propagate.
     This function writes nothing.
     """
+    known_sources = set(store.source_names())
     files: set[Path] = set()
     directories: set[Path] = set()
     for name in paths:
@@ -83,7 +84,7 @@ def _scope(paths: list[str], store: inventory.Inventory) -> _Scope:
         try:
             mode = path.stat().st_mode
         except FileNotFoundError:
-            if path.suffix.lower() != ".rst" and str(path) not in store.sources:
+            if path.suffix.lower() != ".rst" and str(path) not in known_sources:
                 raise ValueError("Missing incremental scope: " + str(path))
             files.add(path)
         else:
@@ -271,7 +272,7 @@ def select(build_dir: str | Path, paths: list[str],
     if changed_files is not None and not changed_files:
         raise ValueError("Changed-files mode requires at least one path")
     invocation = Path.cwd()
-    store = inventory.Inventory(build_dir)
+    store = inventory.Inventory(build_dir, source_names=[])
     scope = _scope(paths, store)
     if since_commit is not None:
         candidates, hints = _git_selection(scope, since_commit, invocation)
@@ -287,8 +288,9 @@ def select(build_dir: str | Path, paths: list[str],
                 raise ValueError("Changed file is outside source scope: " + str(path))
             if path.suffix.lower() != ".rst" and path not in scope.files:
                 raise ValueError("Changed file is not an RST source: " + str(path))
-    candidates.update(Path(source) for source in store.sources if scope.contains(Path(source)))
+    candidates.update(Path(source) for source in store.source_names() if scope.contains(Path(source)))
     candidates.update(hints)
+    store = inventory.Inventory(build_dir, source_names=[str(path) for path in candidates])
     provenance = extraction_cache.source_provenance()
     tools: dict[tuple[str, ...], dict[str, str] | None] = {}
     changed: list[str] = []
