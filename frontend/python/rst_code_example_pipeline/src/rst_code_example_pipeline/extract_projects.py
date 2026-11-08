@@ -1,20 +1,16 @@
 #! /usr/bin/env python3
 
-"""
-Extract the code blocks of the ReST sources into a build directory, ready for
-the checking commands to pick up. Only Ada and C code blocks are extracted,
-and each one must name a project; a code block that names none ends the run.
-A code block is split into individual source files -- with gnatchop for Ada,
-or by a leading filename marker for C and for an Ada code block that asks to
-be chopped manually -- and those files are written to a directory of their
-own, named after a hash of the code block's text, under a directory named
-after the project. Beside them goes a record of what the code block declares,
-as block_info.json, which is what a checking command reads to decide what to
-run. A code block that asks to be compiled or run also gets a project file
-written for it, and one that asks to be proved gets a second project file in
-SPARK mode; only an Ada code block can ask to be proved. The list of the
-projects extracted can also be collected into a JSON file, so that a later
-check can be limited to exactly those projects.
+"""Extract Ada and C examples from reStructuredText documents for checking.
+The extract-code command calls analyze_file() for each document. Every code
+block must name a project. The function splits examples into source files,
+using gnatchop for Ada or filename markers for manual splitting, and
+accumulates those files separately for each project within one document.
+Each emitted block gets its own snapshot of the sources available at that
+point and a block_info.json record describing its requested checks. The
+function generates project files for requested builds and Ada proofs.
+The command can write a JSON selection of its emitted record paths for
+check-code. Targeted extraction still collects earlier sources needed by
+the selected block while retaining other stored occurrences.
 """
 
 # The text above is what argparse prints as this command's help
@@ -193,8 +189,29 @@ def write_project_file(main_file: str | None,
     return gpr_filename
 
 class ProjectsList(object):
+    """Represent the extracted block records selected for a checking run.
+
+    The [extract-code command](../../README.md#save-a-selection-from-extraction)
+    writes this object as JSON, and [check_projects.get_projects()](check_projects.py)
+    reads it to find records to check. The ``projects`` mapping names projects;
+    the optional ``records`` mapping supplies exact block-info paths grouped
+    under normalized source filenames. Record paths are relative to the build
+    directory, even when the selection file is stored elsewhere.
+
+    ``records=None`` preserves older project-directory scanning. An empty
+    mapping explicitly selects no records. For an optional source-checkout
+    explanation, see [record selection](../../ARCHITECTURE.md#selecting-records-for-checking).
+    """
+
     @staticmethod
     def from_json_file(json_filename: str) -> ProjectsList | None:
+        """Read a selection file and return its project names and record paths.
+
+        Returns a ProjectsList object, or None if json_filename does not name
+        a regular file. A saved object without records uses project-directory
+        scanning. File-reading, JSON-decoding, and constructor errors propagate;
+        only the supplied records structure is validated by the constructor.
+        """
 
         if os.path.isfile(json_filename):
             with open(json_filename, u'r') as f:
@@ -205,6 +222,22 @@ class ProjectsList(object):
 
     def __init__(self, projects: dict[str, bool] | None = None,
                  records: dict[str, list[str]] | None = None) -> None:
+        """Create a selection from project names and optional exact record paths.
+
+        Args:
+            projects (dict[str, bool], optional): Project names mapped to True.
+                None creates an empty mapping. This value is not validated.
+            records (dict[str, list[str]], optional): Source filenames mapped
+                to lists of selected block-info paths. None uses older project
+                scanning; an empty mapping selects nothing. The producers
+                normalize source names with [identities.source_path()](identities.py)
+                and make record paths relative to the build directory.
+
+        Raises:
+            ValueError: If records is supplied but is not a dictionary mapping
+                strings to lists of strings. Construction does not validate
+                those paths or read the block records.
+        """
         self.projects: dict[str, bool] = projects if projects is not None else \
             dict()
         if records is not None and (
@@ -216,6 +249,12 @@ class ProjectsList(object):
         self.records = records
 
     def to_json_file(self, json_filename: str) -> None:
+        """Write the selection to json_filename, including records when not None.
+
+        Always writes projects. Omitting records preserves project-directory
+        scanning when another process reads the file; writing an empty mapping
+        explicitly selects no blocks. File and serialization errors propagate.
+        """
         projects_info: dict[str, object] = {"projects": self.projects}
         if self.records is not None:
             projects_info["records"] = self.records
@@ -228,6 +267,24 @@ class ProjectsList(object):
 
     def replace_records(self, rst_file: str, paths: list[str],
                         build_dir: str) -> None:
+        """Replace one source's selected record paths, retaining other source entries.
+
+        Args:
+            rst_file (str): Source filename to normalize as the mapping key.
+            paths (list[str]): Emitted block-info paths relative to build_dir.
+                An empty list records that no block was emitted for this source.
+            build_dir (str): Build root used to find records when adopting an
+                older selection containing only project names.
+
+        Note:
+            If records is None, this function first scans the named projects
+            and groups their readable block records by normalized source path.
+            It raises ValueError for a record that cannot be loaded or lacks
+            a string source filename. File-reading errors can also propagate.
+            The in-memory mapping may already be partly changed when adoption
+            fails. This method does not write the selection file; the caller
+            uses [to_json_file()](extract_projects.py) to persist it.
+        """
         if self.records is None:
             self.records = {}
             for project in self.projects:
@@ -246,47 +303,45 @@ class ProjectsList(object):
 
 
 def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None) -> bool:
-    """Extracts the code blocks of a single ReST file
+    """Extract one document's code examples below the current working directory.
 
-    Each active code block is written to its own project directory below the
-    current working directory, together with the ``block_info.json`` file that
-    describes it for the checking stage.
+    Source files accumulate separately for each project in this document.
+    Each active block gets its own copy of the sources available through that
+    point, plus a block_info.json description. The extractor keeps blocks
+    with identical text as separate occurrences. The function replaces changed
+    or damaged source copies; unchanged source directories retain their earlier
+    checking data.
+
+    If the module's code_block_at setting selects one block, the function
+    still processes preceding blocks of that project to collect its sources.
+    It emits only active blocks and leaves other stored occurrences in place.
+    Full extraction also removes obsolete matching source records inside the
+    projects processed by this call, without scanning absent projects.
 
     Args:
-        rst_file (str): The ReST file to extract the code blocks from
-        extracted_projects_list_file (str, optional): JSON file the names of
-            the extracted projects are added to. Defaults to None.
+        rst_file (str): Document to read; a relative path is based on the
+            current working directory, which must be the build root.
+        extracted_projects_list_file (str, optional): Selection file to update
+            with this source's emitted block-info paths. Existing entries for
+            other source files are retained. None writes no selection. Relative
+            paths are interpreted from the build root.
 
     Returns:
-        bool: The error flag for this file. The extraction command turns a
-            true value into a non-zero exit status.
+        bool: False on normal return, including after handled per-block
+        splitting and declaration errors. Those printed diagnostics are not
+        reflected in the return value.
+
+    Raises:
+        SystemExit: If a block to be processed has no project name.
 
     Note:
-        That flag is effectively the constant ``False`` today, so the exit
-        status derived from it never becomes non-zero:
-
-        * The single assignment that would set it sits in the nested
-          ``expand_source_files()``. Without a ``nonlocal`` declaration it
-          binds a fresh local there rather than the flag defined in this
-          function, so the chopping failure it records dies with the nested
-          scope.
-        * The remaining per-block errors printed here never touch the flag at
-          all: a block whose button and language do not go together, and a
-          block with no button indicator.
-        * The one condition this function treats as fatal for the whole run,
-          a code block with no project name, calls ``exit(1)`` directly and so
-          bypasses the flag too.
-
-        A caller that inspects only the returned value therefore always
-        concludes the file was extracted cleanly. In the extraction command
-        this leaves the failure branch unreachable; that branch also announces
-        ``TEST ERROR`` through ``fmt_utils.simple_success()``, the formatter
-        for success messages.
-
-        Not every ``ERROR`` line printed here marks a failure either. Removing
-        a per-block directory left over from an earlier run whose info JSON
-        file has gone missing is reported the same way, and that is a recovery
-        on the success path.
+        Unhandled errors reading the input or selection, or copying sources,
+        propagate. Errors do not roll back files changed earlier in the
+        call, and can leave the working directory changed. Callers must read
+        diagnostics as well as inspecting the returned flag. See the optional
+        source-checkout [source-context explanation](../../ARCHITECTURE.md#keeping-the-sources-for-each-occurrence)
+        for directory selection, using older directories whose records lack
+        an occurrence ID, and cleanup rules.
     """
 
     analysis_error = False

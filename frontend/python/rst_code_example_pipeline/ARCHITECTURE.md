@@ -36,7 +36,9 @@ including `ada-expect-compile-error`, `c-expect-compile-error`, and
 They do not make an absent check count as a completed one.
 
 The same object records two digests of the example text: `text_hash` is the
-full digest, and `text_hash_short` supplies the extracted directory name.
+full digest, and `text_hash_short` supplies an extracted directory-name
+prefix. Repeated occurrences can use suffixes, as explained under
+[source snapshots](#keeping-the-sources-for-each-occurrence).
 These fields identify the block text. They do not describe all the files,
 tools, and options used in a check; that is the purpose of the separate
 [input fingerprint](#identifying-the-inputs-to-a-check).
@@ -47,9 +49,10 @@ The [extract-code command](README.md#extract-and-check-an-example) calls
 [extract_projects.analyze_file()](src/rst_code_example_pipeline/extract_projects.py)
 for each document. The function parses declarations, splits each example
 into source files, and writes those files below the chosen build directory.
-An example for project `Hello` is written under
-`projects/Hello/<text_hash_short>/`. The placeholder here means the digest
-stored on that example, not a literal directory name.
+An example for project `Hello` can be written under
+`projects/Hello/<text_hash_short>/`. The placeholder means the digest stored
+on that example. Other occurrences can need a suffix, so readers should
+use the emitted paths rather than construct a directory name.
 
 The extractor uses [chop.real_gnatchop()](src/rst_code_example_pipeline/chop.py)
 to split Ada compilation units into files. For C, or an Ada example that
@@ -65,6 +68,108 @@ Beside the sources, the extractor writes `block_info.json`, a
 requested build or proof work. Checking commands read these files rather
 than reopening the original document. Running extraction is therefore a
 prerequisite after changing a document.
+
+## Keeping the sources for each occurrence
+
+A later example can rely on a declaration introduced by an earlier block
+of the same project. Extraction processes a project's blocks in document
+order and collects their files. If a later block supplies a file with the
+same name, its contents replace the earlier contents for subsequent blocks.
+This collection starts again for each input document and each project.
+
+Two blocks with identical text can therefore require different checks.
+Consider four successive blocks of one project: a library declaration,
+a client that uses it, a changed library declaration, and the same client
+text again. The digests of the two client blocks' own text match, but the client must
+be checked once with each library version. Giving both clients
+one extracted directory would lose one of those source combinations.
+
+An occurrence means one block at its original parsed position in a source
+document. For each occurrence it emits, the extractor writes a separate
+directory holding the sources accumulated through that point: its source
+snapshot. The [identities.source_path() function](src/rst_code_example_pipeline/identities.py)
+converts the source filename to an absolute path and resolves symbolic links.
+Extraction, selection, and lookup use this normalized path when comparing
+source documents. The
+[identities.occurrence_id() function](src/rst_code_example_pipeline/identities.py)
+calculates `occurrence_id` from the normalized source filename, project,
+and the position assigned before active-block selection. Full and targeted
+extraction of the same input therefore agree on that identity. Inserting
+an earlier parsed block can change the position and therefore the identity.
+
+The [identities.source_snapshot() function](src/rst_code_example_pipeline/identities.py)
+reads the source files and maps each distinct filename to a digest of its
+bytes. The extractor saves that mapping as `CodeBlock.effective_sources`.
+It describes every source file available to the occurrence, while
+`CodeBlock.source_files` names only the files introduced by that block.
+The [checking input fingerprint](#identifying-the-inputs-to-a-check) includes
+these recorded source digests and the actual extracted file contents, but
+excludes `occurrence_id`: source location alone does not change a check.
+
+A directory can retain the original `text_hash_short` name. Other
+occurrences with that text use names with an occurrence suffix. Callers
+should use the emitted record paths or the [lookup function](#finding-a-record-for-a-source-location),
+rather than constructing paths from the block text.
+
+[analyze_file()](src/rst_code_example_pipeline/extract_projects.py) compares
+a retained directory's recorded source digests with the new snapshot and
+reads its actual source files. If sources changed, are missing, or no longer
+match their recorded contents, the function replaces that directory's sources
+and discards the old checking data. When the existing directory belongs to
+this occurrence, is not a symbolic link, and its recorded and actual sources
+match with no unexpected source files, the function retains its saved
+checking results.
+It still writes the current block information and required generated project
+files; the checking cache independently decides whether a result is reusable.
+
+During full extraction, it removes obsolete occurrence directories whose
+saved source path and project match the source and project being processed.
+It does not traverse projects absent from the input. Targeted extraction
+retains other stored occurrences while collecting sources from preceding
+blocks for the selected block.
+
+An older directory has only `text_hash_short` as its name, and its saved record
+has no `occurrence_id`. The extractor can use it for the current occurrence
+when its normalized saved source path and project match. If several blocks
+in the current project share that short digest, the saved `line_start` and
+`line_end` must also match the current block. If only one block has that
+digest, its source lines may have moved. When the extractor uses an older
+directory, it writes the current block information, including the occurrence
+ID and source snapshot, and replaces its source files as needed.
+
+## Selecting records for checking
+
+The [ProjectsList class](src/rst_code_example_pipeline/extract_projects.py)
+represents the selection exchanged by extraction and checking. Its
+`projects` mapping records project names. Its optional `records` mapping
+groups emitted `block_info.json` paths under their normalized absolute
+source filenames. Those record paths are relative to the build directory,
+even when the selection file is stored elsewhere.
+
+The `extract-code` command starts an empty selection on each invocation,
+then adds the emitted records of its current input documents. The
+`analyze_file()` API is different: it loads an existing selection and calls
+[ProjectsList.replace_records()](src/rst_code_example_pipeline/extract_projects.py)
+to replace only the entry for the source it processes. That method leaves
+other source entries in place and adopts records from an older project-only
+selection before replacing the entry. It changes the in-memory object;
+[ProjectsList.to_json_file()](src/rst_code_example_pipeline/extract_projects.py)
+is the separate step that writes it.
+
+[check_projects.get_projects()](src/rst_code_example_pipeline/check_projects.py)
+interprets a present `records` mapping as literal record paths, rather than
+search patterns. It resolves those paths within the build directory,
+rejects paths outside it and conflicting source assignments, and checks
+repeated references only once. [get_blocks()](src/rst_code_example_pipeline/check_projects.py)
+loads each record and confirms that its stored source filename matches the
+source named in the selection. Invalid references are reported while valid
+references can still be returned for checking.
+
+An empty mapping explicitly selects no records. When no `records` mapping
+is supplied, an older selection instead scans its named project directories. Without a
+selection file argument, the checking command searches the build directory
+for all stored block records. The selected paths determine the records to
+consider; `check_projects()` still skips records marked inactive.
 
 ## Toolchain setup
 
@@ -90,7 +195,8 @@ which do not all perform that cleanup.
 
 The [check-code command](README.md#extract-and-check-an-example) uses
 [check_projects.check_projects()](src/rst_code_example_pipeline/check_projects.py)
-to find `block_info.json` files and check active examples. The
+to [find selected records](#selecting-records-for-checking) and check active
+examples. Without a selection it searches for `block_info.json` files. The
 [check-block command](README.md#check-one-extracted-example) instead takes
 individual paths and also checks examples marked inactive. Both routes
 call [check_code_block.check_block()](src/rst_code_example_pipeline/check_code_block.py),
@@ -154,8 +260,9 @@ computes a digest of the inputs used to decide whether a saved result still
 applies. Its caller has already changed into the example's directory. It
 includes:
 
-- The `CodeBlock` fields other than the original document path, source line
-  numbers, and active state.
+- The `CodeBlock` fields, including the recorded source digests in
+  `effective_sources`. The original document path, source line numbers, active
+  state, and `occurrence_id` are excluded.
 - The contents of the block's named source and project files, plus regular
   files in the current directory ending in `.adb`, `.ads`, `.c`, `.h`, `.gpr`,
   or `.adc`. This also covers accumulated sources from earlier blocks.
@@ -207,3 +314,23 @@ saved failure therefore still causes a checking command to fail. An older
 record without an input fingerprint can be loaded, but cannot pass this
 reuse check. The checking commands' `--force` option bypasses reuse while
 continuing to honor no-check declarations.
+
+## Finding a record for a source location
+
+A consumer that displays saved output needs to distinguish repeated blocks
+without assuming a directory name. [identities.find_block_directory()](src/rst_code_example_pipeline/identities.py)
+searches a project's original text-hash directory and its suffixed variants.
+It reads their block information and requires a matching project, normalized
+source filename, text digest, and source line range. Exactly one readable
+match is required. If there is no match or more than one match, the function
+returns `None`, so the consumer can leave output unavailable instead of
+choosing arbitrarily.
+
+The caller supplies a line index in the original source document, with zero
+for the first line. The saved `line_start` and `line_end` use the same indices;
+the lookup includes `line_start` and excludes `line_end`. Relative source
+names in older saved records are resolved from the build directory, while
+the requested source path is resolved from the caller's working directory.
+The function does not run checks, compare `occurrence_id`, or inspect source
+contents. Its result identifies a stored record, not proof that extraction
+or checking is up to date.
