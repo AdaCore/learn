@@ -248,10 +248,10 @@ class WidgetCodeDirective(Directive):
             if self.options:
                 widget.parseOpts(self.options)
 
-            # Hash of source-code
-            #
-            # str_content: adapting content into format used in
-            #              compile_blocks.py
+            # Build the lookup digests by joining body lines, appending a newline,
+            # and encoding as UTF-8. Keep MD5 for the public lookup value; SHA-256
+            # lets CodeBlockInfo also compare this body with the block text stored
+            # in the metadata's text field.
             str_content = ('\n'.join(self.content) + "\n").encode("utf-8")
             text_sha256 = hashlib.sha256(str_content).hexdigest()
             text_hash_short = hashlib.md5(str_content).hexdigest()

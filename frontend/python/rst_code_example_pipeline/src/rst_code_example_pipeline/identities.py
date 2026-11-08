@@ -85,9 +85,10 @@ def find_block_directory(build_dir: str | Path, project: str,
     """Return the unique directory whose stored block matches a source location.
 
     The function searches the project's text-hash directory and its suffixed
-    variants, then reads their block information. It does not compare
-    ``occurrence_id``, inspect source contents, or establish that checks are
-    up to date.
+    variants, then reads their block information. An optional text_sha256 adds
+    a comparison with the actual saved block text. The function does not
+    compare occurrence_id, inspect extracted source files, or establish that
+    checks are up to date.
 
     Args:
         build_dir (str | Path): Root containing the extracted project tree.
@@ -97,21 +98,38 @@ def find_block_directory(build_dir: str | Path, project: str,
             paths in older stored blocks are instead based on build_dir.
         line_number (int): Zero-based line index in the original source
             document. A match requires line_start <= line_number < line_end.
-        text_hash_short (str): Block-text digest to match in the saved record
-            and in the directory-name prefix.
+        text_hash_short (str): Public block-text lookup value to match in the saved
+            record and directory-name prefix. [CodeBlock](blocks.py) normally
+            computes the complete hexadecimal MD5 digest for this field.
         base_project_dir (str): Project subtree below build_dir; defaults to
             ``projects``. Dots in project become path separators.
+        text_sha256 (str, optional): Lowercase hexadecimal
+            [SHA-256 digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha256)
+            of the caller's current block text encoded as UTF-8, including any
+            trailing newline. When supplied, the function requires the saved block's text field
+            to contain a string. It encodes that string as UTF-8 and computes
+            its SHA-256 digest for comparison with text_sha256. It applies no line-ending
+            or whitespace normalization and uses no stored digest field for this
+            comparison.
+            None retains source, project, line-range, and public-hash matching
+            without this additional text comparison.
 
     Returns:
         Path, optional: The resolved directory if exactly one readable record
-        matches project, normalized source path, line range, and text digest.
-        Returns None for no match, multiple matches, or an OSError or ValueError
-        encountered while searching the project root. Unreadable candidate
-        records raising either of those errors are ignored.
+        matches project, normalized source path, line range, public lookup value,
+        and any supplied text digest.
+        The function returns None if no record matches, including when body
+        digests differ, or when several records match. It also returns None if
+        searching the project root raises OSError or ValueError. Candidate records
+        raising either error are ignored.
 
     Note:
-        Other loader or path-resolution errors can propagate. For an optional
-        source-checkout explanation, see
+        text_sha256 follows base_project_dir, so callers can keep the existing
+        positional arguments. Older records need no new metadata field when their
+        actual text matches. A matching body does not validate preceding sources,
+        current tools, or checking results; rerun extraction and checking after
+        changing those inputs. Other loader or path-resolution errors can propagate.
+        For an optional source-checkout explanation, see
         [record lookup](../../ARCHITECTURE.md#finding-a-record-for-a-source-location).
     """
     root = Path(build_dir) / base_project_dir / project.replace(".", "/")

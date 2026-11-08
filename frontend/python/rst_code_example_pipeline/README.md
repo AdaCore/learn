@@ -173,6 +173,25 @@ this command's selection. Passing that selection to `check-code` therefore
 checks only that example, even if other extracted examples remain in the
 build directory.
 
+### Locate saved output for the current text
+
+Consumers displaying saved output can use
+[find_block_directory()](src/rst_code_example_pipeline/identities.py) to
+locate one example by source document, project, line range, and public
+text-hash value. Its optional `text_sha256` argument adds the [SHA-256
+digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha256) of the
+current UTF-8 block text, including any trailing newline. When that argument
+is supplied, the function requires the saved block's `text` field to contain a
+string. It encodes that string as UTF-8 and recomputes its digest. The
+function returns a directory only when exactly one record matches. It returns
+`None` if no record matches, including when the body digest differs, or if
+several records match.
+
+Refresh extraction and checking after editing examples. Matching the block's
+own body does not establish that earlier declarations, tools, or checking
+results remain current. The [lookup explanation](ARCHITECTURE.md#finding-a-record-for-a-source-location)
+describes the comparison and the existing public hash fields.
+
 ## Check several examples in parallel
 
 When a build directory contains several examples, use `--jobs N` or `-j N`
