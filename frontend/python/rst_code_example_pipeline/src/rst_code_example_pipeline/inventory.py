@@ -991,12 +991,21 @@ class CheckSession:
                  expected_block: blocks.CodeBlock | None = None) -> None:
         """Capture the current catalog identity for a block-info path.
 
-        json_file is resolved from the caller's working directory. The constructor uses
-        [catalog.locate()](catalog.py) to find the nearest catalog in its ancestors. If
-        one exists, the record must be current and the actual metadata bytes must match
-        its metadata_sha256. Otherwise [ConflictError](catalog.py) is raised. Path,
-        metadata-reading, and catalog errors propagate. The constructor creates no state,
-        runs no tools, and loads no checking result.
+        json_file is resolved from the caller's working directory. The
+        constructor uses [catalog.locate()](catalog.py) to find the nearest
+        catalog in its ancestors. If one exists, the record must be current and
+        the actual metadata bytes must match its metadata_sha256. Otherwise
+        [ConflictError](catalog.py) is raised. Path, metadata-reading, and
+        catalog errors propagate.
+
+        expected_block optionally supplies the declarations copied or queued by
+        the caller. With a catalog, the constructor reconstructs a CodeBlock
+        from the same metadata bytes and compares its serialized fields with
+        expected_block. A mismatch raises ConflictError before tool probes.
+        None skips that additional comparison; without a catalog it is not
+        performed. Metadata decoding, object construction, and serialization
+        errors can propagate. The constructor creates no state, runs no tools,
+        and loads no checking result.
         """
         self.path = Path(json_file).resolve()
         self.catalog = catalog.locate(self.path)

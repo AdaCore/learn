@@ -3,14 +3,16 @@
 [select()](incremental.py) reads the build root's persistent
 [inventory.Inventory](inventory.py), backed by the [Catalog](catalog.py) when
 one exists. It reads known source keys and then loads only candidate source
-entries. The selector combines explicit or
-[Git](https://git-scm.com/) change hints with validation of every candidate's retained inputs. A complete
-compatible document can remain unchanged without reparsing its text.
-The extraction command uses [Selection](incremental.py) to find whole files
-to process and absent sources needing cleanup. This module writes no
-inventory, source snapshot, or command-selection file. Validating compiler
-splitting inputs can temporarily select tools and clear their links.
-See the optional source-checkout [incremental explanation](../../ARCHITECTURE.md#selecting-documents-for-incremental-extraction).
+entries. The selector combines explicit or [Git](https://git-scm.com/) change
+hints with validation of every candidate's retained inputs. A complete
+compatible document can remain unchanged without reparsing its text. The
+extraction command uses [Selection](incremental.py) to find whole files to
+process and absent sources needing cleanup. This module writes no inventory,
+source snapshot, or command-selection file. Validating compiler splitting
+inputs can create temporary command links in an environment used only for
+probes; the context removes those links afterward. See the optional
+source-checkout [incremental
+explanation](../../ARCHITECTURE.md#selecting-documents-for-incremental-extraction).
 """
 
 from __future__ import annotations
@@ -157,7 +159,8 @@ def _git_selection(scope: _Scope, revision: str,
 def _current(store: inventory.Inventory, source: str,
              provenance: dict[str, Any],
              tools: dict[tuple[str, ...], dict[str, str] | None]) -> str | None:
-    """Return a reason to refresh source, or None when its baseline can be retained.
+    """Return a reason to refresh source, or None when its baseline can be
+    retained.
 
     Args:
         store (inventory.Inventory): Loaded baseline for this build root.
@@ -172,9 +175,10 @@ def _current(store: inventory.Inventory, source: str,
     original bytes, matching metadata and recorded output-file bytes, no extra
     recognized source/project files, and matching per-block splitting inputs.
     Saved block objects are reconstructed without parsing the source document.
-    For compiler-based splitting, the first probe for a GNAT selection sets
-    its toolchain and clears selected-tool links in a finally clause. Manual
-    splitting needs no compiler probe.
+    For compiler-based splitting, the first probe for a GNAT selection uses
+    [toolchain_setup.environment()](toolchain_setup.py) to obtain temporary
+    command links and subprocess variables. The context removes those links
+    afterward. Manual splitting needs no compiler probe.
 
     The function writes no inventory or extracted output. Input, construction,
     and tool-selection errors can propagate for [select()](incremental.py) to
@@ -250,24 +254,27 @@ def select(build_dir: str | Path, paths: list[str],
         earlier output exists.
 
     Exactly one mode is required. In changed-files mode, the function includes
-    explicitly scoped files and recursively finds files with a .rst suffix under the
-    scoped directories, ignoring suffix case. Git mode discovers tracked and nonignored
-    untracked sources within scope. Both modes add change hints and earlier inventoried
-    paths in scope. Invalid modes, scopes, Git input, or a nonregular candidate raise
-    ValueError. Inventory loading or common extraction-information errors can also
-    propagate before a plan is returned. If validating an individual baseline raises
-    OSError, ValueError, TypeError, or RuntimeError, the function instead selects that
-    file for extraction. If inspecting a source file's filesystem status fails for a
-    reason other than the file being missing, the function selects that source for
-    extraction.
+    explicitly scoped files and recursively finds files with a .rst suffix
+    under the scoped directories, ignoring suffix case. Git mode discovers
+    tracked and nonignored untracked sources within scope. Both modes add
+    change hints and earlier inventoried paths in scope. Invalid modes, scopes,
+    Git input, or a nonregular candidate raise ValueError. Inventory loading or
+    common extraction-information errors can also propagate before a plan is
+    returned. If validating an individual baseline raises OSError, ValueError,
+    TypeError, or RuntimeError, the function instead selects that file for
+    extraction. If inspecting a source file's filesystem status fails for a
+    reason other than the file being missing, the function selects that source
+    for extraction.
 
-    The function first discovers known source keys without loading their payloads, then
-    loads only candidate source entries from an existing catalog. Without a catalog,
-    legacy inventory JSON is still read and validated in full. Missing state remains
-    missing: selection neither initializes a catalog nor imports older output. The
-    function writes no inventory, output, or selection files and does not change cwd.
-    Compiler-tool validation can select and clear tool links; failure in that cleanup
-    can prevent retention. The caller performs the selected extraction and removal work.
+    The function first discovers known source keys without loading their
+    payloads, then loads only candidate source entries from an existing
+    catalog. Without a catalog, legacy inventory JSON is still read and
+    validated in full. Missing state remains missing: selection neither
+    initializes a catalog nor imports older output. The function writes no
+    inventory, output, or selection files and does not change cwd.
+    Compiler-tool validation can create temporary command links for a
+    subprocess environment; failure to clean those links can prevent retention.
+    The caller performs the selected extraction and removal work.
     """
     if (changed_files is None) == (since_commit is None):
         raise ValueError("Select exactly one incremental mode")

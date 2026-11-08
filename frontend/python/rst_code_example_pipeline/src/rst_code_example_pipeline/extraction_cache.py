@@ -43,20 +43,22 @@ def _digest(text: str) -> str:
 
 
 def _tool_identity(env: Mapping[str, str] | None = None) -> dict[str, str] | None:
-    """Identify gnatchop on the current executable search path.
+    """Identify gnatchop in an optional subprocess environment.
 
-    The function uses [shutil.which()](https://docs.python.org/3/library/shutil.html#shutil.which)
-    to find [gnatchop](https://docs.adacore.com/gnat_ugn-docs/html/gnat_ugn/gnat_ugn/the_gnat_compilation_model.html#renaming-files-with-gnatchop),
+    The function uses [toolchain_setup.executable()](toolchain_setup.py) to
+    find
+    [gnatchop](https://docs.adacore.com/gnat_ugn-docs/html/gnat_ugn/gnat_ugn/the_gnat_compilation_model.html#renaming-files-with-gnatchop),
     resolves its path strictly, and runs that executable with --version and a
     five-second timeout. It returns a dictionary with path and version, where
-    version is the first output line with surrounding whitespace removed.
-    It does not select a toolchain; the caller supplies that environment.
+    version is the first output line with surrounding whitespace removed. env
+    supplies the executable search path and subprocess variables; None uses
+    current process variables. The function does not create a tool environment.
+    The caller must keep any temporary command links usable for this probe.
 
-    Returns None when no executable is found, the first output line is empty
-    or exactly '<unknown>', or the probe raises OSError, ValueError, or a
+    Returns None when no executable is found, the first output line is empty or
+    exactly '<unknown>', or the probe raises OSError, ValueError, or a
     [subprocess.SubprocessError](https://docs.python.org/3/library/subprocess.html#subprocess.SubprocessError),
-    including timeout or unsuccessful exit.
-    Other errors can propagate.
+    including timeout or unsuccessful exit. Other errors can propagate.
     """
     executable = toolchain_setup.executable("gnatchop", env)
     if executable is None:
@@ -133,14 +135,17 @@ def inputs(block: blocks.CodeBlock,
 
     Args:
         block (blocks.CodeBlock): [Block description](blocks.py) supplying
-            the splitting inputs. For compiler-based splitting, select its
-            toolchain before probing, or supply an identity previously
-            established for that selection through tool_identity.
+            the splitting inputs. For compiler-based splitting, provide the same
+            environment used for splitting, or an identity established in that
+            environment through tool_identity.
         tool_identity (dict[str, str], optional): Previously established
             gnatchop path and version from the selected toolchain. A nonempty
             mapping avoids another probe and is trusted without validation.
             None or an empty mapping allows the normal probe. Manual splitting
             ignores this argument.
+        env (Mapping[str, str], optional): Environment used for an executable probe
+            when tool_identity supplies none. None uses the current process
+            environment. This function neither creates nor closes that environment.
 
     Returns:
         dict[str, Any], optional: A JSON-compatible mapping containing format
@@ -261,17 +266,21 @@ class SourceCache:
     def prepare(self, block: blocks.CodeBlock,
                 expand: Callable[[], list[Resource]],
                 env: Mapping[str, str] | None = None) -> Contribution:
-        """Obtain one block's source contents from a valid record or an expansion callback.
+        """Obtain one block's source contents from a valid record or an expansion
+        callback.
 
-        The method collects [inputs()](extraction_cache.py) and hashes their sorted
-        JSON representation to compute the cache key.
+        The method collects [inputs()](extraction_cache.py) and hashes their
+        sorted JSON representation to compute the cache key.
 
         Args:
-            block (blocks.CodeBlock): [Splitting inputs](blocks.py); its toolchain
-                must already be selected by the caller.
+            block (blocks.CodeBlock): [Splitting inputs](blocks.py).
             expand (Callable[[], list[Resource]]): No-argument function that splits
                 this block and returns its ordered [Resource objects](resource.py).
                 It is called when the cache is bypassed or cannot be reused.
+            env (Mapping[str, str], optional): Environment used to identify gnatchop.
+                None uses the current process environment. The caller must arrange for
+                expand() to use the same tool environment and keep it usable for the
+                entire prepare() call.
 
         Returns:
             Contribution: Cached resources with reused=True when a readable record
@@ -282,11 +291,12 @@ class SourceCache:
             callback output with reused=False. Fresh output is returned as supplied;
             its validation and writing are the caller's responsibility.
 
-            Missing records, unavailable input information, and force=True all use
-            the callback. A cache directory outside the resolved root disables cache
-            reading and publication, but preserves computed provenance when known.
-            If reading or validation raises OSError, TypeError, ValueError, or
-            RecursionError, this method reports a warning and calls expand().
+            Missing records, unavailable input information, and force=True all
+            use the callback. A cache directory outside the resolved root
+            disables cache reading and publication, but preserves computed
+            provenance when known. If reading or validation raises OSError,
+            TypeError, ValueError, or RecursionError, this method reports a
+            warning and calls expand().
 
         Note:
             This method writes neither extracted files nor cache records. It can

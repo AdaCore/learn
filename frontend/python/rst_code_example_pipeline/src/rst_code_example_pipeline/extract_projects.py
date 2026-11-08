@@ -435,12 +435,14 @@ def _source_transaction(block: blocks.CodeBlock, project_dir: Path,
                         source_cache: extraction_cache.SourceCache) -> Iterator[tuple[list[Resource], dict[str, str]]]:
     """Prepare cumulative sources while the caller saves one occurrence.
 
-    Use this [context manager](https://docs.python.org/3/library/contextlib.html#contextlib.contextmanager)
+    Use this [context
+    manager](https://docs.python.org/3/library/contextlib.html#contextlib.contextmanager)
     in a with statement. It backs up the preceding sources and prepares a
     temporary copy, and obtains this block's source contents from source_cache.
     Those contents can be reused or freshly split. The helper writes them into
-    the copy and calculates the combined source digests. Before yielding, it replaces the
-    project's latest directory. A normal context exit retains the new tree.
+    the copy and calculates the combined source digests. Before yielding, it
+    replaces the project's latest directory. A normal context exit retains the
+    new tree.
 
     Args:
         block (blocks.CodeBlock): [Block description](blocks.py) supplying
@@ -453,7 +455,10 @@ def _source_transaction(block: blocks.CodeBlock, project_dir: Path,
             for the build root's .rst_pipeline/extraction directory. It supplies
             this block's source contents from a saved record or by calling the
             splitting function. The caller
-            must already have selected the block's toolchain.
+            does not need to select tools in advance. For compiler-based splitting,
+            this helper obtains a temporary [tool environment](toolchain_setup.py)
+            and passes it to cache-input probing and gnatchop. Manual splitting
+            needs no tool environment.
 
     Yields:
         tuple[list[Resource], dict[str, str]]: A list of this block's [Resource objects](resource.py),
@@ -572,28 +577,29 @@ def _remove_occurrence(project_dir: Path, block: blocks.CodeBlock,
 def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None) -> bool:
     """Extract one document's code examples below the current working directory.
 
-    Source files accumulate separately for each project in this document.
-    Each active block gets its own copy of the sources available through that
-    point, plus a block_info.json description. The extractor keeps blocks
-    with identical text as separate occurrences. The function replaces changed
-    or damaged source copies; unchanged source directories retain their earlier
+    Source files accumulate separately for each project in this document. Each
+    active block gets its own copy of the sources available through that point,
+    plus a block_info.json description. The extractor keeps blocks with
+    identical text as separate occurrences. The function replaces changed or
+    damaged source copies; unchanged source directories retain their earlier
     checking data.
 
-    If the module's code_block_at setting selects one block, the function
-    still processes preceding blocks of that project to collect its sources.
-    It emits only active blocks and leaves other stored occurrences in place.
-    If a preceding block fails during this call, the function still removes
-    saved occurrence directories whose block records match that failed block's
+    If the module's code_block_at setting selects one block, the function still
+    processes preceding blocks of that project to collect its sources. It emits
+    only active blocks and leaves other stored occurrences in place. If a
+    preceding block fails during this call, the function still removes saved
+    occurrence directories whose block records match that failed block's
     normalized source path, project, and occurrence ID. For an older record
     without an ID, the source path and project must match, together with the
-    exact line range.
-    During full extraction, the function removes obsolete output for this source
-    in the projects it processes before saving its [inventory.Inventory](inventory.py)
-    entry. Inventory then reconciles earlier paths across that source's projects. The latter step includes removed or
-    renamed projects and documents with no supported code blocks. It verifies
-    an obsolete record's saved source, project, and occurrence ID against the
-    earlier inventory entry; older records without an ID also require the
-    same line range. Output identifying another occurrence is preserved.
+    exact line range. During full extraction, the function removes obsolete
+    output for this source in the projects it processes before saving its
+    [inventory.Inventory](inventory.py) entry. Inventory then reconciles
+    earlier paths across that source's projects. The latter step includes
+    removed or renamed projects and documents with no supported code blocks. It
+    verifies an obsolete record's saved source, project, and occurrence ID
+    against the earlier inventory entry; older records without an ID also
+    require the same line range. Output identifying another occurrence is
+    preserved.
 
     Args:
         rst_file (str): Document to read; a relative path is based on the
@@ -625,46 +631,51 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
         Their source extraction must still succeed.
 
         Errors reading the input or reading or writing the selection file
-        propagate. Restoring sources, removing saved output, or resetting tool
-        links can also fail; errors outside the per-block handler propagate.
-        Failed source restoration or temporary-directory cleanup can leave
-        partially changed sources. The function restores the caller's working
-        directory on normal return and when an exception propagates. See the
-        optional source-checkout [source-context explanation](../../ARCHITECTURE.md#keeping-the-sources-for-each-occurrence)
+        propagate. Restoring sources, removing saved output, or cleaning
+        temporary tool environments can also fail; errors outside the per-block
+        handler propagate. Failed source restoration or temporary-directory
+        cleanup can leave partially changed sources. The function restores the
+        caller's working directory on normal return and when an exception
+        propagates. See the optional source-checkout [source-context
+        explanation](../../ARCHITECTURE.md#keeping-the-sources-for-each-occurrence)
         for directory selection, use of older directories, and cleanup rules.
-        The [staging explanation](../../ARCHITECTURE.md#handling-extraction-failures)
-        describes the helpers' separate recovery responsibilities.
-        The module's force_extraction setting bypasses loading previously split
-        source contents, while still allowing successful fresh results to be
-        cached. Derived input information is saved as CodeBlock.extraction when
+        The [staging
+        explanation](../../ARCHITECTURE.md#handling-extraction-failures)
+        describes the helpers' separate recovery responsibilities. The module's
+        force_extraction setting bypasses loading previously split source
+        contents, while still allowing successful fresh results to be cached.
+        Derived input information is saved as CodeBlock.extraction when
         available; it is excluded from checking-result reuse decisions.
 
         The inventory records the digest of the original input bytes before
         decoding and newline normalization. A successful full extraction is
         complete, including an empty source; targeted and failed runs are
-        incomplete. Its source entry is saved before any optional selection
-        is enriched and written. The catalog transaction precedes its JSON export.
-        Occurrence writes and the earlier per-project cleanup happen outside that
-        transaction. Inventory's final cleanup of obsolete saved paths runs only
-        after its source-generation and summary comparisons succeed, before commit.
-        A conflict at that stage prevents that final cleanup, but does not undo
-        earlier extraction writes or per-project removals. Filesystem removals are
-        not restored if a later database or export operation fails.
+        incomplete. Its source entry is saved before any optional selection is
+        enriched and written. The catalog transaction precedes its JSON export.
+        Occurrence writes and the earlier per-project cleanup happen outside
+        that transaction. Inventory's final cleanup of obsolete saved paths
+        runs only after its source-generation and summary comparisons succeed,
+        before commit. A conflict at that stage prevents that final cleanup,
+        but does not undo earlier extraction writes or per-project removals.
+        Filesystem removals are not restored if a later database or export
+        operation fails.
 
         If an Exception or SystemExit escapes processing, the wrapper attempts
         to invalidate this source's current inventory records while retaining
         the source and paths of earlier output for cleanup. It reports OSError,
         ValueError, or TypeError from that attempt and re-raises the original
         processing error. Other invalidation errors can propagate instead.
-        Initial inventory loading occurs before this handler and can fail without
-        invalidation. It loads only this source's snapshot and generation from an
-        existing catalog; without one, legacy inventory JSON is validated in full. Extraction creates no successful checking summary.
-        See the optional [inventory explanation](../../ARCHITECTURE.md#tracking-sources-across-extractions)
-        for full and targeted cleanup and the separate saves.
-        Source-level [extraction_cache.source_provenance()](extraction_cache.py)
-        is saved independently of per-block splitting inputs, including when
-        the document emits no supported block. Incremental selection can use
-        this information to validate a retained empty source.
+        Initial inventory loading occurs before this handler and can fail
+        without invalidation. It loads only this source's snapshot and
+        generation from an existing catalog; without one, legacy inventory JSON
+        is validated in full. Extraction creates no successful checking
+        summary. See the optional [inventory
+        explanation](../../ARCHITECTURE.md#tracking-sources-across-extractions)
+        for full and targeted cleanup and the separate saves. Source-level
+        [extraction_cache.source_provenance()](extraction_cache.py) is saved
+        independently of per-block splitting inputs, including when the
+        document emits no supported block. Incremental selection can use this
+        information to validate a retained empty source.
     """
 
     caller_directory = os.getcwd()

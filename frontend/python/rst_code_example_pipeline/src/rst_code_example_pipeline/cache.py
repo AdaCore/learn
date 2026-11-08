@@ -26,14 +26,14 @@ def input_fingerprint(block: blocks.CodeBlock, max_columns: int,
 
     The caller must first change into the directory containing the block's
     extracted files. The digest covers block declarations, source and project
-    contents, relevant executable paths and versions, ``max_columns``, and
-    the checker modules. It also includes source and project files accumulated
-    from earlier blocks in the same project.
-    The original document path, source line numbers, occurrence identity,
-    active state, and [CodeBlock.extraction](blocks.py) information do not affect
-    it. Recorded source digests in
-    [CodeBlock.effective_sources](blocks.py) do affect it. This function does
-    not confirm that extraction is up to date.
+    contents, relevant executable paths and versions, ``max_columns``, and the
+    checking and toolchain modules, the occurrence-lock implementation, and
+    bundled configuration. It also includes source and project files
+    accumulated from earlier blocks in the same project. The original document
+    path, source line numbers, occurrence identity, active state, and
+    [CodeBlock.extraction](blocks.py) information do not affect it. Recorded
+    source digests in [CodeBlock.effective_sources](blocks.py) do affect it.
+    This function does not confirm that extraction is up to date.
 
     Args:
         block (blocks.CodeBlock): The [block description](blocks.py), including
@@ -44,6 +44,10 @@ def input_fingerprint(block: blocks.CodeBlock, max_columns: int,
             language and requested checks must have known versions. Supply
             ``gcc`` for Ada or C, and ``gnat`` for Ada; add ``gprbuild`` for
             an Ada build or proof, and ``gnatprove`` for Ada proof.
+        env (Mapping[str, str], optional): Environment used for version probes and
+            checking. Executable lookup uses its PATH when supplied, or the current
+            process search path when None. Keep temporary command links usable for
+            the entire call.
 
     Returns:
         str, optional: The input digest, or None if a required executable or
