@@ -80,7 +80,8 @@ def source_snapshot(directory: str | Path,
 def find_block_directory(build_dir: str | Path, project: str,
                          rst_file: str, line_number: int,
                          text_hash_short: str,
-                         base_project_dir: str = "projects") -> Path | None:
+                         base_project_dir: str = "projects",
+                         text_sha256: str | None = None) -> Path | None:
     """Return the unique directory whose stored block matches a source location.
 
     The function searches the project's text-hash directory and its suffixed
@@ -134,6 +135,13 @@ def find_block_directory(build_dir: str | Path, project: str,
                         type(block.line_end) is int and
                         source_path(str(Path(build_dir) / block.rst_file)) == requested_source and
                         block.line_start <= line_number < block.line_end):
+                    if text_sha256 is not None:
+                        if not isinstance(block.text, str):
+                            continue
+                        actual_text_sha256 = hashlib.sha256(
+                            block.text.encode("utf-8")).hexdigest()
+                        if actual_text_sha256 != text_sha256:
+                            continue
                     matches.append(directory.resolve())
             except (OSError, ValueError):
                 continue

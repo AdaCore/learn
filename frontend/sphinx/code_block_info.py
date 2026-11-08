@@ -37,7 +37,8 @@ class CodeBlockInfo():
                  project_name : str,
                  filename : str,
                  line_number: int,
-                 text_hash_short: str):
+                 text_hash_short: str,
+                 text_sha256: str | None = None):
         """Capture the build root and identify the example whose output is requested.
 
         Args:
@@ -53,6 +54,7 @@ class CodeBlockInfo():
         self.__filename: str = filename
         self.__line_number: int = line_number
         self.__text_hash_short: str = text_hash_short
+        self.__text_sha256: str | None = text_sha256
         self.__src_test_data_dir = ""
         self.__data_available = False
 
@@ -74,7 +76,8 @@ class CodeBlockInfo():
         directory = find_block_directory(
             self.__src_test_data_dir, self.__project_name, self.__filename,
             self.__line_number, self.__text_hash_short,
-            base_project_dir=self.base_project_dir)
+            base_project_dir=self.base_project_dir,
+            text_sha256=self.__text_sha256)
         return str(directory) if directory is not None else None
 
     def get_info(self) -> Dict[str, Any]:
