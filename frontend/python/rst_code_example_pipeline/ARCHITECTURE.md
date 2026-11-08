@@ -132,7 +132,8 @@ from the selection. After successful recovery, later blocks use the last
 successfully accumulated sources. Previously completed occurrences remain
 saved. Source recovery or temporary-directory cleanup can fail and leave
 partially changed sources; errors reading or removing saved output can also
-stop processing.
+stop processing. The [recovery explanation](#handling-extraction-failures)
+distinguishes the source restoration and output removal steps.
 
 During full extraction, the function removes obsolete occurrence directories
 whose saved source path and project match the source and project being
@@ -150,6 +151,66 @@ in the current project share that short digest, the saved `line_start` and
 digest, its source lines may have moved. When the extractor uses an older
 directory, it writes the current block information, including the occurrence
 ID and source snapshot, and replaces its source files as needed.
+
+## Handling extraction failures
+
+For a failed block, restoring accumulated sources and removing saved
+occurrence output are separate operations. Restoring the project's `latest`
+directory lets later blocks continue with earlier declarations. Removing
+the failed occurrence's output prevents consumers from reading its older
+saved result as the output of a successful extraction.
+
+Before changing sources, [analyze_file()](src/rst_code_example_pipeline/extract_projects.py)
+selects the block's tools and validates its declarations. It requires a
+button indicator unless a [no-check or syntax-only declaration](#code-block-declarations)
+exempts the block. A [no_button indicator](src/rst_code_example_pipeline/blocks.py)
+explicitly requests none of the build, run, or proof actions. Proof requires
+Ada unless one of those same exemptions applies. Exempt blocks still need successful source extraction.
+
+The [_source_transaction() helper](src/rst_code_example_pipeline/extract_projects.py)
+is a [context manager](https://docs.python.org/3/library/contextlib.html#contextlib.contextmanager).
+Its caller uses a with statement: the helper prepares sources before the
+body runs and handles recovery if the body raises an error. It backs up the
+project's accumulated `latest` directory and prepares a temporary copy with
+the block's source changes. Splitting must produce at least one file, and
+each output filename must contain no directory components. After writing
+and hashing those files, the helper installs the prepared tree as `latest`.
+While that tree is installed, the caller writes the occurrence's source
+directory, generated project files, and block information. Only after the
+context exits normally does the caller retain the new source filenames and
+add the active occurrence to the records emitted by this input file.
+
+Preparation failures leave the preceding `latest` tree untouched. If
+installation or the with statement's body fails, `_source_transaction()`
+attempts to restore the preceding tree and re-raises the error. If no
+preceding tree existed, recovery removes the new tree instead. This helper
+restores only `latest`, not an older occurrence directory. Its caller
+separately removes partial output and uses [_remove_occurrence()](src/rst_code_example_pipeline/extract_projects.py)
+to remove saved directories under the [source, project, and occurrence
+matching rules](#keeping-the-sources-for-each-occurrence). A directory rejected
+because its saved occurrence ID belongs to another block is preserved,
+including during full extraction's cleanup.
+
+These steps do not provide a whole-document rollback. Earlier completed
+occurrences remain saved when a later block or final selection write fails.
+Errors during restoration can interrupt recovery. Temporary-directory cleanup
+after installation can fail without restoring the preceding `latest` tree.
+The public `analyze_file()` wrapper restores the caller's working directory,
+and its implementation resets selected tools after each block attempt.
+Failures in those cleanup operations can also propagate.
+
+The [extract-code command](README.md#read-diagnostics-and-exit-status) combines
+returned failure flags across its input documents. It also catches
+[OSError](https://docs.python.org/3/library/exceptions.html#OSError),
+[ValueError](https://docs.python.org/3/library/exceptions.html#ValueError), and
+[TypeError](https://docs.python.org/3/library/exceptions.html#TypeError) from
+processing one input file, reports the error, and attempts later files. If
+one of those errors occurs while initializing the selection file, the
+command continues extraction without selection updates. These failures
+produce exit status `1`. A run without extraction errors exits with status
+`0`. A missing project name raises [SystemExit](https://docs.python.org/3/library/exceptions.html#SystemExit)
+and stops immediately. Other unhandled errors, including build root setup
+failures, can also stop the run.
 
 ## Selecting records for checking
 

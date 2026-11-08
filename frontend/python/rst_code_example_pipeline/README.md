@@ -95,9 +95,9 @@ commands read the extracted files, not the original document.
 
 ### Save a selection from extraction
 
-The `--extracted_projects` option saves a selection of the records emitted by
-one extraction command. Pass the same selection to `check-code` when you want
-to check only those extracted examples:
+The `--extracted_projects` option saves the records of examples successfully
+extracted by one command. Pass the same selection to `check-code` when you
+want to check only those extracted examples:
 
 ```sh
 extract-code --extracted_projects test_output/extracted_projects.json hello.rst
@@ -220,6 +220,20 @@ During extraction, each processed block must declare at least one button
 indicator, and proof requests must use Ada. Blocks with
 [no-check or syntax-only declarations](ARCHITECTURE.md#code-block-declarations)
 skip these two validations, but their source extraction must still succeed.
+
+After handling a block error, `extract-code` reports it and attempts later
+blocks. It omits the failed occurrence from its selection. The
+[recovery explanation](ARCHITECTURE.md#handling-extraction-failures) describes
+which output is removed and which sources later blocks receive. Input or
+selection-file errors such as failed reads or writes allow later input
+files to be attempted. A block without a project name stops extraction
+immediately.
+
+If the selection file cannot be initialized, `extract-code` continues
+extracting sources without updating that selection, and still exits with
+status `1`. A failing run may leave successfully extracted examples. Fix
+the reported failures and rerun extraction before checking the intended
+selection.
 
 If a tool cannot be started, check its installation and `PATH`. If a saved
 result cannot be reused, the checking command tries fresh checks; the mere

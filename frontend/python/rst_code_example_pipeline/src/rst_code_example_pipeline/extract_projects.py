@@ -12,6 +12,11 @@ The command can write a JSON selection of its emitted record paths for
 check-code. Targeted extraction still collects earlier sources needed by
 the selected block. If an occurrence fails during this call, the function
 attempts to remove its saved output.
+The function reports handled extraction and declaration errors and attempts
+later blocks. The command also attempts later input files after handled
+input or selection errors. Any extraction failure makes the
+command exit unsuccessfully; a block without a project name stops
+extraction immediately.
 """
 
 # The text above is what argparse prints as this command's help
@@ -310,6 +315,43 @@ class ProjectsList(object):
 @contextmanager
 def _source_transaction(block: blocks.CodeBlock, project_dir: Path,
                         current_sources: set[str]) -> Iterator[tuple[list[Resource], dict[str, str]]]:
+    """Prepare cumulative sources while the caller saves one occurrence.
+
+    Use this [context manager](https://docs.python.org/3/library/contextlib.html#contextlib.contextmanager)
+    in a with statement. It backs up the preceding sources and prepares a
+    temporary copy, splits this block, writes its files into that copy, and
+    calculates the combined source digests. Before yielding, it replaces the
+    project's latest directory. A normal context exit retains the new tree.
+
+    Args:
+        block (blocks.CodeBlock): [Block description](blocks.py) supplying
+            source text, the splitting method, and compiler switches.
+        project_dir (Path): Existing project directory containing latest,
+            if earlier blocks have supplied sources.
+        current_sources (set[str]): Filenames contributed by preceding
+            successful blocks. This set is not modified.
+
+    Yields:
+        tuple[list[Resource], dict[str, str]]: A list of new [Resource objects](resource.py),
+        each containing an output basename and source text, and a dictionary
+        mapping all accumulated filenames to byte-content digests calculated
+        by [identities.source_snapshot()](identities.py).
+
+    Raises:
+        ValueError: If splitting produces no files or an output filename
+            contains directory components.
+
+    Note:
+        Preparation errors leave latest untouched. If installing latest or
+        executing the with body raises, this helper removes the installed tree,
+        restores the backup if one existed, and re-raises. Recovery errors can
+        interrupt restoration and replace the original exception. Temporary
+        directory cleanup after installation can fail without restoring latest.
+        Other splitting, copying, writing, and hashing errors also propagate.
+        The helper does not change the working directory or restore emitted
+        occurrence directories. See the optional source-checkout
+        [failure explanation](../../ARCHITECTURE.md#handling-extraction-failures).
+    """
     latest = project_dir / "latest"
     with tempfile.TemporaryDirectory(prefix=".extract-", dir=project_dir) as temporary:
         stage = Path(temporary) / "sources"
@@ -346,6 +388,28 @@ def _source_transaction(block: blocks.CodeBlock, project_dir: Path,
 
 def _remove_occurrence(project_dir: Path, block: blocks.CodeBlock,
                        build_dir: str) -> None:
+    """Remove saved directories belonging to this failed occurrence.
+
+    Args:
+        project_dir (Path): Project directory whose immediate children are
+            inspected. The latest directory is skipped.
+        block (blocks.CodeBlock): Failed [block description](blocks.py) with
+            its normalized absolute source path, project, and occurrence ID.
+        build_dir (str): Root used to resolve relative source paths in older
+            saved block records.
+
+    Returns:
+        None: Matching directories are removed, or their symbolic links are
+        unlinked. A saved record must match the source path and project, plus
+        the occurrence ID. For an older record without an ID, source path and
+        project must still match, and line_start and line_end must equal the
+        failed block's values. Other records are left in place.
+
+    Note:
+        Missing records and records that cannot be associated with this block
+        are skipped. Metadata-reading, path-resolution, and removal errors can
+        propagate; this function does not restore a directory already removed.
+    """
     for directory in project_dir.iterdir():
         if not directory.is_dir() or directory.name == "latest":
             continue
@@ -393,9 +457,9 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
         rst_file (str): Document to read; a relative path is based on the
             current working directory, which must be the build root.
         extracted_projects_list_file (str, optional): Selection file to update
-            with this source's emitted block-info paths. Existing entries for
-            other source files are retained. None writes no selection. Relative
-            paths are interpreted from the build root.
+            with this source's successfully emitted block-info paths. Existing
+            entries for other source files are retained. None writes no
+            selection. Relative paths are interpreted from the build root.
 
     Returns:
         bool: True if any attempted block, including a predecessor needed by
@@ -426,6 +490,8 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
         directory on normal return and when an exception propagates. See the
         optional source-checkout [source-context explanation](../../ARCHITECTURE.md#keeping-the-sources-for-each-occurrence)
         for directory selection, use of older directories, and cleanup rules.
+        The [staging explanation](../../ARCHITECTURE.md#handling-extraction-failures)
+        describes the helpers' separate recovery responsibilities.
     """
 
     caller_directory = os.getcwd()
@@ -436,6 +502,21 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
 
 
 def _analyze_file(rst_file: str, extracted_projects_list_file: str | None) -> bool:
+    """Extract one document using the current directory as the build root.
+
+    This is the implementation called by [analyze_file()](extract_projects.py).
+    It reads rst_file, processes the relevant projects, and updates
+    extracted_projects_list_file when that path is supplied. Relative input
+    and selection paths are based on the build root.
+
+    Returns True if any attempted block fails and the per-block handler
+    completes; otherwise returns False. Later blocks are attempted after a
+    handled failure. Only completed active occurrences enter the emitted
+    record list. Earlier completed output is not rolled back after a later
+    failure. Input, selection, and cleanup errors can propagate. This helper
+    does not guarantee restoration of the caller's working directory; the
+    public wrapper supplies that finally clause.
+    """
     analysis_error = False
     rst_file = identities.source_path(rst_file)
 
@@ -542,6 +623,22 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None) -> bo
                 fmt_utils.warning(*warning_args)
 
             def prepare_project_block_dir(latest_project_dir):
+                """Prepare this occurrence's directory from the newly installed sources.
+
+                The current directory must be the project directory. latest_project_dir
+                names its accumulated source directory; the enclosing scope supplies the
+                current block and source_names. Returns a pair: the chosen directory
+                name and its previously loaded block record. The record is None when
+                none was loaded.
+
+                The function replaces sources whose recorded or actual contents differ
+                from the current snapshot. It sets publishing_directory after accepting
+                the destination, so the caller can remove partial output on failure.
+                When a directory's saved occurrence ID belongs to another block, this
+                function adds the directory to preserved_directories so that later
+                cleanup leaves it in place. The function then raises ValueError.
+                Other file and record-loading errors propagate.
+                """
                 nonlocal publishing_directory
                 prefix = str(block.text_hash_short)
                 secondary = prefix + "-" + str(block.occurrence_id)
