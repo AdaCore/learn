@@ -168,8 +168,8 @@ The [extraction_cache.inputs() function](src/rst_code_example_pipeline/extractio
 collects the information that must match before those source contents can
 be reused: the actual block text, language, splitting mode, compiler
 switches, loaded toolchain configuration, and digests of the package files
-that implement parsing, splitting, extraction, inventory management, and
-toolchain setup. It reads
+that implement parsing, splitting, source identities, extraction, incremental
+selection, inventory management, and toolchain setup. It reads
 the text itself rather than trusting the saved text-hash fields. For
 compiler-based splitting, it also includes the requested GNAT selection and
 the resolved [gnatchop executable](https://docs.adacore.com/gnat_ugn-docs/html/gnat_ugn/gnat_ugn/the_gnat_compilation_model.html#renaming-files-with-gnatchop)
@@ -305,6 +305,7 @@ for it. The JSON `null` value becomes `None` when loaded by Python:
 | `records` | Relative `block_info.json` paths mapped to the saved information for each occurrence. |
 | `projects` | Project names mapped to digests calculated from the identities and fingerprints of their current occurrences. |
 | `retained_records` | An optional mapping that remembers which source produced earlier output so a later full update can clean it up. These rows are separate from current records. |
+| `extraction` | Optional information identifying the extractor implementation, toolchain configuration, and Python interpreter used for this source. It supports incremental retention even when no block was emitted. |
 
 Each current record contains a copy of the [block description](#code-block-declarations),
 the saved metadata file's byte digest as `metadata_sha256`, the parsed block
@@ -387,7 +388,84 @@ or output files. Read and write failures propagate. This required state is
 different from the optional extraction cache: an inventory error fails the
 operation instead of merely disabling reuse.
 
-### Recording checking outcomes
+## Selecting documents for incremental extraction
+
+The ordinary extraction API processes the document supplied by its caller.
+The command's [incremental modes](README.md#extract-only-documents-that-need-an-update)
+first use [incremental.select()](src/rst_code_example_pipeline/incremental.py)
+to decide which documents need that work. The
+[README](README.md#extract-only-documents-that-need-an-update) introduces
+both modes. Their scope consists of explicit source files and existing
+directories; it bounds discovery and removal. Explicit files accept any
+suffix, while directory discovery selects `.rst` files without regard to
+suffix case. Earlier inventoried paths within scope are also considered,
+including missing files.
+
+[Selection](src/rst_code_example_pipeline/incremental.py) holds sorted
+absolute `changed` paths for full-source extraction, sorted `removed` paths
+for cleanup, and `reasons` describing each selected path. Unchanged
+compatible sources are omitted. Explicit `--changed-files` paths and Git
+changes from `--since-commit` supply hints: they force their present files
+to be refreshed, but do not excuse the other candidates from baseline
+validation. Git discovery includes tracked and nonignored untracked paths;
+explicit changed-files mode also discovers files directly from its scope.
+Both modes add earlier inventoried paths within scope. `--force-extraction` selects every present candidate. An absent
+candidate is removal work even when no earlier inventory entry exists.
+
+[extraction_cache.source_provenance()](src/rst_code_example_pipeline/extraction_cache.py)
+identifies the extraction implementation and toolchain configuration plus
+the interpreter's [cache tag](https://docs.python.org/3/library/sys.html#sys.implementation).
+The extractor saves that mapping as the source entry's `extraction` field,
+including for complete sources without supported blocks. It is separate
+from each block's own splitting provenance and is omitted from generated
+selections. Missing or different source information prevents retention;
+per-block records alone cannot establish compatibility for an empty source.
+
+For a candidate not forced or named by a change hint,
+[incremental._current()](src/rst_code_example_pipeline/incremental.py)
+requires a complete source entry, matching source-level extraction
+information, and matching original source bytes. It then compares every
+record's metadata bytes and recorded file digests with the files now
+present. An additional source or generated-project file with a recognized
+suffix also requires a refresh. The method reconstructs saved block
+objects without parsing the original document and compares each block's
+current splitting inputs with its saved provenance.
+
+For compiler-based splitting, validation selects the requested tools,
+probes `gnatchop`, and clears the selected-tool links afterward. Probe
+results are shared for blocks requesting the same GNAT selection within
+this invocation. Manual splitting needs no compiler probe. Handled errors
+reading or validating one baseline make that candidate require extraction.
+Errors loading inventory, validating scope or Git input, or obtaining the
+common source-level implementation/configuration information can instead
+abort selection. Selection writes no inventory, occurrence, or selection
+file and leaves the working directory unchanged; tool-link setup and reset
+are its temporary side effects.
+
+The command completes selection before creating the build directory or
+replacing the current selection file. It then processes removed sources
+through [Inventory.remove_source()](src/rst_code_example_pipeline/inventory.py)
+and extracts changed sources through `analyze_file()`. Each refreshed
+source starts from its beginning, so all preceding declarations rebuild
+later source contexts. Compatible unchanged output is left in place and
+contributes no records to the new selection. A no-work invocation still
+initializes an empty enriched selection when a selection path is supplied.
+
+`remove_source()` uses current and retained records, or readable older
+output when the source has no inventory entry. Its
+[_prune_records() helper](src/rst_code_example_pipeline/inventory.py)
+applies the same exact source, project, occurrence, and older-line-range
+checks as full extraction cleanup. The helper preserves directories whose
+metadata identifies a different source, project, or occurrence.
+A cleanup failure can leave some directories removed; the method attempts
+invalidation when pruning raises OSError, ValueError, or TypeError, then
+re-raises the error. If invalidation itself fails, that error can propagate
+instead.
+Only after pruning does it remove the source entry and save inventory.
+Neither step adds a record to the current selection or restores earlier
+physical output after a later failure.
+
+## Recording checking outcomes
 
 After saving a fresh [BlockCheck](#saved-results), or deciding to reuse one,
 [check_block()](src/rst_code_example_pipeline/check_code_block.py) calls

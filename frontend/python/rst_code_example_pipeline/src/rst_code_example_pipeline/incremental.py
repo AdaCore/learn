@@ -1,3 +1,16 @@
+"""Choose which scoped documents need full extraction or output removal.
+
+[select()](incremental.py) reads the build root's persistent
+[inventory.Inventory](inventory.py), then combines explicit or
+[Git](https://git-scm.com/) change hints with validation of every candidate's retained inputs. A complete
+compatible document can remain unchanged without reparsing its text.
+The extraction command uses [Selection](incremental.py) to find whole files
+to process and absent sources needing cleanup. This module writes no
+inventory, source snapshot, or command-selection file. Validating compiler
+splitting inputs can temporarily select tools and clear their links.
+See the optional source-checkout [incremental explanation](../../ARCHITECTURE.md#selecting-documents-for-incremental-extraction).
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -16,6 +29,15 @@ from . import toolchain_setup
 
 @dataclass
 class Selection:
+    """Hold the documents selected for one incremental invocation.
+
+    [select()](incremental.py) populates changed with sorted normalized absolute
+    source paths requiring extraction from the beginning, and removed with
+    sorted absent source paths requiring output cleanup. reasons maps each
+    selected path to a diagnostic explanation. Compatible unchanged sources
+    are omitted. Constructing this object does not validate the lists or
+    perform extraction, cleanup, or persistence.
+    """
     changed: list[str]
     removed: list[str]
     reasons: dict[str, str]
@@ -23,15 +45,37 @@ class Selection:
 
 @dataclass
 class _Scope:
+    """Hold normalized file paths and directory roots that bound source selection.
+
+    files contains exact paths, including eligible absent files. directories
+    contains existing directory roots. [_scope()](incremental.py) constructs
+    these sets from caller-supplied paths.
+    """
     files: set[Path]
     directories: set[Path]
 
     def contains(self, path: Path) -> bool:
+        """Return whether path matches a stored file path or is within a stored directory.
+
+        The caller supplies a normalized absolute path. The predicate compares it
+        with files and directories without normalizing it, checking its suffix,
+        or accessing the filesystem.
+        """
         return path in self.files or any(path.is_relative_to(root)
                                          for root in self.directories)
 
 
 def _scope(paths: list[str], store: inventory.Inventory) -> _Scope:
+    """Resolve positional source scope from the caller's working directory.
+
+    paths names explicit files or existing directories. store supplies the
+    inventory source keys so an absent previously recorded file can remain in
+    scope. Existing regular files accept any suffix; absent .rst paths are
+    also eligible even without an inventory entry. The returned [_Scope](incremental.py)
+    uses resolved absolute paths. Other missing paths and nonregular entries
+    raise ValueError; path-resolution and file-inspection errors propagate.
+    This function writes nothing.
+    """
     files: set[Path] = set()
     directories: set[Path] = set()
     for name in paths:
@@ -53,6 +97,14 @@ def _scope(paths: list[str], store: inventory.Inventory) -> _Scope:
 
 
 def _git(arguments: list[str], directory: Path) -> bytes:
+    """Run a Git query in directory and return its standard-output bytes.
+
+    arguments is passed as separate command arguments after git -C directory,
+    preserving literal paths. The selector uses this helper for read-only
+    queries. A nonzero exit status raises ValueError containing Git's error
+    output. Process-start errors propagate. The function does not change the
+    caller's working directory.
+    """
     result = subprocess.run(["git", "-C", str(directory), *arguments],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if result.returncode:
@@ -62,6 +114,23 @@ def _git(arguments: list[str], directory: Path) -> bytes:
 
 def _git_selection(scope: _Scope, revision: str,
                    invocation: Path) -> tuple[set[Path], set[Path]]:
+    """Return scoped Git candidates and explicit change hints as absolute paths.
+
+    scope is a resolved [_Scope](incremental.py), revision must resolve to a
+    [Git commit](https://git-scm.com/docs/gitglossary#def_commit), and invocation
+    is the directory from which the caller invoked the command inside its
+    [worktree](https://git-scm.com/docs/gitglossary#def_worktree). All scope paths must remain in that worktree.
+    The first returned set contains [tracked and nonignored untracked sources](https://git-scm.com/docs/git-status#_description).
+    The second contains changes between the commit and current working tree,
+    including staged and unstaged changes, plus nonignored untracked sources.
+    Directory scopes accept case-insensitive .rst suffixes and explicit file
+    scopes accept any suffix.
+
+    Git paths are resolved from the worktree root. Rename detection is disabled,
+    so old and new paths are handled separately within scope. Failed queries
+    or scope outside the worktree raise ValueError; process and decoding errors
+    can propagate. This function neither writes inventory nor extracts sources.
+    """
     output = _git(["rev-parse", "--show-toplevel"], invocation)
     root = Path(os.fsdecode(output[:-1] if output.endswith(b"\n") else output)).resolve()
     if any(not path.is_relative_to(root) for path in scope.files | scope.directories):
@@ -85,6 +154,30 @@ def _git_selection(scope: _Scope, revision: str,
 def _current(store: inventory.Inventory, source: str,
              provenance: dict[str, Any],
              tools: dict[tuple[str, ...], dict[str, str] | None]) -> str | None:
+    """Return a reason to refresh source, or None when its baseline can be retained.
+
+    Args:
+        store (inventory.Inventory): Loaded baseline for this build root.
+        source (str): Normalized absolute filename of a present source.
+        provenance (dict[str, Any]): Current source-level extraction information
+            from [source_provenance()](extraction_cache.py).
+        tools (dict): Probe results shared within this selection, keyed by the
+            block's declared GNAT selection. The function adds resolved
+            path/version mappings or None for an unavailable tool.
+
+    Retention requires a complete entry, matching source-level information and
+    original bytes, matching metadata and recorded output-file bytes, no extra
+    recognized source/project files, and matching per-block splitting inputs.
+    Saved block objects are reconstructed without parsing the source document.
+    For compiler-based splitting, the first probe for a GNAT selection sets
+    its toolchain and clears selected-tool links in a finally clause. Manual
+    splitting needs no compiler probe.
+
+    The function writes no inventory or extracted output. Input, construction,
+    and tool-selection errors can propagate for [select()](incremental.py) to
+    handle; cleanup failures can also propagate. An explicit incompatibility
+    returns a diagnostic string rather than raising.
+    """
     entry = store.sources.get(source)
     if entry is None:
         return "missing baseline"
@@ -131,6 +224,46 @@ def _current(store: inventory.Inventory, source: str,
 def select(build_dir: str | Path, paths: list[str],
            changed_files: list[str] | None = None,
            since_commit: str | None = None, force: bool = False) -> Selection:
+    """Select full-source extraction and removal work within a required scope.
+
+    Args:
+        build_dir (str | Path): Root containing the persistent inventory baseline.
+        paths (list[str]): Nonempty positional files/directories, resolved from
+            the caller's working directory by [_scope()](incremental.py).
+        changed_files (list[str], optional): Nonempty changed-file hints within
+            scope. Explicit file scope accepts any suffix; other hints need
+            a case-insensitive .rst suffix. This mode does not require Git.
+        since_commit (str, optional): [Git commit](https://git-scm.com/docs/gitglossary#def_commit)
+            compared with the current [worktree](https://git-scm.com/docs/gitglossary#def_worktree),
+            including [staged, unstaged, and nonignored untracked sources](https://git-scm.com/docs/git-status#_description).
+            All scope paths must remain within that worktree.
+        force (bool): Select every present candidate for full extraction.
+            Defaults to False.
+
+    Returns:
+        Selection: Sorted normalized absolute changed and removed paths with
+        diagnostic reasons. Present change hints always require extraction.
+        Other present candidates also require it when their baseline is missing,
+        incomplete, incompatible, or unavailable. An absent candidate enters
+        removed even when no earlier output exists.
+
+    Exactly one mode is required. In changed-files mode, the function includes
+    explicitly scoped files and recursively finds files with a .rst suffix
+    under the scoped directories, ignoring suffix case. Git mode discovers
+    tracked and nonignored untracked sources within scope. Both modes add
+    change hints and earlier inventoried paths in scope. Invalid modes,
+    scopes, Git input, or a nonregular candidate raise ValueError. Inventory loading or common extraction-information errors can
+    also propagate before a plan is returned. OSError, ValueError, TypeError,
+    and RuntimeError while validating an individual baseline instead request
+    that file's extraction. If inspecting a source file's filesystem status
+    fails for a reason other than the file being missing, the function selects
+    that source for extraction.
+
+    The function neither writes inventory/output/selection files nor changes
+    cwd. Compiler-tool validation can select and clear tool links; failure in
+    that cleanup can prevent retention. The caller performs the selected
+    extraction and removal work.
+    """
     if (changed_files is None) == (since_commit is None):
         raise ValueError("Select exactly one incremental mode")
     if not paths:

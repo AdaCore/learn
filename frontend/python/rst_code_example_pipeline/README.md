@@ -225,6 +225,98 @@ existing output, extract into a fresh build directory and check its new
 selection. See [failure handling](ARCHITECTURE.md#updating-one-source-and-cleaning-older-output)
 for what remains after a partial update.
 
+## Extract only documents that need an update
+
+Use incremental extraction when a build directory already contains many
+examples and you want to refresh the affected documents. The
+[source inventory](#keep-track-of-extracted-documents) is the retained
+baseline: a selection from an earlier command is not enough. The command
+also refreshes present documents discovered within scope whose baseline
+is missing, incomplete, or no longer matches the inputs needed for
+extraction.
+
+You can use the greeting example without [Git](https://git-scm.com/). Give the source scope first,
+then `--changed-files` and one or more changed paths:
+
+```sh
+extract-code --extracted_projects test_output/current.json \
+  hello.rst --changed-files hello.rst
+check-code --extracted_projects test_output/current.json
+```
+
+Here, the scope is the single file `hello.rst`. Naming it as changed
+requests full extraction of that document, even if its bytes are unchanged.
+To cover a directory, put the documents under `examples/` and use that
+directory as the scope:
+
+```sh
+extract-code --extracted_projects test_output/current.json \
+  examples --changed-files examples/hello.rst
+```
+
+Directory scope includes `.rst` files recursively, ignoring suffix case,
+plus earlier inventoried source paths in that directory. An explicit file
+scope accepts any suffix. All command-line paths are resolved from the
+directory where you invoke the command; quote paths containing spaces.
+Changed paths must lie within the scope. An existing directory is required
+for directory scope; an absent `.rst` file or inventoried source can still
+be named to request removal of its earlier output.
+
+In a [Git worktree](https://git-scm.com/docs/gitglossary#def_worktree),
+`--since-commit` supplies change hints from a
+[commit](https://git-scm.com/docs/gitglossary#def_commit) instead:
+
+```sh
+extract-code --extracted_projects test_output/current.json \
+  examples --since-commit HEAD~1
+check-code --extracted_projects test_output/current.json
+```
+
+This compares the commit with the current working tree. It includes
+[staged and unstaged changes, plus nonignored untracked source files](https://git-scm.com/docs/git-status#_description).
+The scope must remain within that worktree. Paths printed by Git are
+resolved from its root internally; the scope you type still uses your
+invocation directory. A rename is treated as removal of the old path and
+extraction of the new path, with each end limited by scope. Only this mode
+requires Git. Its discovery uses tracked and nonignored untracked paths,
+plus earlier inventoried sources in scope. For an ignored file that has no
+inventory entry yet, use the explicit changed-files mode.
+
+Both modes refresh every present document discovered within scope whose
+retained input bytes, saved metadata, extracted files, extractor configuration, or
+splitting inputs are incompatible. Missing source-level or per-block
+extraction information also requires a refresh. A first incremental run
+can therefore establish its own baseline. Compatible unchanged documents
+stay in place without reparsing their text or rewriting block information
+and checking results. The [incremental-selection explanation](ARCHITECTURE.md#selecting-documents-for-incremental-extraction)
+describes these comparisons and tool probes.
+
+Each refreshed document is extracted from its beginning so earlier blocks
+supply the sources needed by later ones. Removed sources are cleaned up
+using the inventory's saved source and occurrence information; their old
+records do not enter this run's selection. Sources outside the scope remain
+untouched. A missing source with no recorded or readable older output has
+nothing to remove.
+
+Checking the new selection checks only records emitted by this invocation,
+so it skips retained unchanged documents. A run with no work writes an
+intentional empty selection. A direct build-directory scan still searches
+all retained records. Extraction does not run checks or advance checking
+timestamps.
+
+`--changed-files` and `--since-commit` are mutually exclusive and cannot be
+combined with `--code-block-at`. Add `--force-extraction` to refresh all
+present documents discovered within scope and split their blocks again. For ordinary full
+extraction, omit both incremental options and supply files rather than
+directories.
+
+The command validates incremental scope, Git input, and inventory before
+replacing an existing selection. Reported errors during this step leave
+that selection untouched and exit with status `1`; invalid option
+combinations exit with status `2`. Later extraction or cleanup failures
+can leave completed output and a partially populated current selection.
+Fix those errors and repeat extraction before checking the intended set.
+
 ## Reuse earlier results
 
 Extraction can reuse the source contents obtained by splitting a block,

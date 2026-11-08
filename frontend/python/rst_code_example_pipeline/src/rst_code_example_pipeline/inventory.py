@@ -284,6 +284,12 @@ class Inventory:
     only the fields needed to recognize older output for cleanup. Such rows
     have no current text, file digests, provenance, or checking summary.
 
+    A source entry can also contain extraction information from
+    [extraction_cache.source_provenance()](extraction_cache.py), identifying the
+    extractor implementation, toolchain configuration, and Python cache tag.
+    Incremental selection uses it even when the source has no emitted block;
+    missing information cannot establish retention compatibility.
+
     Extraction calls [replace_source()](inventory.py) to reconcile one source
     without dropping unrelated entries. [selected_sources()](inventory.py)
     returns a subset for a command's selection, while [record_check()](inventory.py)
@@ -431,6 +437,10 @@ class Inventory:
                 source without supported blocks supplies True.
             partial (bool): Leave unselected physical output in place. Defaults
                 to False for full reconciliation.
+            extraction (dict[str, Any], optional): Source-level implementation and
+                configuration information from [source_provenance()](extraction_cache.py).
+                It also describes extraction that emitted no blocks. None omits
+                the field; a supplied value is stored without separate validation.
 
         The method uses [record()](inventory.py) to capture emitted records. At the
         same path, an earlier check summary survives only when both the record
@@ -444,10 +454,13 @@ class Inventory:
         are retained only with source, project, line range, and occurrence ID for later
         cleanup, and are not promoted to current records by this retention step.
 
-        For a full update, each obsolete path is checked against its actual saved
+        For a full update, [_prune_records()](inventory.py) checks each obsolete
+        path against its actual saved
         source, project, and occurrence ID before its directory is removed. An
-        older record without an ID also requires matching line bounds. Foreign
-        output and paths resolving to a newly captured record are preserved.
+        older record without an ID also requires matching line bounds. The
+        method preserves directories whose metadata identifies a different
+        source, project, or occurrence. It also preserves paths resolving to
+        a newly captured record.
         If an obsolete directory exists but its metadata cannot be loaded, the
         method fails instead of dropping that relationship. Reconciliation includes
         projects removed or renamed in the input. A full replacement omits the
@@ -504,6 +517,28 @@ class Inventory:
 
     def _prune_records(self, source: str, old_records: dict[str, Any],
                        records: dict[str, Any]) -> None:
+        """Remove obsolete directories whose saved source and occurrence still match.
+
+        Args:
+            source (str): Expected normalized absolute source filename.
+            old_records (dict[str, Any]): Earlier current and retained records,
+                mapped by relative block-info path. Their block fields describe
+                the source, project, line range, and occurrence ID to verify.
+            records (dict[str, Any]): Current record paths to preserve, including
+                resolved aliases of those paths.
+
+        For each obsolete path, the helper resolves it inside root and loads the
+        actual metadata. Source, project, and occurrence ID must match the earlier
+        row; a record without an ID also requires the same line range. The
+        helper preserves directories whose metadata identifies a different
+        source, project, or occurrence. It skips paths whose directories are
+        already absent. An existing directory with unavailable metadata raises
+        ValueError.
+
+        The helper returns None after removing matching directories. It neither
+        changes inventory entries nor saves state. Path, metadata-reading, and
+        removal errors propagate, without restoring directories already removed.
+        """
         for reference, record in old_records.items():
             if reference in records:
                 continue
@@ -526,6 +561,27 @@ class Inventory:
                 shutil.rmtree(path.parent)
 
     def remove_source(self, source: str) -> None:
+        """Remove one source's matching output and save inventory without its entry.
+
+        source is normalized as the source key. The method combines current and
+        retained records, or searches readable older output if no entry exists.
+        With neither an entry nor such output, it returns None without writing.
+        It does not read the original source file or add it to a checking selection.
+
+        [_prune_records()](inventory.py) verifies each earlier directory's actual
+        source and occurrence before removal. The helper preserves directories
+        whose metadata identifies a different source, project, or occurrence.
+        If pruning raises OSError, ValueError, or TypeError, the method attempts
+        [invalidate_source()](inventory.py) and re-raises. That recovery keeps an
+        incomplete cleanup entry; an invalidation error can propagate instead.
+        Other pruning errors propagate without that recovery attempt.
+
+        After pruning, the method removes this source entry, calls [save()](inventory.py),
+        and returns None. Unrelated sources remain unchanged. Lookup and save
+        errors also propagate. Already removed directories are not restored, and
+        a failed save can leave the source absent from memory while older state
+        remains on disk.
+        """
         source = identities.source_path(source)
         previous = self.sources.get(source)
         owned = ({**previous.get("retained_records", {}), **previous["records"]}
@@ -571,7 +627,8 @@ class Inventory:
         persistent entry is complete and all that entry's current records are
         selected. Without a persistent entry, its digest is unknown and it is
         incomplete. Returned descriptions include project fingerprints and omit
-        the retained-record field and its cleanup-only rows.
+        the retained-record field and its cleanup-only rows. Source-level
+        extraction information is also omitted.
 
         For a source without a persistent entry, the method also saves the selected
         rows as a new incomplete entry and preserves other readable older paths
