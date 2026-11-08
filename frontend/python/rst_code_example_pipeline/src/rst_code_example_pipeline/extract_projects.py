@@ -10,7 +10,13 @@ point and a block_info.json record describing its requested checks. The
 function generates project files for requested builds and Ada proofs.
 The command can write a JSON selection of its emitted record paths for
 check-code. Targeted extraction still collects earlier sources needed by
-the selected block while retaining other stored occurrences.
+the selected block. If an occurrence fails during this call, the function
+attempts to remove its saved output.
+The function reports handled extraction and declaration errors and attempts
+later blocks. The command also attempts later input files after handled
+input or selection errors. Any extraction failure makes the
+command exit unsuccessfully; a block without a project name stops
+extraction immediately.
 """
 
 # The text above is what argparse prints as this command's help
@@ -24,9 +30,13 @@ from __future__ import annotations
 import os
 import shutil
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+import tempfile
 
 from .chop import manual_chop, real_gnatchop
+from .resource import Resource
 
 from . import blocks
 from . import constants
@@ -302,6 +312,124 @@ class ProjectsList(object):
         self.records[identities.source_path(rst_file)] = paths
 
 
+@contextmanager
+def _source_transaction(block: blocks.CodeBlock, project_dir: Path,
+                        current_sources: set[str]) -> Iterator[tuple[list[Resource], dict[str, str]]]:
+    """Prepare cumulative sources while the caller saves one occurrence.
+
+    Use this [context manager](https://docs.python.org/3/library/contextlib.html#contextlib.contextmanager)
+    in a with statement. It backs up the preceding sources and prepares a
+    temporary copy, splits this block, writes its files into that copy, and
+    calculates the combined source digests. Before yielding, it replaces the
+    project's latest directory. A normal context exit retains the new tree.
+
+    Args:
+        block (blocks.CodeBlock): [Block description](blocks.py) supplying
+            source text, the splitting method, and compiler switches.
+        project_dir (Path): Existing project directory containing latest,
+            if earlier blocks have supplied sources.
+        current_sources (set[str]): Filenames contributed by preceding
+            successful blocks. This set is not modified.
+
+    Yields:
+        tuple[list[Resource], dict[str, str]]: A list of new [Resource objects](resource.py),
+        each containing an output basename and source text, and a dictionary
+        mapping all accumulated filenames to byte-content digests calculated
+        by [identities.source_snapshot()](identities.py).
+
+    Raises:
+        ValueError: If splitting produces no files or an output filename
+            contains directory components.
+
+    Note:
+        Preparation errors leave latest untouched. If installing latest or
+        executing the with body raises, this helper removes the installed tree,
+        restores the backup if one existed, and re-raises. Recovery errors can
+        interrupt restoration and replace the original exception. Temporary
+        directory cleanup after installation can fail without restoring latest.
+        Other splitting, copying, writing, and hashing errors also propagate.
+        The helper does not change the working directory or restore emitted
+        occurrence directories. See the optional source-checkout
+        [failure explanation](../../ARCHITECTURE.md#handling-extraction-failures).
+    """
+    latest = project_dir / "latest"
+    with tempfile.TemporaryDirectory(prefix=".extract-", dir=project_dir) as temporary:
+        stage = Path(temporary) / "sources"
+        backup = Path(temporary) / "previous"
+        if latest.exists():
+            shutil.copytree(latest, backup)
+            shutil.copytree(backup, stage)
+        else:
+            stage.mkdir()
+        split = block.text.splitlines()
+        source_files = (manual_chop(split) if block.manual_chop else
+                        real_gnatchop(split, block.compiler_switches))
+        if not source_files:
+            raise ValueError("Failed to chop example, skipping")
+        for source in source_files:
+            if Path(source.basename).name != source.basename:
+                raise ValueError("Source filename must be a basename: " + source.basename)
+            with open(stage / source.basename, "w") as source_file:
+                source_file.write(source.content)
+        names = current_sources | {source.basename for source in source_files}
+        snapshot = identities.source_snapshot(stage, names)
+        try:
+            if latest.exists():
+                shutil.rmtree(latest)
+            shutil.copytree(stage, latest)
+            yield source_files, snapshot
+        except BaseException:
+            if latest.exists():
+                shutil.rmtree(latest)
+            if backup.exists():
+                shutil.copytree(backup, latest)
+            raise
+
+
+def _remove_occurrence(project_dir: Path, block: blocks.CodeBlock,
+                       build_dir: str) -> None:
+    """Remove saved directories belonging to this failed occurrence.
+
+    Args:
+        project_dir (Path): Project directory whose immediate children are
+            inspected. The latest directory is skipped.
+        block (blocks.CodeBlock): Failed [block description](blocks.py) with
+            its normalized absolute source path, project, and occurrence ID.
+        build_dir (str): Root used to resolve relative source paths in older
+            saved block records.
+
+    Returns:
+        None: Matching directories are removed, or their symbolic links are
+        unlinked. A saved record must match the source path and project, plus
+        the occurrence ID. For an older record without an ID, source path and
+        project must still match, and line_start and line_end must equal the
+        failed block's values. Other records are left in place.
+
+    Note:
+        Missing records and records that cannot be associated with this block
+        are skipped. Metadata-reading, path-resolution, and removal errors can
+        propagate; this function does not restore a directory already removed.
+    """
+    for directory in project_dir.iterdir():
+        if not directory.is_dir() or directory.name == "latest":
+            continue
+        record = blocks.CodeBlock.from_json_file(
+            str(directory / constants.BLOCK_INFO_FILENAME))
+        if (record is None or record.project != block.project or
+                not isinstance(record.rst_file, str) or
+                identities.source_path(str(Path(build_dir) / record.rst_file)) !=
+                block.rst_file):
+            continue
+        if (record.occurrence_id == block.occurrence_id or
+                (record.occurrence_id is None and
+                 record.line_start == block.line_start and
+                 record.line_end == block.line_end)):
+            if directory.is_symlink():
+                directory.unlink()
+            else:
+                shutil.rmtree(directory)
+
+
 def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None) -> bool:
     """Extract one document's code examples below the current working directory.
 
@@ -315,35 +443,80 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
     If the module's code_block_at setting selects one block, the function
     still processes preceding blocks of that project to collect its sources.
     It emits only active blocks and leaves other stored occurrences in place.
-    Full extraction also removes obsolete matching source records inside the
-    projects processed by this call, without scanning absent projects.
+    If a preceding block fails during this call, the function still removes
+    saved occurrence directories whose block records match that failed block's
+    normalized source path, project, and occurrence ID. For an older record
+    without an ID, the source path and project must match, together with the
+    exact line range.
+    During full extraction, the function also removes obsolete occurrence
+    directories whose saved source path and project match the document and
+    project being processed. It searches only the projects processed by this
+    call.
 
     Args:
         rst_file (str): Document to read; a relative path is based on the
             current working directory, which must be the build root.
         extracted_projects_list_file (str, optional): Selection file to update
-            with this source's emitted block-info paths. Existing entries for
-            other source files are retained. None writes no selection. Relative
-            paths are interpreted from the build root.
+            with this source's successfully emitted block-info paths. Existing
+            entries for other source files are retained. None writes no
+            selection. Relative paths are interpreted from the build root.
 
     Returns:
-        bool: False on normal return, including after handled per-block
-        splitting and declaration errors. Those printed diagnostics are not
-        reflected in the return value.
+        bool: True if any attempted block, including a predecessor needed by
+        a selected block, failed extraction, declaration validation, or output
+        writing. False means no handled block failure occurred. Later blocks
+        are attempted after a handled failure.
 
     Raises:
         SystemExit: If a block to be processed has no project name.
 
     Note:
-        Unhandled errors reading the input or selection, or copying sources,
-        propagate. Errors do not roll back files changed earlier in the
-        call, and can leave the working directory changed. Callers must read
-        diagnostics as well as inspecting the returned flag. See the optional
-        source-checkout [source-context explanation](../../ARCHITECTURE.md#keeping-the-sources-for-each-occurrence)
-        for directory selection, using older directories whose records lack
-        an occurrence ID, and cleanup rules.
+        After a block failure with successful recovery, its source changes
+        are excluded and later blocks use the last successfully accumulated
+        sources. The failed occurrence emits no selected record. The function
+        removes any partially written occurrence directory and saved
+        directories that match the failed block as described above. Completed
+        earlier occurrences are not rolled back.
+
+        Blocks with no_check or syntax_only set skip the requirement for a
+        nonempty buttons list and the restriction that proof requests use Ada.
+        Their source extraction must still succeed.
+
+        Errors reading the input or reading or writing the selection file
+        propagate. Restoring sources, removing saved output, or resetting tool
+        links can also fail; errors outside the per-block handler propagate.
+        Failed source restoration or temporary-directory cleanup can leave
+        partially changed sources. The function restores the caller's working
+        directory on normal return and when an exception propagates. See the
+        optional source-checkout [source-context explanation](../../ARCHITECTURE.md#keeping-the-sources-for-each-occurrence)
+        for directory selection, use of older directories, and cleanup rules.
+        The [staging explanation](../../ARCHITECTURE.md#handling-extraction-failures)
+        describes the helpers' separate recovery responsibilities.
     """
 
+    caller_directory = os.getcwd()
+    try:
+        return _analyze_file(rst_file, extracted_projects_list_file)
+    finally:
+        os.chdir(caller_directory)
+
+
+def _analyze_file(rst_file: str, extracted_projects_list_file: str | None) -> bool:
+    """Extract one document using the current directory as the build root.
+
+    This is the implementation called by [analyze_file()](extract_projects.py).
+    It reads rst_file, processes the relevant projects, and updates
+    extracted_projects_list_file when that path is supplied. Relative input
+    and selection paths are based on the build root.
+
+    Returns True if any attempted block fails and the per-block handler
+    completes; otherwise returns False. Later blocks are attempted after a
+    handled failure. Only completed active occurrences enter the emitted
+    record list. Earlier completed output is not rolled back after a later
+    failure. Input, selection, and cleanup errors can propagate. This helper
+    does not guarantee restoration of the caller's working directory; the
+    public wrapper supplies that finally clause.
+    """
     analysis_error = False
     rst_file = identities.source_path(rst_file)
 
@@ -417,6 +590,7 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
         project_dir = init_project_dir(project)
         current_sources: set[str] = set()
         emitted_directories: set[Path] = set()
+        preserved_directories: set[Path] = set()
         last_active = max(i for i, block in projects[project] if block.active)
         first_occurrences: dict[str, int] = {}
         prefix_counts: dict[str, int] = {}
@@ -437,14 +611,10 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
                 toolchain_setup.reset_toolchain()
                 continue
 
-            toolchain_setup.set_toolchain(block)
-
-            os.chdir(work_dir)  # change to work directory using absolute path
-
-            has_error = False
             block.occurrence_id = identities.occurrence_id(block, i)
             loc = "at {}:{} (code block #{})".format(
                 rst_file, block.line_start, i)
+            publishing_directory: Path | None = None
 
             def print_error(*error_args):
                 fmt_utils.error(*error_args)
@@ -452,45 +622,24 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
             def print_warning(*warning_args):
                 fmt_utils.warning(*warning_args)
 
-            def chdir_project():
-                # combining path to work directory (absolute path)
-                # and current project directory
-                os.chdir(work_dir + "/" + project_dir)
-
-            def update_latest():
-
-                def expand_source_files():
-                    split = block.text.splitlines()
-
-                    source_files = list()
-                    if block.manual_chop:
-                        source_files = manual_chop(split)
-                    else:
-                        source_files = real_gnatchop(split, block.compiler_switches)
-
-                    if len(source_files) == 0:
-                        print_error(loc, "Failed to chop example, skipping\n")
-                        analysis_error = True
-                        raise
-
-                    for source_file in source_files:
-                        with open(source_file.basename, u"w") as code_file:
-                            code_file.write(source_file.content)
-
-                    return source_files
-
-                chdir_project()
-
-                os.makedirs(latest_project_dir, exist_ok=True)
-                os.chdir(latest_project_dir)
-
-                source_files = expand_source_files()
-                chdir_project()
-
-                return latest_project_dir, source_files
-
-
             def prepare_project_block_dir(latest_project_dir):
+                """Prepare this occurrence's directory from the newly installed sources.
+
+                The current directory must be the project directory. latest_project_dir
+                names its accumulated source directory; the enclosing scope supplies the
+                current block and source_names. Returns a pair: the chosen directory
+                name and its previously loaded block record. The record is None when
+                none was loaded.
+
+                The function replaces sources whose recorded or actual contents differ
+                from the current snapshot. It sets publishing_directory after accepting
+                the destination, so the caller can remove partial output on failure.
+                When a directory's saved occurrence ID belongs to another block, this
+                function adds the directory to preserved_directories so that later
+                cleanup leaves it in place. The function then raises ValueError.
+                Other file and record-loading errors propagate.
+                """
+                nonlocal publishing_directory
                 prefix = str(block.text_hash_short)
                 secondary = prefix + "-" + str(block.occurrence_id)
                 prefix_ref = blocks.CodeBlock.from_json_file(
@@ -519,8 +668,10 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
                 directory = Path(project_block_dir)
                 if (ref_block is not None and
                         ref_block.occurrence_id not in (None, block.occurrence_id)):
+                    preserved_directories.add(directory.resolve())
                     raise ValueError("Occurrence directory belongs to another record: " +
                                      project_block_dir)
+                publishing_directory = Path.cwd() / directory
                 copy_sources = (ref_block is None or directory.is_symlink() or
                                 ref_block.effective_sources != block.effective_sources)
                 if directory.exists() and ref_block is None:
@@ -537,7 +688,7 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
                         print_error(loc, "Directory exists, but no JSON info file: removing it...\n")
                 if not copy_sources:
                     try:
-                        actual = identities.source_snapshot(directory, current_sources)
+                        actual = identities.source_snapshot(directory, source_names)
                         generated = {constants.PROJECT_FILENAME,
                                      constants.SPARK_PROJECT_FILENAME,
                                      constants.PROJECT_PRAGMAS_FILENAME,
@@ -546,7 +697,7 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
                                       if p.is_file() and p.suffix in
                                       {".adb", ".ads", ".c", ".h", ".gpr", ".adc"}}
                         copy_sources = (actual != block.effective_sources or
-                                        not unexpected.issubset(current_sources | generated))
+                                        not unexpected.issubset(source_names | generated))
                     except OSError:
                         copy_sources = True
                 if copy_sources:
@@ -555,85 +706,65 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
                     elif directory.exists():
                         shutil.rmtree(directory)
                     directory.mkdir()
-                    for filename in sorted(current_sources):
+                    for filename in sorted(source_names):
                         shutil.copy2(Path(latest_project_dir) / filename,
                                      directory / filename)
                 return project_block_dir, ref_block
 
             try:
-                latest_project_dir, source_files = update_latest()
-                for source_file in source_files:
-                    block.source_files.append(source_file.basename)
-                    current_sources.add(source_file.basename)
-                block.effective_sources = identities.source_snapshot(
-                    latest_project_dir, current_sources)
-            except Exception as e:
-                print(str(e))
+                toolchain_setup.set_toolchain(block)
+                if not block.no_check and not block.syntax_only:
+                    if block.prove_it and block.language != "ada":
+                        raise ValueError("Wrong language selected for prove button")
+                    if not block.buttons:
+                        raise ValueError("Expected at least 'no_button' indicator, got none!")
+
+                directory = Path(work_dir) / project_dir
+                with _source_transaction(block, directory, current_sources) as expanded:
+                    source_files, snapshot = expanded
+                    source_names = set(snapshot)
+                    block.source_files = [source.basename for source in source_files]
+                    block.effective_sources = snapshot
+                    if block.active:
+                        os.chdir(directory)
+                        project_block_dir, _ = prepare_project_block_dir(latest_project_dir)
+                        os.chdir(project_block_dir)
+                        if block.no_check and verbose:
+                            print("Skipping code block {}".format(loc))
+                        if not block.no_check and not block.syntax_only:
+                            if block.run_it:
+                                block.project_main_file = (block.main_file if block.main_file
+                                                           is not None else block.source_files[-1])
+                            if block.compile_it:
+                                block.project_filename = write_project_file(
+                                    block.project_main_file, block.compiler_switches,
+                                    spark_mode=False)
+                            if block.prove_it:
+                                block.spark_project_filename = write_project_file(
+                                    block.project_main_file, block.compiler_switches,
+                                    spark_mode=True)
+                        block.to_json_file()
+                    os.chdir(work_dir)
+                current_sources.update(source.basename for source in source_files)
+                if publishing_directory is not None:
+                    emitted_directories.add(publishing_directory.resolve())
+                    emitted_records.append(
+                        (publishing_directory / constants.BLOCK_INFO_FILENAME)
+                        .relative_to(work_dir).as_posix())
+            except Exception as error:
+                analysis_error = True
+                os.chdir(work_dir)
+                if publishing_directory is not None and publishing_directory.exists():
+                    if publishing_directory.is_symlink():
+                        publishing_directory.unlink()
+                    else:
+                        shutil.rmtree(publishing_directory)
+                _remove_occurrence(Path(work_dir) / project_dir, block, work_dir)
+                print_error(loc, str(error))
                 print("Error while updating code for the block, continuing with next one!")
-                block.to_json_file()
+            finally:
+                os.chdir(work_dir)
                 toolchain_setup.reset_toolchain()
-                continue
-
-            if not block.active:
-                toolchain_setup.reset_toolchain()
-                continue
-
-            project_block_dir, ref_block = prepare_project_block_dir(latest_project_dir)
-            os.chdir(project_block_dir)
-            emitted_directories.add(Path.cwd())
-            emitted_records.append(Path.cwd().joinpath(constants.BLOCK_INFO_FILENAME)
-                                   .relative_to(work_dir).as_posix())
-
-            if block.no_check:
-                if verbose:
-                    print("Skipping code block {}".format(loc))
-                block.to_json_file()
-                toolchain_setup.reset_toolchain()
-                continue
-
-            if block.syntax_only:
-                block.to_json_file()
-                toolchain_setup.reset_toolchain()
-                continue
-
-            compile_error = False
-            prove_error = False
-
-            def get_main_filename(block):
-                if block.main_file is not None:
-                    main_file = block.main_file
-                else:
-                    main_file = block.source_files[-1]
-                return main_file
-
-            if block.compile_it:
-
-                if block.run_it:
-                    block.project_main_file = get_main_filename(block)
-                block.project_filename = write_project_file(block.project_main_file,
-                                                            block.compiler_switches,
-                                                            spark_mode=False)
-
-            if block.prove_it:
-
-                if block.language == "ada":
-
-                    if block.run_it:
-                        block.project_main_file = get_main_filename(block)
-                    block.spark_project_filename = write_project_file(block.project_main_file,
-                                                                      block.compiler_switches,
-                                                                      spark_mode=True)
-                else:
-                    print_error(loc, "Wrong language selected for prove button")
-                    has_error = True
-
-            if len(block.buttons) == 0:
-                print_error(loc, "Expected at least 'no_button' indicator, got none!")
-                has_error = True
-
-            block.to_json_file()
-
-            toolchain_setup.reset_toolchain()
 
         os.chdir(work_dir)
         if not code_block_at:
@@ -647,7 +778,7 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
                              identities.source_path(info["rst_file"]) == rst_file)
                 except (OSError, ValueError):
                     continue
-                if owned and directory.resolve() not in emitted_directories:
+                if owned and directory.resolve() not in (emitted_directories | preserved_directories):
                     if directory.is_symlink():
                         directory.unlink()
                     else:
@@ -712,17 +843,25 @@ if __name__ == "__main__":  # pragma: no cover
     test_error = False
 
     if extracted_projects is not None:
-        ProjectsList(records={}).to_json_file(extracted_projects)
+        try:
+            ProjectsList(records={}).to_json_file(extracted_projects)
+        except (OSError, ValueError, TypeError) as error:
+            fmt_utils.error(extracted_projects, str(error))
+            test_error = True
+            extracted_projects = None
 
     os.chdir(build_dir)
 
     for f in args.rst_files:
-        analysis_error = analyze_file(f, extracted_projects)
-        if analysis_error:
-            test_error = True
+        try:
+            analysis_error = analyze_file(f, extracted_projects)
+        except (OSError, ValueError, TypeError) as error:
+            fmt_utils.error(f, str(error))
+            analysis_error = True
+        test_error = test_error or analysis_error
 
     if test_error:
-        fmt_utils.simple_success("TEST ERROR")
+        fmt_utils.simple_error("TEST ERROR")
         exit(1)
     elif verbose:
         fmt_utils.simple_success("TEST SUCCESS")

@@ -45,5 +45,5 @@ def reset_toolchain() -> None:
                         info.TOOLCHAIN_PATH['selected'] + '/gprbuild']
 
     for f in selected_folders:
-        if os.path.exists(f):
+        if os.path.lexists(f):
             os.unlink(f)
