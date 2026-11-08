@@ -35,13 +35,18 @@ including `ada-expect-compile-error`, `c-expect-compile-error`, and
 `ada-run-expect-failure`, make the specified failure an expected outcome.
 They do not make an absent check count as a completed one.
 
-The same object records two digests of the example text: `text_hash` is the
-full digest, and `text_hash_short` supplies an extracted directory-name
-prefix. Repeated occurrences can use suffixes, as explained under
-[source snapshots](#keeping-the-sources-for-each-occurrence).
-These fields identify the block text. They do not describe all the files,
-tools, and options used in a check; that is the purpose of the separate
-[input fingerprint](#identifying-the-inputs-to-a-check).
+The same object retains two public text-hash fields for existing callers and
+saved records. When omitted, `text_hash` is the hexadecimal
+[SHA-512 digest](https://docs.python.org/3/library/hashlib.html#hash-algorithms)
+and `text_hash_short` is the complete hexadecimal
+[MD5 digest](https://docs.python.org/3/library/hashlib.html#hash-algorithms), despite its name.
+Both are computed from `str(text).encode("utf-8")`; supplied values are retained.
+`text_hash_short` supplies an extracted directory-name prefix. Repeated
+occurrences and different bodies with colliding public hash values can share
+that prefix, so it does not establish equal text or accumulated sources.
+[Source snapshots](#keeping-the-sources-for-each-occurrence) and the separate
+[input fingerprint](#identifying-the-inputs-to-a-check) describe the files,
+text, tools, and options used for checking.
 
 ## Extracted files
 
@@ -1090,10 +1095,10 @@ A consumer that displays saved output needs to distinguish repeated blocks
 without assuming a directory name. [identities.find_block_directory()](src/rst_code_example_pipeline/identities.py)
 searches a project's original text-hash directory and its suffixed variants.
 It reads their block information and requires a matching project, normalized
-source filename, text digest, and source line range. Exactly one readable
-match is required. If there is no match or more than one match, the function
-returns `None`, so the consumer can leave output unavailable instead of
-choosing arbitrarily.
+source filename, public `text_hash_short` value, and source line range.
+Exactly one readable match is required. If there is no match or more than
+one match, the function returns `None`, so the consumer can leave output
+unavailable instead of choosing arbitrarily.
 
 The caller supplies a line index in the original source document, with zero
 for the first line. The saved `line_start` and `line_end` use the same indices;
@@ -1103,3 +1108,22 @@ the requested source path is resolved from the caller's working directory.
 The function does not run checks, compare `occurrence_id`, or inspect source
 contents. Its result identifies a stored record, not proof that extraction
 or checking is up to date.
+
+The optional `text_sha256` argument adds an independent
+[SHA-256](https://docs.python.org/3/library/hashlib.html#hashlib.sha256)
+comparison with the current block body. The caller hashes its exact UTF-8
+text, including any trailing newline. For each otherwise matching record, the
+function requires the block text stored in its `text` field to be a string. It
+encodes that string as UTF-8, computes its SHA-256 digest, and compares the
+result with `text_sha256`. It applies no whitespace or newline normalization
+and does not use a stored digest field in place of this comparison. A
+different body with the same public lookup value is therefore excluded when
+its SHA-256 digest differs.
+
+This argument follows the existing `base_project_dir` parameter, preserving
+older positional calls. Omitting it retains the earlier lookup without the
+additional body comparison. Older metadata needs no new field when its text
+matches. The function reads no accumulated source files or tool versions and
+validates no checking phases. Consumers must keep extraction and checking
+current; a body match alone cannot establish that preceding declarations or
+saved results remain valid.

@@ -17,15 +17,22 @@ class CodeBlockInfo():
     """Retrieve a displayed example's saved command output and block information.
 
     The [WidgetCodeDirective renderer](widget_extension.py) supplies the
-    project's name, source document, source position, and block-text digest.
+    project's name, source document, source position, public text-hash value,
+    and a [SHA-256
+    digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha256) of
+    the current directive body.
     [find_block_directory()](../python/rst_code_example_pipeline/src/rst_code_example_pipeline/identities.py)
-    must find exactly one saved record matching those values before this
-    object reads any output. That lookup distinguishes repeated block text;
-    it does not establish that extraction or checking is up to date.
+    must find exactly one saved record matching the supplied values before this
+    object reads any output. With text_sha256, lookup requires the saved
+    block's text field to contain a string. It encodes that string as UTF-8 and
+    recomputes the digest. Omitting that optional value retains the earlier
+    lookup without comparing the current body. Neither form establishes that
+    preceding sources, tools, or checking results are up to date.
 
-    The SRC_TEST_DIR environment variable supplies the extracted build root
-    and is captured during construction. Without it,
-    [get_info()](code_block_info.py) returns an empty dictionary. This class only reads the stored data.
+    The SRC_TEST_DIR environment variable supplies the extracted build root and
+    is captured during construction. Without it,
+    [get_info()](code_block_info.py) returns an empty dictionary. This class
+    only reads the stored data.
     """
 
     # Hard-coding directories:
@@ -37,8 +44,9 @@ class CodeBlockInfo():
                  project_name : str,
                  filename : str,
                  line_number: int,
-                 text_hash_short: str):
-        """Capture the build root and identify the example whose output is requested.
+                 text_hash_short: str,
+                 text_sha256: str | None = None):
+        """Capture the build root and identify the requested example.
 
         Args:
             project_name (str): Dotted project name from the code declaration.
@@ -46,13 +54,23 @@ class CodeBlockInfo():
                 paths are resolved by lookup from the current working directory.
             line_number (int): Zero-based line index in the original source
                 document. A match requires line_start <= line_number < line_end.
-            text_hash_short (str): Block-text digest used for the directory
-                prefix and stored block comparison.
+            text_hash_short (str): Public block-text lookup value, normally the full
+                hexadecimal MD5 digest. It supplies the directory prefix and must
+                match the saved block's value.
+            text_sha256 (str, optional): Lowercase hexadecimal
+                [SHA-256 digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha256)
+                of the current UTF-8 directive body, including its trailing newline.
+                When this digest is provided, lookup requires the saved block's text
+                field to contain a string. It encodes that string as UTF-8 and computes
+                its digest for comparison.
+                None preserves the earlier four-argument lookup without that body
+                comparison. No new saved metadata field is required.
         """
         self.__project_name: str = project_name
         self.__filename: str = filename
         self.__line_number: int = line_number
         self.__text_hash_short: str = text_hash_short
+        self.__text_sha256: str | None = text_sha256
         self.__src_test_data_dir = ""
         self.__data_available = False
 
@@ -66,7 +84,8 @@ class CodeBlockInfo():
     def __get_code_block_dir(self) -> str | None:
         """Return the unique matching extracted directory as a string, or None.
 
-        Delegates source, project, line-range, and text-digest matching to
+        Delegates source, project, line-range, public-hash, and optional
+        current-text matching to
         [find_block_directory()](../python/rst_code_example_pipeline/src/rst_code_example_pipeline/identities.py).
         If no readable record matches, or more than one matches, this method
         returns None.
@@ -74,25 +93,29 @@ class CodeBlockInfo():
         directory = find_block_directory(
             self.__src_test_data_dir, self.__project_name, self.__filename,
             self.__line_number, self.__text_hash_short,
-            base_project_dir=self.base_project_dir)
+            base_project_dir=self.base_project_dir,
+            text_sha256=self.__text_sha256)
         return str(directory) if directory is not None else None
 
     def get_info(self) -> Dict[str, Any]:
         """Return saved log text and the matching block information for rendering.
 
         Returns:
-            dict[str, Any]: For each .log file in the matched directory, the
-            returned dictionary maps the filename without .log, such as build
-            or run, to the file's text. The _metadata entry contains decoded
-            block_info.json contents, or None
-            if that file is absent. Without SRC_TEST_DIR, this method returns
-            an empty dictionary. If lookup finds no unique record, this method
-            returns only {'_metadata': None} and reads no logs.
+            dict[str, Any]: For each .log file in the matched directory, the returned
+            dictionary maps the filename without .log, such as build or run, to the
+            file's text. The _metadata entry contains decoded block_info.json
+            contents, or None if that file is absent.
+
+            Without SRC_TEST_DIR, the method returns an empty dictionary. If
+            lookup finds no unique record, including when no record matches the
+            supplied body digest, it returns only {'_metadata': None} and reads
+            no logs.
 
         Note:
-            File-reading and JSON-decoding errors after a match propagate.
-            This method does not consult saved phase statuses or validate
-            that logs reflect the current displayed source.
+            File-reading and JSON-decoding errors after a match propagate. Lookup
+            can compare the current body, but this method does not inspect accumulated
+            source files, current tools, or saved phase statuses. Refresh extraction
+            and checking before building documentation after an edit.
         """
         info : Dict[str, Any] = {}
 

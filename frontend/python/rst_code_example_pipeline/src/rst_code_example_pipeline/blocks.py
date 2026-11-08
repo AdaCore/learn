@@ -211,12 +211,22 @@ class CodeBlock(Block):
     """Describe one parsed code example and its extracted files.
 
     The [extract_projects.analyze_file() function](extract_projects.py) fills
-    the source and project filenames. The
-    [check_code_block.check_block() function](check_code_block.py) reads the
-    requested operations and expectations. The ``text_hash`` and ``text_hash_short`` fields
-    describe only the block's own text and are calculated when not supplied.
-    The short digest supplies a directory-name prefix; repeated blocks can
-    share that prefix while having different source files available to them.
+    the source and project filenames. The [check_code_block.check_block()
+    function](check_code_block.py) reads the requested operations and
+    expectations.
+
+    When text_hash is omitted, the constructor calculates a hexadecimal
+    [SHA-512
+    digest](https://docs.python.org/3/library/hashlib.html#hash-algorithms) of
+    str(text).encode("utf-8"). It calculates the full hexadecimal [MD5
+    digest](https://docs.python.org/3/library/hashlib.html#hash-algorithms) of
+    those same bytes for a missing text_hash_short, despite that field's name.
+    Supplied values are retained when loading and serializing older records.
+    The text_hash_short value supplies a directory-name prefix. Repeated
+    blocks, or blocks whose public hashes collide, can share a prefix while
+    having different text or accumulated sources. Extraction and checking
+    identify actual text and source-file bytes separately from these public
+    fields.
 
     Attributes:
         occurrence_id (str, optional): Digest identifying the normalized source
@@ -236,12 +246,12 @@ class CodeBlock(Block):
             This field is excluded from the checking-input fingerprint. A known
             key does not guarantee that a cache record was written.
 
-    Both occurrence attributes default to None so older saved records can still load.
-    A source location distinguishes occurrences. For result reuse,
+    Both occurrence attributes default to None so older saved records can still
+    load. A source location distinguishes occurrences. For result reuse,
     [cache.input_fingerprint()](cache.py) describes the checking inputs and
     [cache.can_reuse()](cache.py) compares that identity and validates the
-    saved phase records. The optional source-checkout
-    [source-context explanation](../../ARCHITECTURE.md#keeping-the-sources-for-each-occurrence)
+    saved phase records. The optional source-checkout [source-context
+    explanation](../../ARCHITECTURE.md#keeping-the-sources-for-each-occurrence)
     describes how the extractor separates repeated examples.
     """
 
