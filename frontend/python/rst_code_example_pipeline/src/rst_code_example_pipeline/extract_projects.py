@@ -17,6 +17,10 @@ later blocks. The command also attempts later input files after handled
 input or selection errors. Any extraction failure makes the
 command exit unsuccessfully; a block without a project name stops
 extraction immediately.
+The command can reuse a block's previously split source contents from the
+build directory's extraction cache. Those contents still populate the current
+accumulated sources. Forced extraction splits again, while the checking
+commands separately control reuse of their saved results.
 """
 
 # The text above is what argparse prints as this command's help
@@ -365,6 +369,8 @@ def _source_transaction(block: blocks.CodeBlock, project_dir: Path,
         The helper does not change the working directory or restore emitted
         occurrence directories. See the optional source-checkout
         [failure explanation](../../ARCHITECTURE.md#handling-extraction-failures).
+        For the optional source-checkout explanation of cached source contents,
+        see [extraction reuse](../../ARCHITECTURE.md#reusing-source-extraction).
     """
     latest = project_dir / "latest"
     with tempfile.TemporaryDirectory(prefix=".extract-", dir=project_dir) as temporary:
@@ -510,6 +516,10 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
         for directory selection, use of older directories, and cleanup rules.
         The [staging explanation](../../ARCHITECTURE.md#handling-extraction-failures)
         describes the helpers' separate recovery responsibilities.
+        The module's force_extraction setting bypasses loading previously split
+        source contents, while still allowing successful fresh results to be
+        cached. Derived input information is saved as CodeBlock.extraction when
+        available; it is excluded from checking-result reuse decisions.
     """
 
     caller_directory = os.getcwd()

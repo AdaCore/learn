@@ -162,6 +162,38 @@ build directory.
 
 ## Reuse earlier results
 
+Extraction can reuse the source contents obtained by splitting a block,
+and checking can reuse saved check results. These are separate caches.
+
+### Reuse source extraction
+
+Keep the build directory and repeat extraction after editing the document:
+
+```sh
+extract-code --build-dir test_output hello.rst
+```
+
+For unchanged splitting inputs, `extract-code` can load the block's source
+contents from `.rst_pipeline/extraction` under `test_output` instead of
+splitting again. It still writes those contents into the sources accumulated
+for the current occurrence. Missing or changed extracted files are therefore
+restored even when splitting is skipped. The [extraction-cache explanation](ARCHITECTURE.md#reusing-source-extraction)
+describes which inputs must match and which stored data is checked.
+
+To split the blocks again, bypassing reads from that cache, use:
+
+```sh
+extract-code --force-extraction --build-dir test_output hello.rst
+```
+
+Successful fresh contents can still be saved in the extraction cache. This
+option does not force checking commands to rerun their checks. Conversely,
+the checking commands' `--force` option does not repeat source extraction.
+An extraction-cache save warning does not by itself invalidate successfully
+written example files; future extraction may need to split the block again.
+
+### Reuse check results
+
 When you retain the build directory, `check-code` and `check-block` can reuse
 a saved result. Repeating the checking command is enough:
 

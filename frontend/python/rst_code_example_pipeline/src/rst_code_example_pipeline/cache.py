@@ -27,8 +27,9 @@ def input_fingerprint(block: blocks.CodeBlock, max_columns: int,
     contents, relevant executable paths and versions, ``max_columns``, and
     the checker modules. It also includes source and project files accumulated
     from earlier blocks in the same project.
-    The original document path, source line numbers, occurrence identity, and
-    active state do not affect it. Recorded source digests in
+    The original document path, source line numbers, occurrence identity,
+    active state, and [CodeBlock.extraction](blocks.py) information do not affect
+    it. Recorded source digests in
     [CodeBlock.effective_sources](blocks.py) do affect it. This function does
     not confirm that extraction is up to date.
 

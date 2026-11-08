@@ -229,7 +229,14 @@ class CodeBlock(Block):
             [identities.source_snapshot()](identities.py). In contrast,
             source_files lists only the files introduced by this block.
 
-    Both attributes default to None so older saved records can still load.
+        extraction (dict, optional): Input information recorded by
+            [SourceCache.prepare()](extraction_cache.py) and saved during
+            extraction. It contains a key and inputs mapping when those inputs
+            could be identified; None means that information is unavailable.
+            This field is excluded from the checking-input fingerprint. A known
+            key does not guarantee that a cache record was written.
+
+    Both occurrence attributes default to None so older saved records can still load.
     A source location distinguishes occurrences. For result reuse,
     [cache.input_fingerprint()](cache.py) describes the checking inputs and
     [cache.can_reuse()](cache.py) compares that identity and validates the
