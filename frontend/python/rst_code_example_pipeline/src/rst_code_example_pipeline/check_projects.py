@@ -23,6 +23,7 @@ from . import constants
 from . import extract_projects
 from . import fmt_utils
 from . import identities
+from . import inventory
 
 verbose: bool = False
 all_diagnostics: bool = False
@@ -33,7 +34,8 @@ force_checks: bool = False
 def get_blocks(json_files_regex_list: list[str],
                skipped: list[str] | None = None,
                literal: bool = False,
-               expected_sources: dict[str, str] | None = None) -> dict[str, list[tuple[blocks.CodeBlock, str]]]:
+               expected_sources: dict[str, str] | None = None,
+               expected_records: dict[str, dict] | None = None) -> dict[str, list[tuple[blocks.CodeBlock, str]]]:
     """Load block descriptions and group them by their declared project.
 
     Args:
@@ -66,7 +68,13 @@ def get_blocks(json_files_regex_list: list[str],
         files = [json_regex] if literal else glob.iglob(json_regex, recursive=True)
         for json_file in files:
             json_file_path = os.path.abspath(json_file)
-            b = blocks.CodeBlock.from_json_file(json_file_path)
+            try:
+                b = blocks.CodeBlock.from_json_file(json_file_path)
+            except (OSError, ValueError, TypeError, RecursionError) as error:
+                print("ERROR: Could not load block info from {}: {}".format(json_file_path, error))
+                if skipped is not None:
+                    skipped.append(json_file_path)
+                continue
 
             if b is None:
                 print("ERROR: Could not load block info from {}".format(json_file_path))
@@ -89,6 +97,18 @@ def get_blocks(json_files_regex_list: list[str],
                     matches = False
                 if not matches:
                     print("ERROR: Record source does not match selection in " + json_file_path)
+                    if skipped is not None:
+                        skipped.append(json_file_path)
+                    continue
+
+            if expected_records is not None:
+                expected = expected_records[json_file_path]
+                try:
+                    matches = inventory.digest(Path(json_file_path).read_bytes()) == expected["metadata_sha256"]
+                except OSError:
+                    matches = False
+                if not matches:
+                    print("ERROR: Record metadata does not match selection in " + json_file_path)
                     if skipped is not None:
                         skipped.append(json_file_path)
                     continue
@@ -134,12 +154,21 @@ def get_projects(build_dir: str, projects_list_file: str | None = None,
     json_files_regex_list: list[str] = list()
 
     os.chdir(build_dir)
+    try:
+        inventory.Inventory(Path.cwd())
+    except (OSError, ValueError, TypeError, RecursionError) as error:
+        print("ERROR: Could not load source inventory: " + str(error))
+        if skipped is not None:
+            skipped.append(str(Path.cwd() / ".rst_pipeline" / "inventory.json"))
+        return {}
 
     if projects_list_file is not None:
         try:
             extracted_projects = \
                 extract_projects.ProjectsList.from_json_file(projects_list_file)
-        except (OSError, ValueError, TypeError) as error:
+            if extracted_projects is None:
+                raise ValueError("project selection is missing or is not a regular file")
+        except (OSError, ValueError, TypeError, RecursionError) as error:
             print("ERROR: Could not load project selection from {}: {}".format(
                 projects_list_file, error))
             if skipped is not None:
@@ -150,6 +179,8 @@ def get_projects(build_dir: str, projects_list_file: str | None = None,
             if extracted_projects.records is not None:
                 root = Path.cwd()
                 paths: dict[str, str] = {}
+                expected_records: dict[str, dict] | None = (
+                    {} if extracted_projects.sources is not None else None)
                 for source, references in extracted_projects.records.items():
                     for reference in references:
                         try:
@@ -161,13 +192,20 @@ def get_projects(build_dir: str, projects_list_file: str | None = None,
                             if previous is not None and previous != normalized_source:
                                 raise ValueError("record belongs to conflicting sources")
                             paths[str(path)] = normalized_source
+                            if expected_records is not None:
+                                assert extracted_projects.sources is not None
+                                expected = extracted_projects.sources[normalized_source]["records"][reference]
+                                previous_expected = expected_records.get(str(path))
+                                if previous_expected is not None and previous_expected != expected:
+                                    raise ValueError("record has conflicting enriched metadata")
+                                expected_records[str(path)] = expected
                         except (OSError, ValueError) as error:
                             print("ERROR: Invalid selected record {}: {}".format(
                                 reference, error))
                             if skipped is not None:
                                 skipped.append(reference)
                 return get_blocks(list(paths), skipped, literal=True,
-                                  expected_sources=paths)
+                                  expected_sources=paths, expected_records=expected_records)
             for prj in extracted_projects.projects:
                 json_files_regex_list.append(extract_projects.get_project_dir(prj) +
                                             "/**/" + constants.BLOCK_INFO_FILENAME)
