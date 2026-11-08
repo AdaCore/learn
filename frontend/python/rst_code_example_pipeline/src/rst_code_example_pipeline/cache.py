@@ -71,7 +71,7 @@ def input_fingerprint(block: blocks.CodeBlock, max_columns: int,
     declarations = {
         key: value for key, value in vars(block).items()
         if key not in {"rst_file", "line_start", "line_end", "active",
-                       "occurrence_id"}
+                       "occurrence_id", "extraction"}
     }
     try:
         # Include accumulated sources as well as this block's own files.

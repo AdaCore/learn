@@ -40,6 +40,7 @@ from .resource import Resource
 
 from . import blocks
 from . import constants
+from . import extraction_cache
 from . import fmt_utils
 from . import identities
 from . import toolchain_setup
@@ -67,6 +68,7 @@ class Diag(object):
 
 verbose: bool = False
 code_block_at: int | None = None
+force_extraction: bool = False
 
 BASE_PROJECT_DIR = "projects"
 
@@ -314,13 +316,15 @@ class ProjectsList(object):
 
 @contextmanager
 def _source_transaction(block: blocks.CodeBlock, project_dir: Path,
-                        current_sources: set[str]) -> Iterator[tuple[list[Resource], dict[str, str]]]:
+                        current_sources: set[str],
+                        source_cache: extraction_cache.SourceCache) -> Iterator[tuple[list[Resource], dict[str, str]]]:
     """Prepare cumulative sources while the caller saves one occurrence.
 
     Use this [context manager](https://docs.python.org/3/library/contextlib.html#contextlib.contextmanager)
     in a with statement. It backs up the preceding sources and prepares a
-    temporary copy, splits this block, writes its files into that copy, and
-    calculates the combined source digests. Before yielding, it replaces the
+    temporary copy, and obtains this block's source contents from source_cache.
+    Those contents can be reused or freshly split. The helper writes them into
+    the copy and calculates the combined source digests. Before yielding, it replaces the
     project's latest directory. A normal context exit retains the new tree.
 
     Args:
@@ -330,9 +334,14 @@ def _source_transaction(block: blocks.CodeBlock, project_dir: Path,
             if earlier blocks have supplied sources.
         current_sources (set[str]): Filenames contributed by preceding
             successful blocks. This set is not modified.
+        source_cache (extraction_cache.SourceCache): [Source cache](extraction_cache.py)
+            for the build root's .rst_pipeline/extraction directory. It supplies
+            this block's source contents from a saved record or by calling the
+            splitting function. The caller
+            must already have selected the block's toolchain.
 
     Yields:
-        tuple[list[Resource], dict[str, str]]: A list of new [Resource objects](resource.py),
+        tuple[list[Resource], dict[str, str]]: A list of this block's [Resource objects](resource.py),
         each containing an output basename and source text, and a dictionary
         mapping all accumulated filenames to byte-content digests calculated
         by [identities.source_snapshot()](identities.py).
@@ -348,6 +357,11 @@ def _source_transaction(block: blocks.CodeBlock, project_dir: Path,
         interrupt restoration and replace the original exception. Temporary
         directory cleanup after installation can fail without restoring latest.
         Other splitting, copying, writing, and hashing errors also propagate.
+        The helper records the contribution's input information in
+        block.extraction. After the with body succeeds, it asks source_cache
+        to save fresh contents. Handled cache-save errors produce warnings.
+        Saving precedes temporary-directory cleanup and final selection
+        writing; those later failures do not undo a cache record already saved.
         The helper does not change the working directory or restore emitted
         occurrence directories. See the optional source-checkout
         [failure explanation](../../ARCHITECTURE.md#handling-extraction-failures).
@@ -362,8 +376,11 @@ def _source_transaction(block: blocks.CodeBlock, project_dir: Path,
         else:
             stage.mkdir()
         split = block.text.splitlines()
-        source_files = (manual_chop(split) if block.manual_chop else
-                        real_gnatchop(split, block.compiler_switches))
+        contribution = source_cache.prepare(
+            block, lambda: (manual_chop(split) if block.manual_chop else
+                            real_gnatchop(split, block.compiler_switches)))
+        source_files = contribution.sources
+        block.extraction = contribution.provenance
         if not source_files:
             raise ValueError("Failed to chop example, skipping")
         for source in source_files:
@@ -378,6 +395,7 @@ def _source_transaction(block: blocks.CodeBlock, project_dir: Path,
                 shutil.rmtree(latest)
             shutil.copytree(stage, latest)
             yield source_files, snapshot
+            source_cache.publish(contribution)
         except BaseException:
             if latest.exists():
                 shutil.rmtree(latest)
@@ -565,6 +583,7 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None) -> bo
         projects[b.project].append((i, b))
 
     work_dir = os.getcwd()
+    source_cache = extraction_cache.SourceCache(work_dir, force=force_extraction)
     emitted_records: list[str] = []
 
     for project in projects:
@@ -720,7 +739,7 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None) -> bo
                         raise ValueError("Expected at least 'no_button' indicator, got none!")
 
                 directory = Path(work_dir) / project_dir
-                with _source_transaction(block, directory, current_sources) as expanded:
+                with _source_transaction(block, directory, current_sources, source_cache) as expanded:
                     source_files, snapshot = expanded
                     source_names = set(snapshot)
                     block.source_files = [source.basename for source in source_files]
@@ -811,6 +830,8 @@ if __name__ == "__main__":  # pragma: no cover
     parser.add_argument('--all-diagnostics', '-A', action='store_true')
     parser.add_argument('--code-block-at', type=int, default=0)
     parser.add_argument('--max-columns', type=int, default=0)
+    parser.add_argument('--force-extraction', action='store_true',
+                        help='Split code blocks into source files again instead of reusing cached contents')
 
     args = parser.parse_args()
 
@@ -818,6 +839,7 @@ if __name__ == "__main__":  # pragma: no cover
 
     verbose = args.verbose
     code_block_at = args.code_block_at
+    force_extraction = args.force_extraction
     extracted_projects = args.extracted_projects
     build_dir = args.build_dir
 

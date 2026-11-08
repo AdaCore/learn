@@ -337,7 +337,8 @@ includes:
 
 - The `CodeBlock` fields, including the recorded source digests in
   `effective_sources`. The original document path, source line numbers, active
-  state, and `occurrence_id` are excluded.
+  state, and `occurrence_id` are excluded. [CodeBlock.extraction](src/rst_code_example_pipeline/blocks.py),
+  which records the block's source-splitting inputs, is excluded too.
 - The contents of the block's named source and project files, plus regular
   files in the current directory ending in `.adb`, `.ads`, `.c`, `.h`, `.gpr`,
   or `.adc`. This also covers accumulated sources from earlier blocks.
