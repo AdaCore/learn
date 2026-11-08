@@ -10,6 +10,9 @@ details remain compatible. The check-code and check-block commands use this
 function; both accept --force to bypass reuse. A reused failure still causes
 these commands to fail. After fresh checks, check_block() writes
 block_checks.json and diagnostic logs for the phases that create them.
+For a record already tracked by a persistent inventory, check_block() also
+saves a descriptive summary of the actual result and its original checking
+time. Inventory summaries do not decide whether a result can be reused.
 """
 
 # The text above is what argparse prints as this command's help
@@ -91,8 +94,9 @@ def check_block(block: blocks.CodeBlock,
     Args:
         block (blocks.CodeBlock): The example's declarations and extracted
             source filenames.
-        json_file (str): Path to its ``block_info.json`` file. Only the
-            directory is used; it must contain the extracted files.
+        json_file (str): Path to its ``block_info.json`` file. Its directory
+            must contain the extracted files. The complete path also identifies
+            the metadata checked by [inventory.record_check()](inventory.py).
         verbose (bool): Print commands, tool versions and paths, and progress.
         all_diagnostics (bool): Print the collected compiler diagnostics at the
             end of a fresh check that continues beyond syntax-only checking,
@@ -115,6 +119,13 @@ def check_block(block: blocks.CodeBlock,
         Fresh checks save [BlockCheck](checks.py) and [CodeCheck](checks.py)
         records in ``block_checks.json``. Errors starting a required tool or
         writing output files can propagate to the caller.
+
+        After saving a fresh result or accepting a reused one, the function
+        calls [inventory.record_check()](inventory.py) to update an existing
+        inventory record. A reused result retains its original saved time.
+        This is separate from writing block_checks.json: inventory errors
+        propagate even when that result file has already been saved. No-check
+        blocks create neither a result nor an inventory checking summary.
 
         The source-checkout [checking explanation](../../ARCHITECTURE.md#running-the-requested-checks)
         describes the phases and their relationship to saved results.
@@ -644,6 +655,25 @@ def check_block(block: blocks.CodeBlock,
 
 def check_code_block_json(json_file: str) -> bool:
 
+    """Load one block record, check it, and return whether the attempt failed.
+
+    Args:
+        json_file (str): Path to the block-info file; a relative path uses
+            the caller's working directory. Its directory holds the sources
+            and generated project files.
+
+    The function calls [check_block()](check_code_block.py) with this module's
+    verbose, all_diagnostics, max_columns, and force_checks settings. A loaded
+    inactive block is checked with a warning. It returns the checking error
+    flag, or True after reporting missing metadata or OSError, ValueError, or
+    TypeError during loading, checking, or inventory recording. Other errors
+    propagate.
+
+    A finally clause restores the caller's working directory and, when a block
+    was loaded, resets selected-tool links. Failures in those cleanup operations
+    can propagate. The check result and inventory summary are separate writes,
+    so a reported failure does not imply that neither was saved.
+    """
     caller_directory = os.getcwd()
     b = None
     try:

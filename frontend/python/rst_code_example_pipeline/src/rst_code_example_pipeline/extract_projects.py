@@ -21,6 +21,10 @@ The command can reuse a block's previously split source contents from the
 build directory's extraction cache. Those contents still populate the current
 accumulated sources. Forced extraction splits again, while the checking
 commands separately control reuse of their saved results.
+The command also maintains a persistent inventory of records produced by
+this document, separate from its current selection. Successful full inputs
+are complete, including documents without supported blocks; targeted or
+failed inputs remain incomplete. Inventory failures make extraction fail.
 """
 
 # The text above is what argparse prints as this command's help
@@ -215,6 +219,12 @@ class ProjectsList(object):
     under normalized source filenames. Record paths are relative to the build
     directory, even when the selection file is stored elsewhere.
 
+    The optional ``sources`` mapping describes the same selected records with
+    input-byte identities, extraction completeness, saved block information,
+    and checking summaries supplied by [inventory.Inventory](inventory.py).
+    It is a subset for this selection, separate from the persistent inventory
+    of all processed documents.
+
     ``records=None`` preserves older project-directory scanning. An empty
     mapping explicitly selects no records. For an optional source-checkout
     explanation, see [record selection](../../ARCHITECTURE.md#selecting-records-for-checking).
@@ -222,12 +232,14 @@ class ProjectsList(object):
 
     @staticmethod
     def from_json_file(json_filename: str) -> ProjectsList | None:
-        """Read a selection file and return its project names and record paths.
+        """Read a selection file and return a ProjectsList object, or None.
 
-        Returns a ProjectsList object, or None if json_filename does not name
-        a regular file. A saved object without records uses project-directory
-        scanning. File-reading, JSON-decoding, and constructor errors propagate;
-        only the supplied records structure is validated by the constructor.
+        json_filename names the file; relative paths use the current working
+        directory. None is returned when it does not name a regular file. Missing
+        records preserves older project-directory scanning. File-reading and
+        JSON-decoding errors propagate, as do constructor errors while validating
+        projects, records, and optional source descriptions. This method neither
+        reads the selected output files nor refreshes the inventory.
         """
 
         if os.path.isfile(json_filename):
@@ -243,18 +255,26 @@ class ProjectsList(object):
         """Create a selection from project names and optional exact record paths.
 
         Args:
-            projects (dict[str, bool], optional): Project names mapped to True.
-                None creates an empty mapping. This value is not validated.
+            projects (dict[str, bool], optional): Project names mapped to Boolean
+                values. None creates an empty mapping. Only names are used for
+                older project-directory scanning; producers use True.
             records (dict[str, list[str]], optional): Source filenames mapped
                 to lists of selected block-info paths. None uses older project
-                scanning; an empty mapping selects nothing. The producers
-                normalize source names with [identities.source_path()](identities.py)
-                and make record paths relative to the build directory.
+                scanning; an empty mapping selects nothing. Producers normalize
+                source names with [identities.source_path()](identities.py) and
+                make paths relative to the build directory.
+            sources (dict[str, object], optional): Source descriptions accepted by
+                [inventory.validate_sources()](inventory.py). They must have the
+                same source keys and per-source record-path sets as records.
+                None creates a selection without those descriptions.
 
         Raises:
-            ValueError: If records is supplied but is not a dictionary mapping
-                strings to lists of strings. Construction does not validate
-                those paths or read the block records.
+            ValueError: If projects is not a string-to-Boolean dictionary, records
+                is not a string-to-list-of-strings dictionary, or sources does
+                not match records. The source validator can also raise errors for
+                invalid fields or object construction and serialization failures.
+                Construction reads no block files and does not resolve selected
+                paths against a build directory.
         """
         self.projects: dict[str, bool] = projects if projects is not None else \
             dict()
@@ -277,11 +297,14 @@ class ProjectsList(object):
             raise ValueError("Source inventory does not match record selection")
 
     def to_json_file(self, json_filename: str) -> None:
-        """Write the selection to json_filename, including records when not None.
+        """Write projects and the non-None records and sources fields as JSON.
 
-        Always writes projects. Omitting records preserves project-directory
-        scanning when another process reads the file; writing an empty mapping
-        explicitly selects no blocks. File and serialization errors propagate.
+        Omitting records preserves project-directory scanning; an empty mapping
+        explicitly selects no blocks. The caller supplies json_filename, whose
+        relative path uses the current working directory. This method does not
+        refresh or revalidate the object, create parent directories, or update the
+        persistent inventory. It writes directly to the selection file, so a file
+        or serialization error can leave a partial file and propagates.
         """
         projects_info: dict[str, object] = {"projects": self.projects}
         if self.records is not None:
@@ -304,8 +327,8 @@ class ProjectsList(object):
             rst_file (str): Source filename to normalize as the mapping key.
             paths (list[str]): Emitted block-info paths relative to build_dir.
                 An empty list records that no block was emitted for this source.
-            build_dir (str): Build root used to find records when adopting an
-                older selection containing only project names.
+            build_dir (str): Build root used to resolve record paths and load the
+                persistent inventory or available extracted output.
 
         Note:
             If records is None, this function first scans the named projects
@@ -313,8 +336,13 @@ class ProjectsList(object):
             It raises ValueError for a record that cannot be loaded or lacks
             a string source filename. File-reading errors can also propagate.
             The in-memory mapping may already be partly changed when adoption
-            fails. This method does not write the selection file; the caller
-            uses [to_json_file()](extract_projects.py) to persist it.
+            fails. The method then calls [refresh_inventory()](extract_projects.py) to
+            normalize all selected paths and refresh their source descriptions and
+            project names. That step can save newly captured older output in the
+            persistent inventory. Path, inventory, and output-reading errors can
+            propagate after the selection has partly changed. This method does not
+            write the selection file; the caller uses [to_json_file()](extract_projects.py)
+            to persist it.
         """
         if self.records is None:
             self.records = {}
@@ -334,6 +362,28 @@ class ProjectsList(object):
         self.refresh_inventory(build_dir)
 
     def refresh_inventory(self, build_dir: str) -> None:
+        """Refresh the selected paths, source descriptions, and project names.
+
+        Args:
+            build_dir (str): Build root used to resolve records and load
+                [inventory.Inventory](inventory.py).
+
+        The method leaves a projects-only selection (records is None) unchanged.
+        Otherwise, it normalizes source filenames, resolves each selected path
+        inside build_dir, and deduplicates the resulting relative paths. It calls
+        [Inventory.selected_sources()](inventory.py) to populate sources, then
+        rebuilds projects from that subset. Cleanup-only rows are omitted.
+
+        This changes the object without writing its selection file. Capturing
+        older output for a source without a persistent entry also saves an
+        incomplete inventory entry. If a source already has a persistent entry,
+        the method can capture existing output that is not recorded there. The
+        captured row is included in the selection without being added to that
+        persistent entry.
+        A resolved path outside build_dir raises ValueError. Inventory validation,
+        metadata reading, file hashing, and persistence errors propagate. The
+        object or inventory may already be partly changed when an error occurs.
+        """
         if self.records is None:
             return
         root = Path(build_dir).resolve()
@@ -507,10 +557,13 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
     normalized source path, project, and occurrence ID. For an older record
     without an ID, the source path and project must match, together with the
     exact line range.
-    During full extraction, the function also removes obsolete occurrence
-    directories whose saved source path and project match the document and
-    project being processed. It searches only the projects processed by this
-    call.
+    During full extraction, the function removes obsolete output for this
+    source in the projects it processes, then reconciles earlier records in
+    [inventory.Inventory](inventory.py). The latter step includes removed or
+    renamed projects and documents with no supported code blocks. It verifies
+    an obsolete record's saved source, project, and occurrence ID against the
+    earlier inventory entry; older records without an ID also require the
+    same line range. Output identifying another occurrence is preserved.
 
     Args:
         rst_file (str): Document to read; a relative path is based on the
@@ -555,6 +608,23 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
         source contents, while still allowing successful fresh results to be
         cached. Derived input information is saved as CodeBlock.extraction when
         available; it is excluded from checking-result reuse decisions.
+
+        The inventory records the digest of the original input bytes before
+        decoding and newline normalization. A successful full extraction is
+        complete, including an empty source; targeted and failed runs are
+        incomplete. Its source entry is saved before any optional selection
+        is enriched and written. These saves and occurrence-directory writes
+        are separate operations, so a later failure does not roll them back.
+
+        If an Exception or SystemExit escapes processing, the wrapper attempts
+        to invalidate this source's current inventory records while retaining
+        the source and paths of earlier output for cleanup. It reports OSError,
+        ValueError, or TypeError from that attempt and re-raises the original
+        processing error. Other invalidation errors can propagate instead.
+        Initial inventory loading occurs before this handler and can fail
+        without invalidation. Extraction creates no successful checking summary.
+        See the optional [inventory explanation](../../ARCHITECTURE.md#tracking-sources-across-extractions)
+        for full and targeted cleanup and the separate saves.
     """
 
     caller_directory = os.getcwd()
@@ -575,18 +645,25 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                   source_inventory: inventory.Inventory) -> bool:
     """Extract one document using the current directory as the build root.
 
-    This is the implementation called by [analyze_file()](extract_projects.py).
+    This implementation is called by [analyze_file()](extract_projects.py).
     It reads rst_file, processes the relevant projects, and updates
-    extracted_projects_list_file when that path is supplied. Relative input
-    and selection paths are based on the build root.
+    extracted_projects_list_file when supplied. Relative input and selection
+    paths use the build root. The required source_inventory is the
+    [inventory.Inventory](inventory.py) loaded by the public wrapper for that
+    same root; this helper uses it to reconcile and save this source's records.
 
-    Returns True if any attempted block fails and the per-block handler
-    completes; otherwise returns False. Later blocks are attempted after a
-    handled failure. Only completed active occurrences enter the emitted
-    record list. Earlier completed output is not rolled back after a later
-    failure. Input, selection, and cleanup errors can propagate. This helper
-    does not guarantee restoration of the caller's working directory; the
-    public wrapper supplies that finally clause.
+    The helper returns True if an attempted block fails and its per-block
+    handler completes; otherwise it returns False. Later blocks are attempted
+    with the preceding successful sources after a handled failure. Only
+    completed active occurrences enter the emitted record list. It saves the
+    source's byte digest and full/partial completion state after processing
+    blocks, before enriching and writing an optional selection. Earlier
+    successful output is not rolled back after a later failure.
+
+    Input, selection, cleanup, and inventory errors can propagate. This helper
+    does not guarantee restoration of the caller's working directory or
+    invalidate inventory after an unhandled error; the public wrapper supplies
+    those steps.
     """
     analysis_error = False
     rst_file = identities.source_path(rst_file)

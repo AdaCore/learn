@@ -111,7 +111,12 @@ extractions may remain in the build directory, but this checking command
 reads only the selected records. To check everything retained in a build
 directory, use `check-code --build-dir test_output` without a selection.
 
-The selection uses [JSON](https://www.json.org/json-en.html). The
+The selection uses [JSON](https://www.json.org/json-en.html). New selections
+also describe the selected sources and the saved bytes of each block record.
+If extraction rewrites a record after you saved a selection, regenerate that
+selection before checking it. A missing, nonregular, or invalid selection
+causes checking to fail; an intentionally empty selection checks nothing
+and succeeds. The
 [selection explanation](ARCHITECTURE.md#selecting-records-for-checking)
 describes its fields and support for older files containing only project
 names. [Source snapshots](ARCHITECTURE.md#keeping-the-sources-for-each-occurrence)
@@ -159,6 +164,66 @@ the selected block's project. It saves only the selected block's record in
 this command's selection. Passing that selection to `check-code` therefore
 checks only that example, even if other extracted examples remain in the
 build directory.
+
+## Keep track of extracted documents
+
+Extraction maintains a [source inventory](ARCHITECTURE.md#tracking-sources-across-extractions)
+in `test_output/.rst_pipeline/inventory.json`. It remembers the records
+produced by each document across commands. Replacing a command's selection
+file does not discard entries for other documents in this inventory.
+
+Continue the greeting workflow with an explicit selection:
+
+```sh
+extract-code --extracted_projects test_output/extracted_projects.json hello.rst
+check-code --extracted_projects test_output/extracted_projects.json
+```
+
+A successful full extraction marks `hello.rst` complete. This means that
+extraction considered the entire document successfully, including when it
+contains no supported code blocks. Targeted extraction and extraction with
+handled block failures mark it incomplete. A full update can remove older
+output for that document even when a project was renamed or removed.
+Targeted extraction leaves unselected output in place.
+
+The inventory also records the latest saved checking outcome for each
+record that it tracks. You can inspect those summaries with Python from
+the directory containing `test_output`:
+
+```sh
+python3 - <<'PYTHON'
+import json
+from pathlib import Path
+
+inventory = json.loads(Path("test_output/.rst_pipeline/inventory.json").read_text())
+for source, entry in inventory["sources"].items():
+    print(source, "complete:", entry["complete"])
+    for record, details in entry["records"].items():
+        outcome = details.get("check")
+        print(" ", record, "passed:", None if outcome is None else outcome["status_ok"])
+PYTHON
+```
+
+`True` means the saved check met the example's expectations, including any
+expected failure. `False` means it did not. `None` means no checking summary
+is recorded. Extraction alone does not create a passing result, and a
+summary does not replace the checking command's current-input comparison.
+A reused result retains its original checking time. The
+[summary explanation](ARCHITECTURE.md#recording-checking-outcomes) describes
+these times, earlier successful results, and when summaries are refreshed.
+
+Use a selection to check the intended records after extraction. Without a
+selection, `check-code --build-dir test_output` still searches all retained
+block records, including older output left by an incomplete run. The
+inventory does not limit that search.
+
+If persistent inventory data or its storage path is invalid or unreadable,
+`extract-code` and `check-code` report an error. `check-block` encounters
+inventory errors when recording a non-skipped outcome; a no-check block
+returns without validating inventory. To rebuild without removing the
+existing output, extract into a fresh build directory and check its new
+selection. See [failure handling](ARCHITECTURE.md#updating-one-source-and-cleaning-older-output)
+for what remains after a partial update.
 
 ## Reuse earlier results
 
@@ -240,7 +305,9 @@ compiler diagnostics collected during a fresh check.
 
 - `check-code` and `check-block` exit with status `1` if a checked example
   fails, including when its block information cannot be loaded. They exit
-  with status `0` otherwise.
+  with status `0` otherwise. Missing or invalid selections, invalid inventory
+  state, and failures saving checking summaries also cause status `1` when
+  handled by the command. An empty selection is valid.
 - `extract-code` exits with status `1` if an attempted block cannot be
   extracted, its declarations fail validation, or an input or selection
   file cannot be processed. An example without a project name

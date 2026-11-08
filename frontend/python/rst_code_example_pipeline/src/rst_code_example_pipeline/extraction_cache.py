@@ -92,7 +92,7 @@ def inputs(block: blocks.CodeBlock) -> dict[str, Any] | None:
         Revision digests cover the parser in [blocks.py](blocks.py), splitting
         in [chop.py](chop.py), source objects in [resource.py](resource.py),
         shared names in [constants.py](constants.py), [extraction](extract_projects.py),
-        this cache, [toolchain setup](toolchain_setup.py), and toolchain_info
+        [inventory management](inventory.py), this cache, [toolchain setup](toolchain_setup.py), and toolchain_info
         with its [bundled configuration](data/toolchain.ini). Location, project,
         preceding source files, and the public text_hash fields are not included.
 

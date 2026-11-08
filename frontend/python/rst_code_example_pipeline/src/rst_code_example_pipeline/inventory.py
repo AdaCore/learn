@@ -1,3 +1,20 @@
+"""Track which source documents produced saved block records across runs.
+
+[Inventory](inventory.py) stores format-version-1 source entries below the
+build root in .rst_pipeline/inventory.json, separately from a command's
+[ProjectsList selection](extract_projects.py). Extraction records original
+input-byte identities, successful occurrence output, and whether the whole
+document was processed successfully. Earlier source/path relationships can
+be retained for cleanup without treating that output as a current record.
+
+[record_check()](inventory.py) adds summaries of actual saved checking
+outcomes and preserves their original time on reuse. These summaries do
+not authorize reuse; [cache.can_reuse()](cache.py) independently checks
+compatibility with the current checking inputs and recorded phases.
+For an optional source-checkout overview, see
+[source inventory](../../ARCHITECTURE.md#tracking-sources-across-extractions).
+"""
+
 from __future__ import annotations
 
 import copy
@@ -19,19 +36,38 @@ from .extraction_cache import STATE_DIRECTORY
 
 
 def digest(data: bytes) -> str:
+    """Return the [SHA-256](https://docs.python.org/3/library/hashlib.html#hashlib.sha256)
+    digest of the supplied bytes as 64 lowercase hexadecimal characters.
+    """
     return hashlib.sha256(data).hexdigest()
 
 
 def fingerprint(value: Any) -> str:
+    """Return a digest of value serialized as sorted-key JSON and UTF-8 bytes.
+
+    The caller supplies JSON-compatible data. [digest()](inventory.py) hashes
+    the serialized bytes; this function writes nothing. Serialization and
+    encoding errors propagate.
+    """
     return digest(json.dumps(value, sort_keys=True).encode("utf-8"))
 
 
 def _is_digest(value: Any) -> bool:
+    """Return whether value is a string of 64 lowercase hexadecimal characters.
+
+    This checks the stored digest's form without hashing or comparing data.
+    """
     return (isinstance(value, str) and len(value) == 64 and
             all(character in "0123456789abcdef" for character in value))
 
 
 def _is_timestamp(value: Any) -> bool:
+    """Return whether value is an accepted saved checking time.
+
+    An accepted value is a finite, nonnegative int or float other than bool.
+    Saved [BlockCheck timestamps](checks.py) use seconds since the Unix epoch.
+    This predicate does not compare the time with the current clock.
+    """
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         return False
     try:
@@ -41,6 +77,19 @@ def _is_timestamp(value: Any) -> bool:
 
 
 def record_fingerprint(block: dict[str, Any], files: dict[str, str]) -> str:
+    """Identify a saved extraction's declarations and file contents.
+
+    Args:
+        block (dict[str, Any]): Saved [CodeBlock fields](blocks.py).
+        files (dict[str, str]): Filenames mapped to digests of their bytes,
+            captured by [Inventory.record()](inventory.py).
+
+    The function returns [fingerprint()](inventory.py) of the declarations and
+    file mapping, excluding source path, source line range, active state,
+    occurrence ID, public text hashes, and derived extraction provenance.
+    It reads no files and does not include current tool versions or authorize
+    checking-result reuse. Serialization errors propagate.
+    """
     declarations = {key: value for key, value in block.items()
                     if key not in {"rst_file", "line_start", "line_end", "active",
                                    "occurrence_id", "extraction", "text_hash",
@@ -49,6 +98,14 @@ def record_fingerprint(block: dict[str, Any], files: dict[str, str]) -> str:
 
 
 def project_fingerprints(records: dict[str, Any]) -> dict[str, str]:
+    """Return project names mapped to digests of their saved occurrences.
+
+    records maps block-info paths to rows containing block and fingerprint.
+    For each project in block, the function sorts pairs of occurrence ID
+    (or record path when no ID is available) and record fingerprint, then
+    hashes that list with [fingerprint()](inventory.py). Missing fields,
+    incompatible values, or serialization errors propagate. No files are read.
+    """
     projects: dict[str, list[list[str]]] = {}
     for reference, record in records.items():
         block = record["block"]
@@ -59,6 +116,20 @@ def project_fingerprints(records: dict[str, Any]) -> dict[str, str]:
 
 
 def _validate_owned_record(source: str, reference: Any, record: Any) -> None:
+    """Check the fields that associate a saved path with a source and project.
+
+    source is the expected normalized absolute source filename. reference must
+    be a relative path such as ``projects/Hello/abc/block_info.json``. Components
+    must be separated by single forward slashes, with no ``.`` or ``..`` component
+    and no trailing slash. record must supply a block mapping
+    with the matching normalized rst_file, a nonempty project matching the
+    path's project directory, integer line bounds with end greater than start,
+    and an optional occurrence ID in [digest form](inventory.py).
+
+    Invalid fields raise ValueError. This function reads no saved metadata or
+    output files and checks neither text nor checking summaries. Errors while
+    normalizing the source path can also propagate.
+    """
     if (not isinstance(reference, str) or Path(reference).is_absolute() or
             Path(reference).as_posix() != reference or
             len(Path(reference).parts) < 4 or Path(reference).parts[0] != "projects" or
@@ -81,6 +152,14 @@ def _validate_owned_record(source: str, reference: Any, record: Any) -> None:
 
 
 def _ownership_records(records: dict[str, Any]) -> dict[str, Any]:
+    """Copy only the fields needed to recognize earlier output during cleanup.
+
+    records maps saved block-info paths to rows with a block mapping. The
+    returned rows retain rst_file, project, line_start, line_end, and
+    occurrence_id, using None for missing fields. They contain no text, file
+    digests, extraction provenance, or checking summary. The function neither
+    validates these values nor reads files; malformed input can raise errors.
+    """
     return {reference: {"block": {name: record["block"].get(name)
                                  for name in ("rst_file", "project", "line_start",
                                               "line_end", "occurrence_id")}}
@@ -88,6 +167,32 @@ def _ownership_records(records: dict[str, Any]) -> dict[str, Any]:
 
 
 def validate_sources(sources: Any) -> dict[str, Any]:
+    """Validate stored source entries and return the same mapping unchanged.
+
+    sources must be a dictionary keyed by absolute source filenames. Each
+    entry must supply sha256 (a [digest](inventory.py), or None for an incomplete
+    source), a Boolean complete flag, records, and projects. A complete source
+    requires a digest. [Current records](inventory.py) must associate each path
+    with the same source and project, provide consistent parsed-text and
+    extraction fingerprints, and use basename-to-digest file mappings. The
+    projects mapping must equal [project_fingerprints()](inventory.py).
+
+    An optional check summary requires a Boolean status_ok and an accepted
+    [timestamp](inventory.py). Its fingerprint can be None or a digest. An
+    optional last_successful mapping must supply the same time/fingerprint
+    forms. These fields describe saved outcomes, not checking-cache validity.
+
+    Optional retained_records defaults to an empty mapping. Its rows contain
+    the source, project, line range, and occurrence ID checked by
+    [_validate_owned_record()](inventory.py), without current text or checking
+    evidence. Nonempty retained records require an incomplete source and paths
+    disjoint from current records.
+
+    Invalid fields raise ValueError; CodeBlock construction, path normalization,
+    and serialization errors can also propagate. Validation reads no document,
+    metadata, or output contents. It does not normalize entry keys or establish
+    that physical files still match the recorded digests.
+    """
     if not isinstance(sources, dict):
         raise ValueError("Invalid source inventory mapping")
     for source, entry in sources.items():
@@ -138,6 +243,15 @@ def validate_sources(sources: Any) -> dict[str, Any]:
 
 
 def _inventory_path(root: Path) -> Path:
+    """Validate the state location below root and return its inventory file path.
+
+    root is the resolved build directory. Missing .rst_pipeline or inventory
+    is allowed. An existing .rst_pipeline must resolve to a directory, and an
+    existing inventory.json must resolve to a regular file within root.
+    Inaccessible, dangling, or looping paths, an invalid file type, or an
+    inventory path resolving outside root raise ValueError. This function
+    creates nothing and does not validate file contents.
+    """
     directory = root / STATE_DIRECTORY
     path = directory / "inventory.json"
     try:
@@ -161,7 +275,33 @@ def _inventory_path(root: Path) -> Path:
 
 
 class Inventory:
+    """Remember each source document's saved records within one build root.
+
+    The root and path attributes identify the resolved build root and its
+    .rst_pipeline/inventory.json file. sources maps normalized absolute source
+    paths to input-byte digests, completeness, current records, and per-project
+    fingerprints. Incomplete entries can also keep retained_records containing
+    only the fields needed to recognize older output for cleanup. Such rows
+    have no current text, file digests, provenance, or checking summary.
+
+    Extraction calls [replace_source()](inventory.py) to reconcile one source
+    without dropping unrelated entries. [selected_sources()](inventory.py)
+    returns a subset for a command's selection, while [record_check()](inventory.py)
+    updates summaries of actual saved results. Inventory saving, occurrence
+    output, and selection writing are separate operations; these methods do
+    not provide a whole-output rollback.
+    """
+
     def __init__(self, build_dir: str | Path) -> None:
+        """Load and validate state for build_dir without writing it.
+
+        build_dir is the directory containing extracted projects. The constructor
+        resolves it and validates the inventory path with [_inventory_path()](inventory.py).
+        Missing inventory starts with an empty sources mapping. Existing JSON must
+        have integer schema 1 and source entries accepted by [validate_sources()](inventory.py).
+        An unsupported or malformed format, invalid entries, or an invalid state
+        path raises ValueError. File-reading errors propagate.
+        """
         self.root = Path(build_dir).resolve()
         self.path = _inventory_path(self.root)
         self.sources: dict[str, Any] = {}
@@ -178,6 +318,17 @@ class Inventory:
                 raise ValueError("Invalid source inventory: " + str(self.path)) from error
 
     def save(self) -> None:
+        """Validate sources and replace the persistent inventory file.
+
+        The method validates entries and the state path, creates missing parent
+        directories, writes format version 1 to a temporary file in the same
+        directory, then replaces inventory.json with that file. It returns None.
+        Validation, serialization, and file-operation errors propagate. An OSError
+        while removing a leftover temporary file is reported as a warning.
+
+        This save covers only the inventory file. It neither saves occurrence or
+        selection files nor undoes earlier changes to sources when saving fails.
+        """
         validate_sources(self.sources)
         self.path = _inventory_path(self.root)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -198,6 +349,30 @@ class Inventory:
                     fmt_utils.warning(temporary, "Inventory temporary file was not removed: " + str(error))
 
     def record(self, reference: str, source: str) -> dict[str, Any]:
+        """Capture one saved block description and the digests of its output files.
+
+        Args:
+            reference (str): Block-info path relative to root, resolved inside it.
+            source (str): Expected normalized absolute source filename.
+
+        Returns:
+            dict: A record mapping with a nested block mapping containing the
+            copied [CodeBlock fields](blocks.py), including normalized rst_file.
+            Alongside block, metadata_sha256 is the digest of the actual block-info
+            bytes, and text_sha256 is the digest of the parsed text's UTF-8 bytes.
+            The other sibling
+            fields are files (filenames mapped to byte digests), fingerprint
+            (the [record fingerprint](inventory.py)), and check (set to None).
+            Existing checking files do not create a summary.
+
+        The block's saved source must match source. File digests cover its recorded
+        effective_sources (or source_files when that mapping is empty), plus
+        regular files beside the metadata ending in .adb, .ads, .c, .h, .gpr, or .adc.
+        The method writes nothing. An outside-root metadata path or missing or
+        source-mismatched block raises ValueError. Loading, copying, file-reading,
+        and snapshot errors also propagate. The method does not independently
+        validate every block field before using it.
+        """
         path = (self.root / reference).resolve()
         if not path.is_relative_to(self.root):
             raise ValueError("Inventory record escapes the build directory: " + reference)
@@ -216,6 +391,16 @@ class Inventory:
                 "fingerprint": record_fingerprint(payload, files), "check": None}
 
     def _legacy_records(self, source: str) -> dict[str, Any]:
+        """Find readable older block records associated with source for later cleanup.
+
+        source is the normalized absolute source filename. The method searches
+        projects recursively for block_info.json, matches that source, validates
+        the path and saved project, line range, and occurrence ID, and returns
+        path-to-block rows.
+        It skips records that raise OSError or ValueError; other errors propagate.
+        It neither writes inventory nor captures current file or checking evidence.
+        This source-specific search is not a complete migration of older output.
+        """
         records = {}
         for path in (self.root / "projects").rglob(constants.BLOCK_INFO_FILENAME):
             try:
@@ -233,6 +418,45 @@ class Inventory:
     def replace_source(self, source: str, source_digest: str,
                        references: list[str], complete: bool,
                        partial: bool = False) -> None:
+        """Capture one source's output, reconcile older paths, and save its entry.
+
+        Args:
+            source (str): Source filename, normalized as the entry key.
+            source_digest (str): Digest of the original input-file bytes.
+            references (list[str]): Successfully emitted block-info paths relative
+                to root, resolved inside it and deduplicated before capture.
+            complete (bool): Whether the caller completed a successful full
+                extraction. Targeted and failed runs supply False; a successful
+                source without supported blocks supplies True.
+            partial (bool): Leave unselected physical output in place. Defaults
+                to False for full reconciliation.
+
+        The method uses [record()](inventory.py) to capture emitted records. At the
+        same path, an earlier check summary survives only when both the record
+        fingerprint and block.extraction provenance match. Unrelated source
+        entries remain unchanged.
+
+        A partial update can retain earlier current rows when the original source
+        digest matches and their actual metadata bytes still match the recorded
+        digest. It does not reread those rows' source files. Unreadable or unverified
+        metadata is excluded without deleting that output. Other earlier paths
+        are retained only with source, project, line range, and occurrence ID for later
+        cleanup, and are not promoted to current records by this retention step.
+
+        For a full update, each obsolete path is checked against its actual saved
+        source, project, and occurrence ID before its directory is removed. An
+        older record without an ID also requires matching line bounds. Foreign
+        output and paths resolving to a newly captured record are preserved.
+        If an obsolete directory exists but its metadata cannot be loaded, the
+        method fails instead of dropping that relationship. Reconciliation includes
+        projects removed or renamed in the input. A full replacement omits the
+        retained-record mapping.
+
+        The method installs the new in-memory entry and calls [save()](inventory.py),
+        then returns None. Path, metadata, hashing, removal, validation, or save
+        errors propagate. Directories may already have been removed or sources
+        changed in memory before failure; this operation does not roll them back.
+        """
         source = identities.source_path(source)
         previous = self.sources.get(source)
         old_records = ({**previous.get("retained_records", {}), **previous["records"]}
@@ -295,6 +519,16 @@ class Inventory:
         self.save()
 
     def invalidate_source(self, source: str) -> None:
+        """Save an incomplete source entry with unknown identity and no current rows.
+
+        source is normalized as the entry key. The method preserves only the fields
+        needed to recognize earlier output from current and retained rows, or
+        readable older records when no source entry exists. Repeated invalidation
+        keeps those relationships available for later cleanup. It leaves physical
+        output and unrelated source entries in place, calls [save()](inventory.py),
+        and returns None. Lookup, validation, and persistence errors propagate;
+        the in-memory entry may already have changed when saving fails.
+        """
         source = identities.source_path(source)
         previous = self.sources.get(source)
         owned = ({**previous.get("retained_records", {}), **previous["records"]}
@@ -306,6 +540,28 @@ class Inventory:
         self.save()
 
     def selected_sources(self, selection: dict[str, list[str]]) -> dict[str, Any]:
+        """Return source descriptions for a selection of saved record paths.
+
+        selection maps source filenames to lists of block-info paths. The method
+        normalizes the source names and resolves paths inside root. It deep-copies
+        current inventory rows found by resolved path, or captures available output with
+        [record()](inventory.py). A selected source is complete only if its
+        persistent entry is complete and all that entry's current records are
+        selected. Without a persistent entry, its digest is unknown and it is
+        incomplete. Returned descriptions include project fingerprints and omit
+        the retained-record field and its cleanup-only rows.
+
+        For a source without a persistent entry, the method also saves the selected
+        rows as a new incomplete entry and preserves other readable older paths
+        for cleanup. If a source already has an entry, capturing a missing selected
+        row does not add it to that entry. These two cases differ in whether later
+        checks can update a matching persistent row.
+
+        The returned mapping is accepted by [validate_sources()](inventory.py).
+        This method does not write a selection file. Path, output-reading, copying,
+        validation, and persistence errors propagate; new entries may already be
+        installed in memory before saving fails.
+        """
         selected = {}
         adopted = False
         for name, references in selection.items():
@@ -342,6 +598,38 @@ class Inventory:
 
 def record_check(json_file: str, result: checks.BlockCheck,
                  current_fingerprint: str | None, reused: bool = False) -> None:
+    """Record an actual saved checking outcome in a matching inventory row.
+
+    Args:
+        json_file (str): Complete path to the checked block-info file. Relative
+            paths use the caller's current working directory.
+        result (checks.BlockCheck): [Saved result](checks.py), retaining its
+            original timestamp when reused.
+        current_fingerprint (str, optional): Checking input identity supplied
+            by the caller, or None when unavailable. result.fingerprint must
+            equal this value.
+        reused (bool): Read the saved block_checks.json timestamp to verify
+            the time of a reused result. Defaults to False for a fresh result.
+
+    The function searches ancestors for the nearest existing inventory. It
+    updates only an existing path in a source's current records, not a
+    cleanup-only row. No inventory or no matching current row is a no-op.
+    Metadata bytes must match the inventory's metadata_sha256, the supplied
+    fingerprints must match, and result.status_ok must be Boolean; a mismatch
+    raises ValueError. Inventory loading and saved-file reading errors propagate.
+
+    A successful result records its timestamp and fingerprint in
+    last_successful. A failed result can keep the preceding success as history.
+    Reuse keeps the original result time. If the saved JSON lacks an accepted
+    [timestamp](inventory.py), a previous summary is retained only when its
+    fingerprint and status match; otherwise the summary is cleared. A loader's
+    fallback current time does not become new checking evidence.
+
+    Changed summaries are saved; identical summaries avoid writing. The function
+    returns None. Validation or save errors propagate after the caller may
+    already have written block_checks.json. This function describes the actual
+    result and does not independently decide checking-cache compatibility.
+    """
     path = Path(json_file).resolve()
     for root in path.parents:
         if not os.path.lexists(root / STATE_DIRECTORY):
