@@ -35,6 +35,10 @@ was handled. Reused results keep their original checking times.
 import argparse
 import os
 import glob
+from collections import Counter
+from concurrent.futures import Future, ProcessPoolExecutor
+import multiprocessing
+import sys
 from pathlib import Path
 
 from . import blocks
@@ -44,6 +48,7 @@ from . import extract_projects
 from . import fmt_utils
 from . import identities
 from . import inventory
+from . import workers
 
 verbose: bool = False
 all_diagnostics: bool = False
@@ -315,7 +320,8 @@ def check_block(block: blocks.CodeBlock, json_file: str) -> bool:
     return has_error
 
 
-def check_projects(build_dir: str, projects_list_file: str | None = None) -> bool:
+def check_projects(build_dir: str, projects_list_file: str | None = None,
+                   jobs: int = 1) -> bool:
     """Check active discovered blocks and return whether the run had an error.
 
     Args:
@@ -349,64 +355,94 @@ def check_projects(build_dir: str, projects_list_file: str | None = None) -> boo
         The entry working directory is restored on normal return.
     """
 
-    check_error = False
-
+    if type(jobs) is not int or jobs < 1:
+        raise ValueError("jobs must be a positive integer")
     work_dir = os.getcwd()
-
-    # Every skip above describes a block that was not checked -- one whose
-    # info file could not be read, and one that names no project.  Reporting
-    # either and then exiting 0 would claim a clean run over an example
-    # nothing looked at.
+    build_root = Path(build_dir).resolve()
     skipped: list[str] = []
+    check_error = inventory_error = False
+    try:
+        projects = get_projects(str(build_root), projects_list_file, skipped)
+        check_error = bool(skipped)
+        seen: set[str] = set()
+        work: list[tuple[str, blocks.CodeBlock, str]] = []
+        for project in sorted(projects):
+            for block, json_file in sorted(projects[project], key=lambda item: str(Path(item[1]).resolve())):
+                if not block.active:
+                    continue
+                path = str(Path(json_file).resolve())
+                if path not in seen:
+                    seen.add(path)
+                    work.append((project, block, path))
+        counts = Counter(project for project, _, _ in work)
+        previous_project: str | None = None
 
-    projects = get_projects(build_dir, projects_list_file, skipped)
-
-    if skipped:
-        check_error = True
-    inventory_error = False
-
-    for project in projects:
-
-        if verbose:
-            print(fmt_utils.header("Checking project {}".format(project)))
-            print("Number of code blocks: {}".format(len(projects[project])))
-
-        for block, json_file in projects[project]:
-
-            if not block.active:
-                continue
-
-            os.chdir(work_dir)  # change to work directory using absolute path
-
-            try:
-                has_error = check_block(block, json_file)
-            except (OSError, ValueError, TypeError) as error:
-                fmt_utils.error(json_file, str(error))
-                inventory_error = True
-                has_error = True
-            finally:
-                os.chdir(work_dir)
-
-            if has_error:
-                check_error = True
+        def announce(project: str) -> None:
+            nonlocal previous_project
+            if verbose and previous_project != project:
+                print(fmt_utils.header("Checking project {}".format(project)))
+                print("Number of code blocks: {}".format(counts[project]))
+            previous_project = project
 
         os.chdir(work_dir)
-
-    os.chdir(work_dir)
-    if projects_list_file is not None and not skipped and not inventory_error:
-        selection_path = Path(projects_list_file)
-        if not selection_path.is_absolute():
-            selection_path = Path(build_dir).resolve() / selection_path
-        try:
-            selection = extract_projects.ProjectsList.from_json_file(str(selection_path))
-            if (selection is not None and selection.sources is not None and
-                    selection.records is not None and any(selection.records.values())):
-                selection.refresh_inventory(str(Path(build_dir).resolve()))
-                selection.to_json_file(str(selection_path))
-        except (OSError, ValueError, TypeError) as error:
-            fmt_utils.error(str(selection_path), str(error))
-            check_error = True
-    return check_error
+        if jobs == 1:
+            for project, block, json_file in work:
+                announce(project)
+                try:
+                    check_error = check_block(block, json_file) or check_error
+                except (OSError, ValueError, TypeError) as error:
+                    fmt_utils.error(json_file, str(error))
+                    check_error = inventory_error = True
+                finally:
+                    os.chdir(work_dir)
+        elif work:
+            options = workers.capture_options(verbose, all_diagnostics, max_columns,
+                                              force_checks, check_code_block.LOOK_FOR_PREVIOUS_CHECKS)
+            futures: list[tuple[str, str, Future[workers.CheckResult] | BaseException]] = []
+            with ProcessPoolExecutor(max_workers=jobs,
+                                     mp_context=multiprocessing.get_context("spawn")) as executor:
+                for project, block, json_file in work:
+                    try:
+                        future = executor.submit(workers.check_record, block, json_file, options)
+                        futures.append((project, json_file, future))
+                    except Exception as error:
+                        futures.append((project, json_file, error))
+                for project, json_file, future in futures:
+                    announce(project)
+                    try:
+                        if isinstance(future, BaseException):
+                            error = future
+                        else:
+                            error = future.exception()
+                        if error is not None:
+                            fmt_utils.error(json_file, type(error).__name__ + ": " + str(error))
+                            check_error = inventory_error = True
+                            continue
+                        assert not isinstance(future, BaseException)
+                        result = future.result()
+                        sys.stdout.write(result.stdout)
+                        sys.stderr.write(result.stderr)
+                        check_error = result.has_error or check_error
+                        inventory_error = result.storage_error or inventory_error
+                    except Exception as error:
+                        fmt_utils.error(json_file, type(error).__name__ + ": " + str(error))
+                        check_error = inventory_error = True
+        if projects_list_file is not None and not skipped and not inventory_error:
+            selection_path = Path(projects_list_file)
+            if not selection_path.is_absolute():
+                selection_path = build_root / selection_path
+            try:
+                selection = extract_projects.ProjectsList.from_json_file(str(selection_path))
+                if (selection is not None and selection.sources is not None and
+                        selection.records is not None and any(selection.records.values())):
+                    selection.refresh_inventory(str(build_root))
+                    selection.to_json_file(str(selection_path))
+            except (OSError, ValueError, TypeError) as error:
+                fmt_utils.error(str(selection_path), str(error))
+                check_error = True
+        return check_error
+    finally:
+        os.chdir(work_dir)
 
 
 if __name__ == "__main__":  # pragma: no cover
@@ -426,6 +462,7 @@ if __name__ == "__main__":  # pragma: no cover
                         help='Show more information')
     parser.add_argument('--all-diagnostics', '-A', action='store_true')
     parser.add_argument('--max-columns', type=int, default=0)
+    parser.add_argument('--jobs', '-j', type=workers.positive_jobs, default=1)
     parser.add_argument('--force', '-f', action='store_true',
                         help="Force checks even if previous check exists.")
 
@@ -454,7 +491,7 @@ if __name__ == "__main__":  # pragma: no cover
         if verbose:
             print("Build directory is set to: " + build_dir)
 
-    test_error = check_projects(build_dir, extracted_projects)
+    test_error = check_projects(build_dir, extracted_projects, jobs=args.jobs)
 
     if test_error:
         fmt_utils.simple_error("TEST ERROR")

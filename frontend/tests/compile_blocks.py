@@ -30,6 +30,7 @@ from uuid import uuid4
 from datetime import datetime
 
 import rst_code_example_pipeline.fmt_utils as fmt_utils
+from rst_code_example_pipeline.workers import positive_jobs
 
 EXTRACTED_PROJECTS_JSON = "extracted_projects_TIMESTAMP.json"
 USE_TIMESTAMP = True
@@ -55,6 +56,7 @@ if __name__ == "__main__":
     parser.add_argument('--all-diagnostics', '-A', action='store_true')
     parser.add_argument('--code-block-at', type=int, default=0)
     parser.add_argument('--max-columns', type=int, default=0)
+    parser.add_argument('--jobs', '-j', type=positive_jobs, default=1)
 
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--changed-files', nargs='+', metavar='PATH',
@@ -118,6 +120,8 @@ if __name__ == "__main__":
         if RUN_PROJECT_CHECK and os.path.isfile(extracted_projects_json):
             cmd_check_projects = ["check-code", "--extracted_projects",
                                   extracted_projects_json]
+            if args.jobs != 1:
+                cmd_check_projects.extend(["--jobs", str(args.jobs)])
             if args.verbose:
                 cmd_check_projects.append("--verbose")
             if args.all_diagnostics:
