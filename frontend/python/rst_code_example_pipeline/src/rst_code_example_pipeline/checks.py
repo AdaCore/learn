@@ -5,6 +5,7 @@ import re
 import hashlib
 import json
 import time
+from typing import Any
 
 from . import constants
 
@@ -14,12 +15,14 @@ class CodeCheck(object):
                  version: str | None = None,
                  status_ok: bool | None = None,
                  logfile: str | None = None,
-                 cmdline: str | None = None) -> None:
+                 cmdline: str | None = None,
+                 returncode: int | None = None) -> None:
 
         self.version: str | None = version
         self.status_ok: bool | None = status_ok
         self.logfile: str | None = logfile
         self.cmdline: str | None = cmdline
+        self.returncode: int | None = returncode
         self.timestamp: float = timestamp if timestamp is not None else time.time()
 
 
@@ -42,15 +45,23 @@ class BlockCheck(object):
                  text_hash_short: str,
                  timestamp: float | None = None,
                  status_ok: bool | None = None,
-                 checks: dict[str, CodeCheck] | None = None) -> None:
+                 checks: dict[str, CodeCheck | dict[str, Any]] | None = None,
+                 fingerprint: str | None = None,
+                 completed_checks: list[str] | None = None) -> None:
 
         self.text_hash: str = text_hash
         self.text_hash_short: str = text_hash_short
         self.timestamp: float = timestamp if timestamp is not None else time.time()
         self.status_ok: bool | None = status_ok
-        self.checks: dict[str, CodeCheck] = dict()
+        self.fingerprint = fingerprint
+        self.completed_checks = completed_checks
+        self.checks: dict[str, CodeCheck] = {
+            name: value if isinstance(value, CodeCheck) else CodeCheck(**value)
+            for name, value in (checks or {}).items()
+        }
 
     def to_json_file(self, json_filename: str | None = None) -> None:
+        self.completed_checks = sorted(self.checks)
         block_checks = self.__dict__
 
         if json_filename is None:
