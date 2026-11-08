@@ -1,3 +1,12 @@
+"""Decide whether a saved code-block check can be used again.
+
+The [check_code_block.check_block() function](check_code_block.py) calls
+[input_fingerprint()](cache.py) to identify its current inputs and
+[can_reuse()](cache.py) to validate a loaded result. Neither function runs
+the example's checks. For a source-checkout overview, see
+[saved-result reuse](../../ARCHITECTURE.md#reusing-a-saved-result).
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -11,6 +20,36 @@ from . import constants
 
 def input_fingerprint(block: blocks.CodeBlock, max_columns: int,
                       versions: dict[str, str]) -> str | None:
+    """Return a digest describing the inputs available for this block's check.
+
+    The caller must first change into the directory containing the block's
+    extracted files. The digest covers block declarations, source and project
+    contents, relevant executable paths and versions, ``max_columns``, and
+    the checker modules. It also includes source
+    and project files accumulated from earlier blocks in the same project.
+    The original document path, source line numbers, and active state do not
+    affect it. This function does not confirm that extraction is up to date.
+
+    Args:
+        block (blocks.CodeBlock): The [block description](blocks.py), including
+            declarations and extracted filenames.
+        max_columns (int): Ada syntax-check line limit; zero means no limit.
+        versions (dict[str, str]): Version banner lines obtained by the caller,
+            keyed by executable name. Only tools needed for this block's
+            language and requested checks must have known versions. Supply
+            ``gcc`` for Ada or C, and ``gnat`` for Ada; add ``gprbuild`` for
+            an Ada build or proof, and ``gnatprove`` for Ada proof.
+
+    Returns:
+        str, optional: The input digest, or None if a required executable or
+        version is unavailable, an input cannot be read, or serialization
+        fails. None means a saved result cannot be reused; the caller may
+        still attempt fresh checks.
+
+    Note:
+        The source-checkout [input explanation](../../ARCHITECTURE.md#identifying-the-inputs-to-a-check)
+        describes the included files and tools in detail.
+    """
     tools = {"gcc"} if block.language in ("ada", "c") else set()
     if block.language == "ada":
         tools.add("gnat")
@@ -63,6 +102,41 @@ def input_fingerprint(block: blocks.CodeBlock, max_columns: int,
 
 def can_reuse(record, fingerprint: str | None,
               block: blocks.CodeBlock) -> bool:
+    """Return whether a loaded result supplies this block's checking outcome.
+
+    The caller must use the block's extracted directory as the working
+    directory, so relative diagnostic paths resolve there. This function
+    compares the current and saved fingerprints, validates the saved phase
+    records, and checks that referenced diagnostic logs are regular files.
+    It does not run checks, read source contents, or inspect log contents.
+
+    Args:
+        record (checks.BlockCheck): A [saved result](checks.py) whose phase
+            dictionaries have already been restored as [CodeCheck](checks.py) objects.
+        fingerprint (str, optional): The current digest returned by
+            [input_fingerprint()](cache.py). None always prevents reuse.
+        block (blocks.CodeBlock): The [block description](blocks.py) whose
+            declarations determine which phases must be present.
+
+    Returns:
+        bool: True if the inputs match and the result has the required phase
+        records, a matching list of completed phase names, and Boolean
+        statuses. An overall success cannot contain a failed phase. A saved
+        failure can also be reused.
+
+        For a block that is not syntax-only, a recorded build must have an
+        integer command exit code consistent with its status and the declared
+        compile-error expectation. A runnable
+        Ada or C block needs a run record unless syntax or build checking
+        failed, or an expected compilation error actually occurred. Build
+        and run records must name logs, as must Ada proof records. Every
+        referenced log must exist as a regular file. If any of these checks
+        fails, this function returns False.
+
+    Note:
+        The source-checkout [reuse explanation](../../ARCHITECTURE.md#reusing-a-saved-result)
+        describes how the checking function uses this decision.
+    """
     if fingerprint is None or record.fingerprint != fingerprint:
         return False
     if not isinstance(record.status_ok, bool):

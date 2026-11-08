@@ -1,226 +1,237 @@
 # rst_code_example_pipeline
 
-## Introduction
+The `rst_code_example_pipeline` package checks that code examples in
+[reStructuredText](https://docutils.sourceforge.io/rst.html) documents compile,
+run, or satisfy the other checks they request. It extracts
+[Ada](https://ada-lang.io/) and
+[C](https://www.gnu.org/software/c-intro-and-ref/manual/html_node/index.html)
+examples into files, then invokes the relevant development tools. Use it when examples
+in documentation need the same attention as separately maintained source code.
 
-The `rst_code_example_pipeline` package contains scripts to extract, build and
-run the code blocks from the ReST files. These are the main entry points:
+The package provides three commands:
 
-- `extract-code` extracts all code blocks and stores into the specified
-  build directory;
+- [extract-code](#extract-and-check-an-example) reads documents and writes the
+  examples and their checking instructions into a build directory.
+- [check-code](#extract-and-check-an-example) checks the examples in that
+  directory.
+- [check-block](#check-one-extracted-example) checks one extracted example.
 
-- `check-code` checks each code block from the specified build directory;
+## Set up the tools
 
-- `check-block` checks a single (previously extracted) code block.
-
-Install the package from the repository, in editable mode:
-```sh
-pip install -e frontend/python/rst_code_example_pipeline
-```
-
-The entry points drive an Ada toolchain directly and expect it on `PATH`:
-`extract-code` splits an Ada code block with `gnatchop`, and the two checking
-commands syntax-check and compile with `gcc`, build with `gprbuild`, clean up
-with `gprclean`, and prove with `gnatprove`.
-
-
-## Simple usage
-
-To build and run the source-code examples from a course, just run
-`extract-code` followed by `check-code`. For example, to test
-the source-code examples from the
-[Introduction to Ada course](../../../content/courses/intro-to-ada), run:
+You need [Python](https://www.python.org/) 3.10 or later and a shell that can run
+these commands. From this package's root directory, install it in [editable
+mode](https://pip.pypa.io/en/stable/topics/local-project-installs/) so changes to its source remain available to the installed commands:
 
 ```sh
-extract-code                                                  \
-  --build-dir test_output                                     \
-  $(find ../content/courses/intro-to-ada/ -name '*.rst')
-
-check-code                                                    \
-  --build-dir test_output
+python3 -m pip install -e .
 ```
 
-When `extract-code` runs, it creates a JSON file called `block_info.json`
-for each code block (source-code example) that is extracted from the ReST files.
-`check-code` looks for all `block_info.json` files in the build directory
-and checks the source-code example described in each of those JSON files.
+The package invokes installed tools; it does not install a compiler or prover.
+For Ada examples, provide [GNAT](https://docs.adacore.com/live/wave/gnat_ugn/html/gnat_ugn/gnat_ugn.html)
+for compilation and splitting examples into source files,
+[GPRbuild and GPRclean](https://docs.adacore.com/gprbuild-docs/html/gprbuild_ug.html)
+for building and cleanup, and
+[GNATprove](https://docs.adacore.com/spark2014-docs/html/ug/en/gnatprove.html)
+for proof and cleanup. Put their executable directories on
+[PATH](https://www.gnu.org/software/bash/manual/html_node/Command-Search-and-Execution.html).
+C examples use [GCC](https://gcc.gnu.org/) for compilation.
 
+Review the bundled [toolchain.ini](src/rst_code_example_pipeline/data/toolchain.ini)
+before running the commands. It gives the toolchain installation directories
+and default versions. The commands create and clear links in its `selected`
+directory, so the user running them needs permission to write there. When
+examples request a specific installed tool version, the corresponding
+`selected` executable directory must precede the default tools on `PATH`.
+The [toolchain setup explanation](ARCHITECTURE.md#toolchain-setup) describes
+this relationship.
 
-## Exit status
+## Extract and check an example
 
-All three entry points report the outcome of a run through their exit status:
+Create a file called `hello.rst` in your current directory with this content:
 
-- `check-code` and `check-block` exit `1` if any checked code block failed a
-  check, and `0` otherwise. A code block that could not be read or checked
-  also counts as a failure.
+```rst
+Hello example
+=============
 
-- `extract-code` exits `1` when it cannot run at all — for example, a code
-  block has no project name, or neither `--build-dir` nor
-  `--extracted_projects` was given — and `0` otherwise.
+.. code:: ada run_button project=Hello main=hello.adb
 
-An invalid command line is rejected before any work is done, with exit
-status `2`.
+   with Ada.Text_IO; use Ada.Text_IO;
 
-Some malformed code blocks are reported only through an `ERROR` line in the
-output, while `extract-code` itself still exits `0`. Check the output, not
-only the exit code, to catch these.
+   procedure Hello is
+   begin
+      Put_Line ("Hello from the example");
+   end Hello;
 
+This example writes a greeting.
+```
 
-## Verbose mode
+The package reads the `.. code::` block as an Ada example. `project=Hello`
+groups its generated files under the name `Hello`, and `main=hello.adb` names
+the source file containing the program to run. `run_button` asks the checking
+command to build and run the example. These additions are part of this
+package's [code-block declarations](ARCHITECTURE.md#code-block-declarations).
 
-All the scripts have a `--verbose` / `-v` switch. For example:
+From the directory containing `hello.rst`, extract the example and check it:
 
 ```sh
-extract-code                                                  \
-  --verbose                                                   \
-  --build-dir test_output                                     \
-  $(find ../content/courses/intro-to-ada/ -name '*.rst')
-
-check-code                                                    \
-  --verbose                                                   \
-  --build-dir test_output
+extract-code --build-dir test_output hello.rst
+check-code --verbose --build-dir test_output
 ```
 
+Here, the [build directory](ARCHITECTURE.md#extracted-files) is `test_output`.
+Extraction creates it and writes `hello.adb`, a generated project file, and
+the example's instructions, saved as `block_info.json`. The checking command
+reads those instructions, checks the source, builds the program, and runs it.
+Its verbose output ends with `TEST SUCCESS` when all requested checks pass.
+The program's greeting is saved in `run.log` beside `block_info.json` rather
+than printed as the command's normal output. That directory also contains
+`build.log` and the saved result, `block_checks.json`.
 
-## JSON file: list of extracted projects
+Keep `test_output` to [reuse earlier check results](#reuse-earlier-results).
+After editing `hello.rst`, run extraction again before checking: the checking
+commands read the extracted files, not the original document.
 
-It's possible to store the list of extracted projects into a JSON file and
-use that file for checking the projects. For example, to build the source-code
-examples from the
-[Introduction to Ada course](../../../content/courses/intro-to-ada), run:
+## Choose which examples to check
+
+### Save a list of project names
+
+The `--extracted_projects` option saves the names of extracted projects in a
+[JSON](https://www.json.org/json-en.html) file. The checking command can read
+that file to search only those projects:
 
 ```sh
-extract-code                                                  \
-  --extracted_projects test_output/extracted_projects.json    \
-  $(find ../content/courses/intro-to-ada/ -name '*.rst')
-
-check-code                                                    \
-  --extracted_projects test_output/extracted_projects.json
+extract-code --extracted_projects test_output/extracted_projects.json hello.rst
+check-code --extracted_projects test_output/extracted_projects.json
 ```
 
-To build the source-code examples extracted from a single ReST file:
+With no `--build-dir`, both commands use the directory containing the list,
+which is `test_output` here. If the list already exists, extraction adds
+project names to it. The list selects projects, so checking can find several
+extracted examples belonging to the same project.
+
+To keep the list outside the build directory, give both paths:
 
 ```sh
-extract-code                                                  \
-  --extracted_projects test_output/extracted_projects.json    \
-  ../content/courses/intro-to-ada/chapters/imperative_language.rst
-
-check-code                                                    \
-  --extracted_projects test_output/extracted_projects.json
+extract-code --build-dir test_output --extracted_projects extracted_projects.json hello.rst
+check-code --build-dir test_output --extracted_projects extracted_projects.json
 ```
 
+These commands write and read examples under `test_output`, while the list
+is saved as `extracted_projects.json` in the current directory.
 
-### JSON file and build directory
+### Check one extracted example
 
-If only `--extracted_projects` is specified without `--build-dir`, then the
-build directory corresponds to the path to the JSON file. For example, if
-`--extracted_projects test_output/extracted_projects.json` is specified, then
-the build directory is `test_output`.
-
-To store the JSON file completely separate from the build directory, use
-both `--extracted_projects` and `--build-dir` switches and specify different
-paths. For example:
+Pass an example's `block_info.json` file to `check-block`. For the single
+example above, a shell can find that path without requiring you to type its
+generated directory name:
 
 ```sh
-extract-code                                                  \
-  --build-dir test_output                                     \
-  --extracted_projects extracted_projects.json                \
-  $(find ../content/courses/intro-to-ada/ -name '*.rst')
-
-check-code                                                    \
-  --build-dir test_output                                     \
-  --extracted_projects extracted_projects.json
+block_info=$(find test_output -name block_info.json -type f)
+check-block --verbose "$block_info"
 ```
 
+This example assumes `test_output` contains only the greeting example.
+For a directory with several examples, choose the desired `block_info.json`
+path and pass it as a single argument. `check-block` checks that example even
+if its saved instructions mark it inactive; `check-code` skips inactive
+examples.
 
-## Checking single code blocks
+### Extract the block containing a line
 
-When extracting the source-code examples from the ReST files, a JSON file
-called `block_info.json` is created for each code block. It's possible to check
-a single code block by using `check-block` and indicating this JSON file.
-For example:
+Use `--code-block-at` when you want to work on one example in a document.
+For `hello.rst` above, line 10 contains the call that writes the greeting:
 
 ```sh
-check-block \
-  test_output/projects/Courses/Intro_To_Ada/Imperative_Language/Greet/cba89a34b87c9dfa71533d982d05e6ab/block_info.json
+extract-code --code-block-at 10 --extracted_projects one_example/projects.json hello.rst
+check-code --extracted_projects one_example/projects.json
 ```
 
+The extractor activates the code block containing that line and writes it
+under `one_example`. Use a separate build directory, as above, when you want
+to avoid finding other examples retained from earlier extractions.
 
-### Forced check
+## Reuse earlier results
 
-To force checking of a specific code block, use the `--force` switch:
+When you retain the build directory, `check-code` and `check-block` can reuse
+a saved result. Repeating the checking command is enough:
 
 ```sh
-check-block                                                   \
-  --force                                                     \
-  test_output/projects/Courses/Intro_To_Ada/Imperative_Language/Greet/cba89a34b87c9dfa71533d982d05e6ab/block_info.json
+check-code --verbose --build-dir test_output
 ```
 
+The command still obtains tool versions, but it can skip the example's
+checks when the extracted inputs and saved result are compatible. A reused
+failure still fails the command. Changed inputs, unreadable records, missing
+checking details, or missing referenced logs cause a fresh check. The
+[cache explanation](ARCHITECTURE.md#reusing-a-saved-result) describes what the
+comparison covers.
 
-## Testing single code block
-
-To test just a single code block from an ReST file, use the `--code-block-at`
-switch:
+Use `--force` with either checking command to run the requested checks again:
 
 ```sh
-extract-code                                                  \
-  --code-block-at=28                                          \
-  --extracted_projects test_output/extracted_projects.json    \
-  ../content/courses/intro-to-ada/chapters/imperative_language.rst
-
-check-code                                                    \
-  --extracted_projects test_output/extracted_projects.json
+check-code --force --build-dir test_output
+check-block --force "$block_info"
 ```
 
+The no-check declarations
+[ada-nocheck and c-nocheck](ARCHITECTURE.md#code-block-declarations) still skip an example when `--force` is given.
 
-## Style check: maximum number of columns
+## Limit source line length
 
-To ensure that a maximum limit of 80 columns per line is respected in the code
-examples, use the `--max-columns` switch.
-
-For example, using `check-code`:
+The checking commands accept `--max-columns` to enforce a line-length limit
+during Ada syntax checking. Zero, the default, leaves the length unchecked.
+For an 80-column limit, use:
 
 ```sh
-check-code                                                    \
-  --max-columns 80                                            \
-  --extracted_projects test_output/extracted_projects.json
+check-code --max-columns 80 --build-dir test_output
+check-block --max-columns 80 "$block_info"
 ```
 
-For example, using `check-block`:
+Changing the limit also changes whether a saved result can be reused. This
+option does not impose a line-length check on C examples.
 
-```sh
-check-block                                                   \
-  --max-columns 80                                            \
-  test_output/projects/Courses/Intro_To_Ada/Imperative_Language/Greet/cba89a34b87c9dfa71533d982d05e6ab/block_info.json
-```
+## Read diagnostics and exit status
 
+All three commands accept `--verbose` or `-v` to show more information.
+The checking commands also accept `--all-diagnostics` or `-A` to print the
+compiler diagnostics collected during a fresh check.
+
+- `check-code` and `check-block` exit with status `1` if a checked example
+  fails, including when its block information cannot be loaded. They exit
+  with status `0` otherwise.
+- `extract-code` exits with status `1` when it cannot proceed, for example
+  when an example has no project name or neither output option was given.
+  Some malformed examples produce an `ERROR` message while extraction
+  continues and exits with status `0`, so also read its output.
+- An invalid command line produces exit status `2` before work begins.
+
+If a tool cannot be started, check its installation and `PATH`. If a saved
+result cannot be reused, the checking command tries fresh checks; the mere
+presence of `block_checks.json` does not guarantee reuse. Review `build.log`,
+`run.log`, or `prove.log` in the affected example's directory for the output
+of the phase that failed.
 
 ## Development
 
-### Installing with test dependencies
-
-The package declares an optional `test` extras group that installs
+From the package root, install the optional test dependencies,
 [pytest](https://docs.pytest.org/) and
-[pytest-cov](https://pytest-cov.readthedocs.io/).
-Install the package in editable mode together with those extras:
+[pytest-cov](https://pytest-cov.readthedocs.io/), then run the suite:
 
 ```sh
-pip install -e ".[test]"
-```
-
-### Running the unit tests
-
-Coverage options and test paths are configured in `pyproject.toml`, so a plain
-`pytest` invocation from the package root is enough:
-
-```sh
+python3 -m pip install -e '.[test]'
 pytest
 ```
 
-Some modules require an Ada toolchain (GNAT) to be on `PATH`; run the full
-suite in an environment where GNAT is available.
-
-To pass coverage options explicitly:
+The [pyproject.toml](pyproject.toml) configuration supplies test paths and
+coverage options. The full suite needs the Ada tools described in
+[setup](#set-up-the-tools). To specify coverage output explicitly, run:
 
 ```sh
 pytest --cov=rst_code_example_pipeline --cov-report=term-missing tests/
 ```
+
+For the relationships between the extraction command, checking functions,
+and saved files, read the source-checkout
+[architecture explanation](ARCHITECTURE.md). Essential API contracts remain
+in the source docstrings; the architecture document is a companion for
+working on the package and is not included in an installed wheel.
