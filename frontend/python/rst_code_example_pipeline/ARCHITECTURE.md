@@ -135,13 +135,15 @@ partially changed sources; errors reading or removing saved output can also
 stop processing. The [recovery explanation](#handling-extraction-failures)
 distinguishes the source restoration and output removal steps.
 
-During full extraction, the function removes obsolete occurrence directories
-whose saved source path and project match the source and project being
-processed. It searches only the projects processed by this call. Targeted
-extraction collects sources from preceding blocks for the selected block
-and leaves other stored occurrences in place. If one of those preceding
-blocks fails, the function still removes its saved occurrence directories
-under the matching rules above.
+During full extraction, the function first removes obsolete occurrence
+directories in the projects processed by this call, using the saved source
+path and project to identify this document's output. It then uses the
+[persistent inventory](#updating-one-source-and-cleaning-older-output) to
+reconcile earlier output for the document, including projects no longer
+present. Targeted extraction collects sources from preceding blocks for
+the selected block and leaves other stored occurrences in place. If one of
+those preceding blocks fails, the function still removes its saved
+occurrence directories under the matching rules above.
 
 An older directory has only `text_hash_short` as its name, and its saved record
 has no `occurrence_id`. The extractor can use it for the current occurrence
@@ -166,7 +168,8 @@ The [extraction_cache.inputs() function](src/rst_code_example_pipeline/extractio
 collects the information that must match before those source contents can
 be reused: the actual block text, language, splitting mode, compiler
 switches, loaded toolchain configuration, and digests of the package files
-that implement parsing, splitting, extraction, and toolchain setup. It reads
+that implement parsing, splitting, extraction, inventory management, and
+toolchain setup. It reads
 the text itself rather than trusting the saved text-hash fields. For
 compiler-based splitting, it also includes the requested GNAT selection and
 the resolved [gnatchop executable](https://docs.adacore.com/gnat_ugn-docs/html/gnat_ugn/gnat_ugn/the_gnat_compilation_model.html#renaming-files-with-gnatchop)
@@ -278,6 +281,148 @@ produce exit status `1`. A run without extraction errors exits with status
 and stops immediately. Other unhandled errors, including build root setup
 failures, can also stop the run.
 
+## Tracking sources across extractions
+
+A selection describes one command's intended records. The
+[inventory.Inventory class](src/rst_code_example_pipeline/inventory.py)
+keeps a separate, persistent account of which source document produced each
+saved block record. It stores this account in `.rst_pipeline/inventory.json`
+below the build root. Updating one document leaves other source entries in
+place, even when the command replaces its selection file. The
+[README example](README.md#keep-track-of-extracted-documents) shows how to
+inspect it after extraction and checking.
+
+The inventory uses format version 1: its top-level `schema` is `1`, and its
+`sources` mapping uses [normalized absolute source paths](#keeping-the-sources-for-each-occurrence)
+as keys. Each source entry describes the input bytes, whether extraction
+covered the whole document successfully, and the records currently saved
+for it. The JSON `null` value becomes `None` when loaded by Python:
+
+| Field | Meaning |
+| --- | --- |
+| `sha256` | A digest of the original document bytes, before UTF-8 decoding and newline normalization. It can be `null` in stored JSON for an incomplete entry when that identity is unknown. |
+| `complete` | `True` only for a successful full extraction. A successful document without supported code blocks is complete with no records. Targeted extraction, handled block failures, and invalidation produce incomplete entries. |
+| `records` | Relative `block_info.json` paths mapped to the saved information for each occurrence. |
+| `projects` | Project names mapped to digests calculated from the identities and fingerprints of their current occurrences. |
+| `retained_records` | An optional mapping that remembers which source produced earlier output so a later full update can clean it up. These rows are separate from current records. |
+
+Each current record contains a copy of the [block description](#code-block-declarations),
+the saved metadata file's byte digest as `metadata_sha256`, the parsed block
+text's UTF-8 digest as `text_sha256`, and a `files` mapping of source and
+generated-project filenames to byte digests. Its `fingerprint`, calculated
+by [record_fingerprint()](src/rst_code_example_pipeline/inventory.py),
+combines the declarations and file digests. It excludes location, active
+state, occurrence ID, public text-hash fields, and derived extraction
+provenance. An optional `check` describes a [saved checking outcome](#recording-checking-outcomes).
+
+These identities answer different questions. The original-byte digest
+recognizes an unchanged input document, while a record fingerprint
+recognizes unchanged declarations and extracted files. Neither includes
+the current checking tool versions, required phases, or logs. Only the
+[checking cache](#reusing-a-saved-result) decides whether a check can be
+reused. Retaining an inventory entry does not independently establish that
+its physical source files remain unchanged.
+
+### Updating one source and cleaning older output
+
+After processing a document's blocks, [analyze_file()](src/rst_code_example_pipeline/extract_projects.py)
+calls [Inventory.replace_source()](src/rst_code_example_pipeline/inventory.py)
+with the original-byte digest and successfully emitted record paths. It
+captures their saved metadata and actual source and generated-project file
+contents. A saved checking summary is carried forward only when both the
+record fingerprint and the block's extraction provenance still match at
+that path. New or incompatible records start without a checking summary.
+
+For a full update, the method examines earlier current records and any
+`retained_records` for this source. It can therefore find output from a
+project removed or renamed in the document, including when no supported
+blocks remain. Before deleting an obsolete occurrence directory, it loads
+its actual metadata and requires the source, project, and occurrence ID to
+match the earlier record. Without an occurrence ID, the line range must
+also match. It preserves output whose metadata identifies another source
+or occurrence, and a path resolving to a newly selected record is retained.
+If an obsolete directory still exists but its metadata is unavailable,
+reconciliation fails rather than forgetting the earlier relationship.
+Successful full replacement removes the `retained_records` field.
+
+For a targeted update, the method leaves unselected physical output in
+place. If the original document bytes match the earlier entry, it can also
+retain earlier current records whose saved metadata bytes still match.
+This comparison does not reread their source files. Other earlier paths
+are remembered only in `retained_records`, with source, project, line
+range, and occurrence ID. Those rows contain no text, file digests,
+extraction provenance, or checking summary, and are omitted from generated
+selections. They are not promoted into current records by the same-byte
+retention step.
+
+If an Exception or SystemExit escapes input processing, the public wrapper attempts
+[Inventory.invalidate_source()](src/rst_code_example_pipeline/inventory.py):
+it saves an incomplete entry with unknown input-byte identity and no
+current records. The entry still remembers which source produced earlier output for later
+cleanup, while existing physical output is left in place. Errors
+constructing the inventory occur before this recovery step. A failed
+invalidation is reported when it raises OSError, ValueError, or TypeError,
+and the original processing error is re-raised. Other invalidation errors
+can propagate instead.
+
+Occurrence output, the inventory, and the selection are separate saves.
+The extractor writes successful occurrences first, reconciles older output
+and saves the source entry next, then enriches and writes an optional
+selection. Inventory saving validates the in-memory entries and replaces
+the inventory file using a temporary file in the same directory. It does
+not commit the output tree or the selection together. A removal or save
+failure can leave earlier successful output, some removed directories, or
+partly changed in-memory state; a later selection failure can occur after
+the inventory was saved. The wrapper's invalidation attempt does not
+restore those files. The [block recovery rules](#handling-extraction-failures)
+still govern restoration of accumulated sources after individual failures.
+
+[Inventory.__init__()](src/rst_code_example_pipeline/inventory.py) accepts
+missing state as an empty inventory, but rejects unsupported format,
+malformed entries, a non-directory `.rst_pipeline`, a nonregular inventory
+file, and paths that cannot be accessed or resolve outside the build root.
+[validate_sources()](src/rst_code_example_pipeline/inventory.py) checks the
+stored fields and their internal relationships without rereading document
+or output files. Read and write failures propagate. This required state is
+different from the optional extraction cache: an inventory error fails the
+operation instead of merely disabling reuse.
+
+### Recording checking outcomes
+
+After saving a fresh [BlockCheck](#saved-results), or deciding to reuse one,
+[check_block()](src/rst_code_example_pipeline/check_code_block.py) calls
+[inventory.record_check()](src/rst_code_example_pipeline/inventory.py).
+That function searches ancestor directories for the nearest existing
+inventory and updates only a matching path in a current source record.
+An absent inventory or a path remembered only for cleanup receives no
+summary. The actual metadata bytes must still match `metadata_sha256`, the
+result fingerprint must equal the fingerprint supplied by the checking
+function, and the overall status must be Boolean. A mismatch raises an
+error. No-check blocks return before this step and create no checking
+result or inventory summary.
+
+A summary contains the result's `status_ok`, its checking `fingerprint`
+(which can be `null` in stored JSON when unavailable), and its original `timestamp` in
+[Unix seconds](https://docs.python.org/3/library/time.html#time.time).
+`True` means the example met its declared expectations. The optional
+`last_successful` mapping keeps the time and fingerprint of the latest
+successful result; a later failed result can retain that success as
+history. Extraction never creates this history merely by writing sources.
+
+Reusing a result keeps its original saved checking time. `record_check()`
+reads the saved checking JSON to verify that a reused timestamp is a finite,
+nonnegative number other than a Boolean. If the saved time is invalid or
+absent, it retains a previous summary only when that summary's fingerprint
+and status match the reused result; otherwise it clears the summary. It
+does not turn a loader's fallback current time into a new checking event.
+
+Writing `block_checks.json` and updating inventory are separate operations.
+An inventory failure can occur after the result file was written, and
+propagates from the low-level checking function. The command wrappers
+report their handled exceptions as failures. Inventory summaries describe
+saved results; they do not authorize reuse or substitute for the actual
+checking inputs and logs.
+
 ## Selecting records for checking
 
 The [ProjectsList class](src/rst_code_example_pipeline/extract_projects.py)
@@ -295,7 +440,16 @@ to replace only the entry for the source it processes. That method leaves
 other source entries in place and adopts records from an older project-only
 selection before replacing the entry. It changes the in-memory object;
 [ProjectsList.to_json_file()](src/rst_code_example_pipeline/extract_projects.py)
-is the separate step that writes it.
+is the separate step that writes it. [ProjectsList.refresh_inventory()](src/rst_code_example_pipeline/extract_projects.py)
+normalizes and deduplicates the selected paths, rebuilds project names, and
+adds a `sources` mapping containing the selected inventory records and
+checking summaries. Each source and record path must agree with `records`.
+It omits cleanup-only rows. Without a persistent source entry, it captures
+available output and saves an incomplete inventory entry, retaining other
+readable older paths for cleanup. For an existing source entry, selected
+output missing from that entry can be captured for the selection without
+adding it to persistent state. This refresh can therefore write inventory,
+but writing the selection remains a separate operation.
 
 [check_projects.get_projects()](src/rst_code_example_pipeline/check_projects.py)
 interprets a present `records` mapping as literal record paths, rather than
@@ -303,15 +457,38 @@ search patterns. It resolves those paths within the build directory,
 rejects paths outside it and conflicting source assignments, and checks
 repeated references only once. [get_blocks()](src/rst_code_example_pipeline/check_projects.py)
 loads each record and confirms that its stored source filename matches the
-source named in the selection. Invalid references are reported while valid
-references can still be returned for checking.
+source named in the selection. When `sources` is present, it also compares
+the metadata file's actual byte digest with the selected `metadata_sha256`.
+Changed metadata requires a refreshed selection. Enriched information is
+looked up under each supplied reference before the resolved paths are
+deduplicated; different source assignments or enriched entries for the
+same resolved record are reported as errors. Invalid references are
+reported while valid references can still be returned for checking.
 
 An empty mapping explicitly selects no records. When an older selection
 has no `records` mapping, the checking command instead scans the project
 directories named in that selection. Without a selection file argument, the
 checking command searches the build directory
 for all stored block records. The selected paths determine the records to
-consider; `check_projects()` still skips records marked inactive.
+consider; `check_projects()` still skips records marked inactive. Persistent
+inventory does not restrict a directory scan to its current records, so
+such a scan can include older output left by an incomplete extraction.
+
+Before discovery, `get_projects()` validates any existing inventory even
+when no selection is supplied. A missing inventory is valid. A missing,
+nonregular, or malformed explicit selection is an error, as is invalid
+persistent state; the function reports its handled errors and returns no
+records. An intentionally empty `records` mapping remains valid.
+
+After checking, [check_projects()](src/rst_code_example_pipeline/check_projects.py)
+refreshes a nonempty enriched selection with the saved inventory summaries.
+A failed checking outcome does not prevent `check_projects()` from refreshing
+the selection with the saved summary. Reported discovery errors or handled
+exceptions while checking or recording a result prevent this refresh.
+Older selections without `sources` and selections
+with no record paths need no refresh. A failure during refresh or selection
+writing also fails the run; the ordinary selection-file write is not a
+transaction with the inventory and can leave a partial selection file.
 
 ## Toolchain setup
 

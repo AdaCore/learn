@@ -5,11 +5,19 @@ The check-code command uses check_projects() to find saved block descriptions
 and run their requested checks. A selection containing record paths limits
 checking to those exact records; the command verifies their source filenames
 and rejects references outside the build directory. Repeated paths are
-considered once and an empty record selection checks nothing. Older
-project-only selections scan the named project directories. With no selection
-argument, the command scans all block_info.json files below the build directory.
+considered once and an empty record selection checks nothing. With an older
+project-only selection, the command scans the named project directories.
+With no selection argument, it scans all block_info.json files below the
+build directory.
 Inactive blocks are skipped. Reported discovery errors and failed checks make
-the command fail; unhandled file errors can also terminate it.
+the command fail; unhandled errors can also terminate it.
+A missing or nonregular explicit selection is an error. Selections with
+source descriptions require the metadata file's saved byte digest to match.
+The command validates existing inventory state before discovery and records
+descriptive checking summaries without using them to decide cache reuse.
+After checking without discovery or result-recording errors, it refreshes a
+nonempty enriched selection from inventory. Reused results keep their
+original checking times.
 """
 
 import argparse
@@ -23,6 +31,8 @@ from . import constants
 from . import extract_projects
 from . import fmt_utils
 from . import identities
+from . import inventory
+from . import toolchain_setup
 
 verbose: bool = False
 all_diagnostics: bool = False
@@ -33,7 +43,8 @@ force_checks: bool = False
 def get_blocks(json_files_regex_list: list[str],
                skipped: list[str] | None = None,
                literal: bool = False,
-               expected_sources: dict[str, str] | None = None) -> dict[str, list[tuple[blocks.CodeBlock, str]]]:
+               expected_sources: dict[str, str] | None = None,
+               expected_records: dict[str, dict] | None = None) -> dict[str, list[tuple[blocks.CodeBlock, str]]]:
     """Load block descriptions and group them by their declared project.
 
     Args:
@@ -41,14 +52,18 @@ def get_blocks(json_files_regex_list: list[str],
             or exact filenames when literal is True.
         skipped (list[str], optional): List to which the function appends
             paths for records it cannot load, records without a project, or
-            records whose source does not match expected_sources. Reports
-            are also printed when this list is absent.
+            records whose source or saved metadata does not match the supplied
+            expectations. Reports are also printed when this list is absent.
         literal (bool): Use filenames as given, without interpreting wildcard
             characters. A missing literal file is reported, whereas a search
             pattern with no matches supplies no records.
         expected_sources (dict[str, str], optional): Absolute record paths
             mapped to their required normalized source filenames. When supplied,
             it must contain a key for every record path considered.
+        expected_records (dict[str, dict], optional): Absolute record paths
+            mapped to source-inventory rows. Each must supply metadata_sha256,
+            the expected digest of the block-info file's bytes. The mapping
+            must contain every path considered.
 
     Returns:
         dict: Project names mapped to lists of (CodeBlock, absolute record
@@ -57,8 +72,11 @@ def get_blocks(json_files_regex_list: list[str],
     Note:
         This function does not restrict paths to a build directory;
         [get_projects()](check_projects.py) imposes that restriction for an
-        explicit selection. File-opening errors from [CodeBlock.from_json_file()](blocks.py)
-        can propagate. A missing expected_sources key raises KeyError.
+        explicit selection. It reports OSError, ValueError, TypeError, and
+        RecursionError while loading block records and continues with others.
+        An unreadable or mismatched metadata digest also skips that record.
+        Missing keys in an expected mapping raise KeyError; other errors outside
+        these handlers can propagate.
     """
     projects: dict[str, list[tuple[blocks.CodeBlock, str]]] = dict()
 
@@ -66,7 +84,13 @@ def get_blocks(json_files_regex_list: list[str],
         files = [json_regex] if literal else glob.iglob(json_regex, recursive=True)
         for json_file in files:
             json_file_path = os.path.abspath(json_file)
-            b = blocks.CodeBlock.from_json_file(json_file_path)
+            try:
+                b = blocks.CodeBlock.from_json_file(json_file_path)
+            except (OSError, ValueError, TypeError, RecursionError) as error:
+                print("ERROR: Could not load block info from {}: {}".format(json_file_path, error))
+                if skipped is not None:
+                    skipped.append(json_file_path)
+                continue
 
             if b is None:
                 print("ERROR: Could not load block info from {}".format(json_file_path))
@@ -93,6 +117,18 @@ def get_blocks(json_files_regex_list: list[str],
                         skipped.append(json_file_path)
                     continue
 
+            if expected_records is not None:
+                expected = expected_records[json_file_path]
+                try:
+                    matches = inventory.digest(Path(json_file_path).read_bytes()) == expected["metadata_sha256"]
+                except OSError:
+                    matches = False
+                if not matches:
+                    print("ERROR: Record metadata does not match selection in " + json_file_path)
+                    if skipped is not None:
+                        skipped.append(json_file_path)
+                    continue
+
             if not b.project in projects:
                 projects[b.project] = list()
             projects[b.project].append((b, json_file_path))
@@ -105,41 +141,62 @@ def get_projects(build_dir: str, projects_list_file: str | None = None,
     """Find block descriptions after changing into the build directory.
 
     Args:
-        build_dir (str): Directory in which to search for extracted examples.
+        build_dir (str): Directory containing extracted examples and any
+            persistent [inventory](inventory.py).
         projects_list_file (str, optional): [ProjectsList](extract_projects.py)
             selection file. A relative path is interpreted from build_dir.
             None searches all block_info.json files below that directory.
-        skipped (list[str], optional): List receiving invalid selection-file
-            or record references, plus skipped records reported by get_blocks().
+        skipped (list[str], optional): List receiving invalid inventory or
+            selection paths, invalid record references, and records skipped by
+            [get_blocks()](check_projects.py). Errors are reported even when
+            this list is absent.
 
     Returns:
         dict: Project names mapped to (CodeBlock, absolute record path) lists.
-        If the selection has a records mapping, the function resolves those
-        literal paths within the build directory, deduplicates them, and
-        requires each stored source filename to match the selection. Invalid
-        references are reported while valid records can still be returned.
-        With an empty records mapping, this function returns no blocks. A
-        project-only selection instead makes it search those project directories.
+        A records mapping supplies literal paths resolved inside build_dir,
+        with repeated resolved paths considered once. Each record's source
+        must match its selection entry. When sources is present, its enriched
+        row is looked up under the supplied reference before normalization,
+        and the actual metadata bytes must match that row's metadata_sha256.
+        Conflicting source or enriched entries for the same resolved path are
+        reported. Valid records can be returned alongside reported errors.
+
+        An empty records mapping returns no blocks. A projects-only selection
+        makes the function search the named directories instead. No selection
+        means a scan of all retained records, regardless of which paths the
+        inventory currently tracks.
 
     Note:
-        Leaves the working directory at build_dir on normal return. A missing
-        or nonregular selection file produces a warning and no records, without
-        appending to skipped. OSError, ValueError, and TypeError while loading
-        an existing selection are reported and appended when skipped is given.
-        Other discovery or record-reading errors may propagate.
+        Before discovery, the function loads and validates any persistent
+        inventory. Missing inventory is valid. It reports OSError, ValueError,
+        TypeError, and RecursionError from inventory or selection loading,
+        appends the affected path when skipped is supplied, and returns no
+        records. An explicit missing or nonregular selection is also an error.
+        Other discovery errors, including missing expected mapping keys, can
+        propagate. The function leaves the working directory at build_dir on
+        normal return and does not reset selected tools.
 
         The optional source-checkout [selection explanation](../../ARCHITECTURE.md#selecting-records-for-checking)
-        describes the selection format and its producers.
+        describes the format, its producers, and inventory summaries.
     """
     json_files_regex_list: list[str] = list()
 
     os.chdir(build_dir)
+    try:
+        inventory.Inventory(Path.cwd())
+    except (OSError, ValueError, TypeError, RecursionError) as error:
+        print("ERROR: Could not load source inventory: " + str(error))
+        if skipped is not None:
+            skipped.append(str(Path.cwd() / ".rst_pipeline" / "inventory.json"))
+        return {}
 
     if projects_list_file is not None:
         try:
             extracted_projects = \
                 extract_projects.ProjectsList.from_json_file(projects_list_file)
-        except (OSError, ValueError, TypeError) as error:
+            if extracted_projects is None:
+                raise ValueError("project selection is missing or is not a regular file")
+        except (OSError, ValueError, TypeError, RecursionError) as error:
             print("ERROR: Could not load project selection from {}: {}".format(
                 projects_list_file, error))
             if skipped is not None:
@@ -150,6 +207,8 @@ def get_projects(build_dir: str, projects_list_file: str | None = None,
             if extracted_projects.records is not None:
                 root = Path.cwd()
                 paths: dict[str, str] = {}
+                expected_records: dict[str, dict] | None = (
+                    {} if extracted_projects.sources is not None else None)
                 for source, references in extracted_projects.records.items():
                     for reference in references:
                         try:
@@ -161,13 +220,20 @@ def get_projects(build_dir: str, projects_list_file: str | None = None,
                             if previous is not None and previous != normalized_source:
                                 raise ValueError("record belongs to conflicting sources")
                             paths[str(path)] = normalized_source
+                            if expected_records is not None:
+                                assert extracted_projects.sources is not None
+                                expected = extracted_projects.sources[normalized_source]["records"][reference]
+                                previous_expected = expected_records.get(str(path))
+                                if previous_expected is not None and previous_expected != expected:
+                                    raise ValueError("record has conflicting enriched metadata")
+                                expected_records[str(path)] = expected
                         except (OSError, ValueError) as error:
                             print("ERROR: Invalid selected record {}: {}".format(
                                 reference, error))
                             if skipped is not None:
                                 skipped.append(reference)
                 return get_blocks(list(paths), skipped, literal=True,
-                                  expected_sources=paths)
+                                  expected_sources=paths, expected_records=expected_records)
             for prj in extracted_projects.projects:
                 json_files_regex_list.append(extract_projects.get_project_dir(prj) +
                                             "/**/" + constants.BLOCK_INFO_FILENAME)
@@ -198,15 +264,27 @@ def check_projects(build_dir: str, projects_list_file: str | None = None) -> boo
             [get_projects()](check_projects.py), or None for a directory scan.
 
     Returns:
-        bool: True if discovery reports skipped records or invalid selections,
-        or if an active block check returns an error. False otherwise, including
-        when no active blocks are found. Each block is checked by
-        [check_code_block.check_block()](check_code_block.py).
+        bool: True if discovery reports invalid state or skipped records, an
+        active block check fails, a handled check/recording exception occurs,
+        or the final selection refresh fails. False otherwise, including when
+        no active blocks are found. [check_code_block.check_block()](check_code_block.py)
+        performs each active block's checks.
 
     Note:
-        Restores the entry working directory on normal return. Unhandled
-        discovery or checking errors propagate before that restoration.
-        A missing selection file follows get_projects()'s warning-only path.
+        The function reports OSError, ValueError, and TypeError while checking
+        a block or recording its inventory summary, then attempts later blocks.
+        After each attempt it restores the entry working directory and resets
+        selected-tool links. Cleanup failures and other exceptions propagate;
+        discovery errors can also propagate before directory restoration.
+
+        After all checks, a nonempty selection with sources and records is
+        refreshed from inventory and written only if discovery reported no
+        skipped paths and no per-block exception was handled. A failed checking
+        status alone does not prevent this refresh. Empty or older unenriched
+        selections are not refreshed. The same three exception types during
+        refresh or writing are reported and make the result True. That write
+        is separate from inventory updates and can leave a partial selection.
+        The entry working directory is restored on normal return.
     """
 
     check_error = False
@@ -223,6 +301,7 @@ def check_projects(build_dir: str, projects_list_file: str | None = None) -> boo
 
     if skipped:
         check_error = True
+    inventory_error = False
 
     for project in projects:
 
@@ -237,7 +316,15 @@ def check_projects(build_dir: str, projects_list_file: str | None = None) -> boo
 
             os.chdir(work_dir)  # change to work directory using absolute path
 
-            has_error = check_block(block, json_file)
+            try:
+                has_error = check_block(block, json_file)
+            except (OSError, ValueError, TypeError) as error:
+                fmt_utils.error(json_file, str(error))
+                inventory_error = True
+                has_error = True
+            finally:
+                os.chdir(work_dir)
+                toolchain_setup.reset_toolchain()
 
             if has_error:
                 check_error = True
@@ -245,6 +332,19 @@ def check_projects(build_dir: str, projects_list_file: str | None = None) -> boo
         os.chdir(work_dir)
 
     os.chdir(work_dir)
+    if projects_list_file is not None and not skipped and not inventory_error:
+        selection_path = Path(projects_list_file)
+        if not selection_path.is_absolute():
+            selection_path = Path(build_dir).resolve() / selection_path
+        try:
+            selection = extract_projects.ProjectsList.from_json_file(str(selection_path))
+            if (selection is not None and selection.sources is not None and
+                    selection.records is not None and any(selection.records.values())):
+                selection.refresh_inventory(str(Path(build_dir).resolve()))
+                selection.to_json_file(str(selection_path))
+        except (OSError, ValueError, TypeError) as error:
+            fmt_utils.error(str(selection_path), str(error))
+            check_error = True
     return check_error
 
 
