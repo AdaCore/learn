@@ -24,6 +24,7 @@ from . import extract_projects
 from . import fmt_utils
 from . import identities
 from . import inventory
+from . import toolchain_setup
 
 verbose: bool = False
 all_diagnostics: bool = False
@@ -261,6 +262,7 @@ def check_projects(build_dir: str, projects_list_file: str | None = None) -> boo
 
     if skipped:
         check_error = True
+    inventory_error = False
 
     for project in projects:
 
@@ -275,7 +277,15 @@ def check_projects(build_dir: str, projects_list_file: str | None = None) -> boo
 
             os.chdir(work_dir)  # change to work directory using absolute path
 
-            has_error = check_block(block, json_file)
+            try:
+                has_error = check_block(block, json_file)
+            except (OSError, ValueError, TypeError) as error:
+                fmt_utils.error(json_file, str(error))
+                inventory_error = True
+                has_error = True
+            finally:
+                os.chdir(work_dir)
+                toolchain_setup.reset_toolchain()
 
             if has_error:
                 check_error = True
@@ -283,6 +293,19 @@ def check_projects(build_dir: str, projects_list_file: str | None = None) -> boo
         os.chdir(work_dir)
 
     os.chdir(work_dir)
+    if projects_list_file is not None and not skipped and not inventory_error:
+        selection_path = Path(projects_list_file)
+        if not selection_path.is_absolute():
+            selection_path = Path(build_dir).resolve() / selection_path
+        try:
+            selection = extract_projects.ProjectsList.from_json_file(str(selection_path))
+            if (selection is not None and selection.sources is not None and
+                    selection.records is not None and any(selection.records.values())):
+                selection.refresh_inventory(str(Path(build_dir).resolve()))
+                selection.to_json_file(str(selection_path))
+        except (OSError, ValueError, TypeError) as error:
+            fmt_utils.error(str(selection_path), str(error))
+            check_error = True
     return check_error
 
 

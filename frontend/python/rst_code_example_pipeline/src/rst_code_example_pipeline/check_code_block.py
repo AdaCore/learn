@@ -27,6 +27,7 @@ import re
 
 from . import blocks
 from . import cache
+from . import inventory
 from . import checks
 from . import constants
 from . import fmt_utils
@@ -118,6 +119,8 @@ def check_block(block: blocks.CodeBlock,
         The source-checkout [checking explanation](../../ARCHITECTURE.md#running-the-requested-checks)
         describes the phases and their relationship to saved results.
     """
+
+    json_file = os.path.abspath(json_file)
 
     def run(*run_args):
         if verbose:
@@ -253,6 +256,7 @@ def check_block(block: blocks.CodeBlock,
                 print_error(
                     loc, "Previous check of example has failed"
                 )
+            inventory.record_check(json_file, ref_block_check, fingerprint, reused=True)
             return has_error or bool(wrong_language_classes)
 
     if verbose:
@@ -321,6 +325,7 @@ def check_block(block: blocks.CodeBlock,
         has_error = has_error or bool(wrong_language_classes)
         block_check.status_ok = not has_error
         block_check.to_json_file()
+        inventory.record_check(json_file, block_check, fingerprint)
         return has_error
 
     compile_error = False
@@ -630,6 +635,7 @@ def check_block(block: blocks.CodeBlock,
 
     block_check.status_ok = not has_error
     block_check.to_json_file()
+    inventory.record_check(json_file, block_check, fingerprint)
 
     toolchain_setup.reset_toolchain()
 
@@ -638,20 +644,24 @@ def check_block(block: blocks.CodeBlock,
 
 def check_code_block_json(json_file: str) -> bool:
 
-    b = blocks.CodeBlock.from_json_file(json_file)
-
-    if b is None:
-        print("ERROR: Could not load block info from {}".format(json_file))
+    caller_directory = os.getcwd()
+    b = None
+    try:
+        b = blocks.CodeBlock.from_json_file(json_file)
+        if b is None:
+            print("ERROR: Could not load block info from {}".format(json_file))
+            return True
+        if not b.active:
+            print("WARNING: Block is deactivated. Checking it nevertheless...")
+        return check_block(b, json_file, verbose,
+                           all_diagnostics, max_columns, force_checks)
+    except (OSError, ValueError, TypeError) as error:
+        fmt_utils.error(json_file, str(error))
         return True
-
-    if not b.active:
-        print("WARNING: Block is deactivated. Checking it nevertheless...")
-
-    has_error = check_block(b, json_file, verbose,
-                            all_diagnostics, max_columns,
-                            force_checks)
-
-    return has_error
+    finally:
+        os.chdir(caller_directory)
+        if b is not None:
+            toolchain_setup.reset_toolchain()
 
 
 if __name__ == "__main__":  # pragma: no cover
