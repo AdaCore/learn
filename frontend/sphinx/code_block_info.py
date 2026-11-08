@@ -1,11 +1,13 @@
 """Provide compiler/runtime information for code block.
 """
 
-from typing import List, Dict
+from typing import Any, Dict
 import glob
 
 import os
 import json
+
+from rst_code_example_pipeline.identities import find_block_directory
 
 class CodeBlockInfo():
     """Code block info class
@@ -37,21 +39,26 @@ class CodeBlockInfo():
     def __get_project_dir(self) -> str:
         return self.__project_name.replace(".", "/")
 
-    def __get_code_block_dir(self) -> str:
-        return (self.__src_test_data_dir + "/" +
-                self.base_project_dir + "/" +
-                self.__get_project_dir() + "/" +
-                self.__text_hash_short)
+    def __get_code_block_dir(self) -> str | None:
+        directory = find_block_directory(
+            self.__src_test_data_dir, self.__project_name, self.__filename,
+            self.__line_number, self.__text_hash_short,
+            base_project_dir=self.base_project_dir)
+        return str(directory) if directory is not None else None
 
-    def get_info(self) -> Dict[str, str]:
+    def get_info(self) -> Dict[str, Any]:
         """
         """
-        info : Dict[str, str] = {}
+        info : Dict[str, Any] = {}
 
         if not self.__data_available:
             return info
 
         code_block_dir = self.__get_code_block_dir()
+
+        if code_block_dir is None:
+            info['_metadata'] = None
+            return info
 
         for logfile in glob.glob(code_block_dir + "/*.log"):
             with open(logfile) as f:

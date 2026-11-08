@@ -7,12 +7,14 @@ This program will check all the code blocks from all projects.
 import argparse
 import os
 import glob
+from pathlib import Path
 
 from . import blocks
 from . import check_code_block
 from . import constants
 from . import extract_projects
 from . import fmt_utils
+from . import identities
 
 verbose: bool = False
 all_diagnostics: bool = False
@@ -21,11 +23,14 @@ force_checks: bool = False
 
 
 def get_blocks(json_files_regex_list: list[str],
-               skipped: list[str] | None = None) -> dict[str, list[tuple[blocks.CodeBlock, str]]]:
+               skipped: list[str] | None = None,
+               literal: bool = False,
+               expected_sources: dict[str, str] | None = None) -> dict[str, list[tuple[blocks.CodeBlock, str]]]:
     projects: dict[str, list[tuple[blocks.CodeBlock, str]]] = dict()
 
     for json_regex in json_files_regex_list:
-        for json_file in glob.iglob(json_regex, recursive=True):
+        files = [json_regex] if literal else glob.iglob(json_regex, recursive=True)
+        for json_file in files:
             json_file_path = os.path.abspath(json_file)
             b = blocks.CodeBlock.from_json_file(json_file_path)
 
@@ -41,6 +46,19 @@ def get_blocks(json_files_regex_list: list[str],
                     skipped.append(json_file_path)
                 continue
 
+            if expected_sources is not None:
+                try:
+                    matches = (isinstance(b.rst_file, str) and
+                               identities.source_path(b.rst_file) ==
+                               expected_sources[json_file_path])
+                except (OSError, ValueError):
+                    matches = False
+                if not matches:
+                    print("ERROR: Record source does not match selection in " + json_file_path)
+                    if skipped is not None:
+                        skipped.append(json_file_path)
+                    continue
+
             if not b.project in projects:
                 projects[b.project] = list()
             projects[b.project].append((b, json_file_path))
@@ -55,10 +73,38 @@ def get_projects(build_dir: str, projects_list_file: str | None = None,
     os.chdir(build_dir)
 
     if projects_list_file is not None:
-        extracted_projects = \
-            extract_projects.ProjectsList.from_json_file(projects_list_file)
+        try:
+            extracted_projects = \
+                extract_projects.ProjectsList.from_json_file(projects_list_file)
+        except (OSError, ValueError, TypeError) as error:
+            print("ERROR: Could not load project selection from {}: {}".format(
+                projects_list_file, error))
+            if skipped is not None:
+                skipped.append(projects_list_file)
+            return {}
 
         if extracted_projects:
+            if extracted_projects.records is not None:
+                root = Path.cwd()
+                paths: dict[str, str] = {}
+                for source, references in extracted_projects.records.items():
+                    for reference in references:
+                        try:
+                            path = (root / reference).resolve()
+                            normalized_source = identities.source_path(source)
+                            if not path.is_relative_to(root):
+                                raise ValueError("record escapes build directory")
+                            previous = paths.get(str(path))
+                            if previous is not None and previous != normalized_source:
+                                raise ValueError("record belongs to conflicting sources")
+                            paths[str(path)] = normalized_source
+                        except (OSError, ValueError) as error:
+                            print("ERROR: Invalid selected record {}: {}".format(
+                                reference, error))
+                            if skipped is not None:
+                                skipped.append(reference)
+                return get_blocks(list(paths), skipped, literal=True,
+                                  expected_sources=paths)
             for prj in extracted_projects.projects:
                 json_files_regex_list.append(extract_projects.get_project_dir(prj) +
                                             "/**/" + constants.BLOCK_INFO_FILENAME)
@@ -117,6 +163,7 @@ def check_projects(build_dir: str, projects_list_file: str | None = None) -> boo
 
         os.chdir(work_dir)
 
+    os.chdir(work_dir)
     return check_error
 
 

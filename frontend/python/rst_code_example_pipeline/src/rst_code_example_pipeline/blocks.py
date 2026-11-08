@@ -328,7 +328,9 @@ class CodeBlock(Block):
                  spark_project_filename: str | None = None,
                  project_main_file: str | None = None,
                  text_hash: str | None = None,
-                 text_hash_short: str | None = None) -> None:
+                 text_hash_short: str | None = None,
+                 occurrence_id: str | None = None,
+                 effective_sources: dict[str, str] | None = None) -> None:
         self.rst_file = rst_file
         self.line_start = line_start
         self.line_end = line_end
@@ -387,6 +389,8 @@ class CodeBlock(Block):
         self.project_filename = project_filename
         self.spark_project_filename = spark_project_filename
         self.project_main_file = project_main_file
+        self.occurrence_id = occurrence_id
+        self.effective_sources = effective_sources
 
         # Hash of source-code
         str_text = str(self.text).encode("utf-8")

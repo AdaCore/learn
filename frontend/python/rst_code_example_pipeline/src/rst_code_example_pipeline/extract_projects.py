@@ -28,12 +28,14 @@ from __future__ import annotations
 import os
 import shutil
 import json
+from pathlib import Path
 
 from .chop import manual_chop, real_gnatchop
 
 from . import blocks
 from . import constants
 from . import fmt_utils
+from . import identities
 from . import toolchain_setup
 
 
@@ -201,18 +203,46 @@ class ProjectsList(object):
 
         return None
 
-    def __init__(self, projects: dict[str, bool] | None = None) -> None:
+    def __init__(self, projects: dict[str, bool] | None = None,
+                 records: dict[str, list[str]] | None = None) -> None:
         self.projects: dict[str, bool] = projects if projects is not None else \
             dict()
+        if records is not None and (
+                not isinstance(records, dict) or
+                any(not isinstance(source, str) or not isinstance(paths, list) or
+                    any(not isinstance(path, str) for path in paths)
+                    for source, paths in records.items())):
+            raise ValueError("Invalid extracted record selection")
+        self.records = records
 
     def to_json_file(self, json_filename: str) -> None:
-        projects_info = vars(self)
+        projects_info: dict[str, object] = {"projects": self.projects}
+        if self.records is not None:
+            projects_info["records"] = self.records
 
         with open(json_filename, u'w') as f:
             json.dump(projects_info, f, indent=4)
 
     def add(self, project: str) -> None:
         self.projects[project] = True
+
+    def replace_records(self, rst_file: str, paths: list[str],
+                        build_dir: str) -> None:
+        if self.records is None:
+            self.records = {}
+            for project in self.projects:
+                directory = Path(build_dir) / get_project_dir(project)
+                for info_path in sorted(directory.rglob(constants.BLOCK_INFO_FILENAME)):
+                    block = blocks.CodeBlock.from_json_file(str(info_path))
+                    if block is None or not isinstance(block.rst_file, str):
+                        raise ValueError("Cannot adopt legacy block record: " +
+                                         str(info_path))
+                    source = identities.source_path(block.rst_file)
+                    record = info_path.relative_to(build_dir).as_posix()
+                    records = self.records.setdefault(source, [])
+                    if record not in records:
+                        records.append(record)
+        self.records[identities.source_path(rst_file)] = paths
 
 
 def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None) -> bool:
@@ -260,6 +290,7 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
     """
 
     analysis_error = False
+    rst_file = identities.source_path(rst_file)
 
     with open(rst_file) as f:
         content = f.read()
@@ -286,12 +317,14 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
             if verbose:
                 print ("Extracted list of projects from existing JSON file.")
         else:
-            extr_prjs = ProjectsList()
+            extr_prjs = ProjectsList(records={})
             if verbose:
                 print ("JSON file with list of projects will be created.")
 
+    selected_projects = {b.project for _, b in code_blocks if b.active}
+
     for (i, b) in code_blocks:
-        if not b.active:
+        if b.project not in selected_projects:
             continue
 
         if b.project is None:
@@ -304,6 +337,7 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
         projects[b.project].append((i, b))
 
     work_dir = os.getcwd()
+    emitted_records: list[str] = []
 
     for project in projects:
         if extr_prjs is not None:
@@ -326,12 +360,23 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
             return project_dir
 
         project_dir = init_project_dir(project)
+        current_sources: set[str] = set()
+        emitted_directories: set[Path] = set()
+        last_active = max(i for i, block in projects[project] if block.active)
+        first_occurrences: dict[str, int] = {}
+        prefix_counts: dict[str, int] = {}
+        for ordinal, candidate in projects[project]:
+            first_occurrences.setdefault(candidate.text_hash_short, ordinal)
+            prefix_counts[candidate.text_hash_short] = \
+                prefix_counts.get(candidate.text_hash_short, 0) + 1
 
         if verbose:
             print(fmt_utils.header("Checking project {}".format(project)))
             print("Number of code blocks: {}".format(len(projects[project])))
 
         for i, block in projects[project]:
+            if i > last_active:
+                break
             if isinstance(block, blocks.ConfigBlock):  # pragma: no cover
                 current_config.update(block)
                 toolchain_setup.reset_toolchain()
@@ -342,6 +387,7 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
             os.chdir(work_dir)  # change to work directory using absolute path
 
             has_error = False
+            block.occurrence_id = identities.occurrence_id(block, i)
             loc = "at {}:{} (code block #{})".format(
                 rst_file, block.line_start, i)
 
@@ -390,55 +436,82 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
 
 
             def prepare_project_block_dir(latest_project_dir):
+                prefix = str(block.text_hash_short)
+                secondary = prefix + "-" + str(block.occurrence_id)
+                prefix_ref = blocks.CodeBlock.from_json_file(
+                    prefix + "/" + constants.BLOCK_INFO_FILENAME)
+                secondary_ref = blocks.CodeBlock.from_json_file(
+                    secondary + "/" + constants.BLOCK_INFO_FILENAME)
+                legacy_owner = (prefix_ref is not None and
+                                prefix_ref.occurrence_id is None and
+                                prefix_ref.project == block.project and
+                                isinstance(prefix_ref.rst_file, str) and
+                                identities.source_path(str(Path(work_dir) /
+                                                           prefix_ref.rst_file)) == rst_file and
+                                (prefix_counts[block.text_hash_short] == 1 or
+                                 (prefix_ref.line_start == block.line_start and
+                                  prefix_ref.line_end == block.line_end)))
+                if prefix_ref is not None and prefix_ref.occurrence_id == block.occurrence_id:
+                    project_block_dir, ref_block = prefix, prefix_ref
+                elif secondary_ref is not None and secondary_ref.occurrence_id == block.occurrence_id:
+                    project_block_dir, ref_block = secondary, secondary_ref
+                elif legacy_owner or (prefix_ref is None and
+                                      first_occurrences[block.text_hash_short] == i):
+                    project_block_dir, ref_block = prefix, prefix_ref
+                else:
+                    project_block_dir, ref_block = secondary, secondary_ref
 
-                project_block_dir = str(block.text_hash_short)
-                ref_block = None
-                copytree_latest = True
-
-                if os.path.exists(project_block_dir):
-                    json_filename = constants.BLOCK_INFO_FILENAME
-                    json_file = project_block_dir + "/" + json_filename
-                    # isfile, not exists, to match the guard the reader uses:
-                    # anything else here would trip the warning below over a
-                    # file the reader never attempted and could not report on.
-                    if os.path.isfile(json_file):
-                        copytree_latest = False
-                        ref_block = blocks.CodeBlock.from_json_file(json_file)
-                        if ref_block is None:
-                            # The file is there, so it is present but
-                            # unreadable.  Extraction rewrites the record, so
-                            # nothing is dropped and the run still succeeds
-                            # -- but something damaged this file earlier, and
-                            # a kept build directory carries it between runs.
-                            # Say so where it cannot be mistaken for the
-                            # fatal case.
-                            #
-                            # The message does not promise the block is
-                            # checked: a block carrying a no-check class is
-                            # extracted and then deliberately skipped, so
-                            # that would be false for it.
-                            print_warning(
-                                loc,
-                                "Block info file could not be read and is "
-                                "being rebuilt: {}. The example is still "
-                                "extracted and the run was not cut short, "
-                                "but something damaged this file "
-                                "earlier".format(json_file))
+                directory = Path(project_block_dir)
+                if (ref_block is not None and
+                        ref_block.occurrence_id not in (None, block.occurrence_id)):
+                    raise ValueError("Occurrence directory belongs to another record: " +
+                                     project_block_dir)
+                copy_sources = (ref_block is None or directory.is_symlink() or
+                                ref_block.effective_sources != block.effective_sources)
+                if directory.exists() and ref_block is None:
+                    json_file = directory / constants.BLOCK_INFO_FILENAME
+                    if json_file.is_file():
+                        print_warning(
+                            loc,
+                            "Block info file could not be read and is "
+                            "being rebuilt: {}. The example is still "
+                            "extracted and the run was not cut short, "
+                            "but something damaged this file "
+                            "earlier".format(json_file))
                     else:
                         print_error(loc, "Directory exists, but no JSON info file: removing it...\n")
-                        shutil.rmtree(project_block_dir,
-                                      ignore_errors=True)
-
-                if copytree_latest:
-                    # os.makedirs(project_block_dir)
-                    shutil.copytree(latest_project_dir, project_block_dir)
-
+                if not copy_sources:
+                    try:
+                        actual = identities.source_snapshot(directory, current_sources)
+                        generated = {constants.PROJECT_FILENAME,
+                                     constants.SPARK_PROJECT_FILENAME,
+                                     constants.PROJECT_PRAGMAS_FILENAME,
+                                     constants.SPARK_PROJECT_PRAGMAS_FILENAME}
+                        unexpected = {p.name for p in directory.iterdir()
+                                      if p.is_file() and p.suffix in
+                                      {".adb", ".ads", ".c", ".h", ".gpr", ".adc"}}
+                        copy_sources = (actual != block.effective_sources or
+                                        not unexpected.issubset(current_sources | generated))
+                    except OSError:
+                        copy_sources = True
+                if copy_sources:
+                    if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
+                        directory.unlink()
+                    elif directory.exists():
+                        shutil.rmtree(directory)
+                    directory.mkdir()
+                    for filename in sorted(current_sources):
+                        shutil.copy2(Path(latest_project_dir) / filename,
+                                     directory / filename)
                 return project_block_dir, ref_block
 
             try:
                 latest_project_dir, source_files = update_latest()
                 for source_file in source_files:
                     block.source_files.append(source_file.basename)
+                    current_sources.add(source_file.basename)
+                block.effective_sources = identities.source_snapshot(
+                    latest_project_dir, current_sources)
             except Exception as e:
                 print(str(e))
                 print("Error while updating code for the block, continuing with next one!")
@@ -446,8 +519,15 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
                 toolchain_setup.reset_toolchain()
                 continue
 
+            if not block.active:
+                toolchain_setup.reset_toolchain()
+                continue
+
             project_block_dir, ref_block = prepare_project_block_dir(latest_project_dir)
             os.chdir(project_block_dir)
+            emitted_directories.add(Path.cwd())
+            emitted_records.append(Path.cwd().joinpath(constants.BLOCK_INFO_FILENAME)
+                                   .relative_to(work_dir).as_posix())
 
             if block.no_check:
                 if verbose:
@@ -501,9 +581,26 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
             toolchain_setup.reset_toolchain()
 
         os.chdir(work_dir)
+        if not code_block_at:
+            for directory in (Path(work_dir) / project_dir).iterdir():
+                if not directory.is_dir() or directory.name == latest_project_dir:
+                    continue
+                try:
+                    info = json.loads((directory / constants.BLOCK_INFO_FILENAME).read_text())
+                    owned = (isinstance(info, dict) and info.get("project") == project and
+                             isinstance(info.get("rst_file"), str) and
+                             identities.source_path(info["rst_file"]) == rst_file)
+                except (OSError, ValueError):
+                    continue
+                if owned and directory.resolve() not in emitted_directories:
+                    if directory.is_symlink():
+                        directory.unlink()
+                    else:
+                        shutil.rmtree(directory)
 
-        if extr_prjs is not None and extracted_projects_list_file is not None:
-            extr_prjs.to_json_file(extracted_projects_list_file)
+    if extr_prjs is not None and extracted_projects_list_file is not None:
+        extr_prjs.replace_records(rst_file, emitted_records, work_dir)
+        extr_prjs.to_json_file(extracted_projects_list_file)
 
     return analysis_error
 
@@ -558,6 +655,9 @@ if __name__ == "__main__":  # pragma: no cover
         os.makedirs(build_dir)
 
     test_error = False
+
+    if extracted_projects is not None:
+        ProjectsList(records={}).to_json_file(extracted_projects)
 
     os.chdir(build_dir)
 
