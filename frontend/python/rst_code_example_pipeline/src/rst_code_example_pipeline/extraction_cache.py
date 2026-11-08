@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 from typing import Any
 
@@ -73,7 +74,31 @@ def _tool_identity() -> dict[str, str] | None:
         return None
 
 
-def inputs(block: blocks.CodeBlock) -> dict[str, Any] | None:
+def revision() -> dict[str, str]:
+    package = Path(__file__).parent
+    return {name: hashlib.sha256((package / name).read_bytes()).hexdigest()
+            for name in ("blocks.py", "chop.py", "resource.py", "constants.py",
+                         "identities.py", "extract_projects.py", "extraction_cache.py",
+                         "incremental.py", "toolchain_setup.py", "toolchain_info.py",
+                         "inventory.py", "data/toolchain.ini")}
+
+
+def configuration() -> dict[str, Any]:
+    if "root" not in toolchain_info.TOOLCHAIN_PATH:
+        toolchain_info.init_toolchain_info()
+    return {"paths": dict(toolchain_info.TOOLCHAIN_PATH),
+            "defaults": dict(toolchain_info.DEFAULT_VERSION),
+            "versions": {name: list(versions) for name, versions in
+                         toolchain_info.TOOLCHAINS.items()}}
+
+
+def source_provenance() -> dict[str, Any]:
+    return {"revision": revision(), "configuration": configuration(),
+            "python": sys.implementation.cache_tag}
+
+
+def inputs(block: blocks.CodeBlock,
+           tool_identity: dict[str, str] | None = None) -> dict[str, Any] | None:
     """Return the input information used to identify one block's splitting work.
 
     Args:
@@ -105,18 +130,10 @@ def inputs(block: blocks.CodeBlock) -> dict[str, Any] | None:
         The function does not split or write source files. Other errors can
         propagate, including errors not handled by the executable probe.
     """
-    tool = None if block.manual_chop else _tool_identity()
+    tool = None if block.manual_chop else (tool_identity or _tool_identity())
     if not block.manual_chop and tool is None:
         return None
     try:
-        package = Path(__file__).parent
-        revision = {
-            name: hashlib.sha256((package / name).read_bytes()).hexdigest()
-            for name in ("blocks.py", "chop.py", "resource.py", "constants.py",
-                         "extract_projects.py", "extraction_cache.py",
-                         "toolchain_setup.py", "toolchain_info.py", "inventory.py",
-                         "data/toolchain.ini")
-        }
         identity = {
             "schema": 1,
             "text_sha256": _digest(block.text),
@@ -125,13 +142,8 @@ def inputs(block: blocks.CodeBlock) -> dict[str, Any] | None:
             "compiler_switches": block.compiler_switches,
             "gnat_selection": block.gnat_version if not block.manual_chop else None,
             "tool": tool,
-            "revision": revision,
-            "configuration": {
-                "paths": dict(toolchain_info.TOOLCHAIN_PATH),
-                "defaults": dict(toolchain_info.DEFAULT_VERSION),
-                "versions": {name: list(versions) for name, versions in
-                             toolchain_info.TOOLCHAINS.items()},
-            },
+            "revision": revision(),
+            "configuration": configuration(),
         }
         return json.loads(json.dumps(identity, sort_keys=True))
     except (OSError, TypeError, ValueError):

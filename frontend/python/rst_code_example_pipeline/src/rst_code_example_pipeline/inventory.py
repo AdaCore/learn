@@ -417,7 +417,8 @@ class Inventory:
 
     def replace_source(self, source: str, source_digest: str,
                        references: list[str], complete: bool,
-                       partial: bool = False) -> None:
+                       partial: bool = False,
+                       extraction: dict[str, Any] | None = None) -> None:
         """Capture one source's output, reconcile older paths, and save its entry.
 
         Args:
@@ -487,26 +488,7 @@ class Inventory:
                     continue
             records = {**retained, **records}
         if not partial:
-            for reference, record in old_records.items():
-                if reference in records:
-                    continue
-                path = (self.root / reference).resolve()
-                if not path.is_relative_to(self.root):
-                    raise ValueError("Obsolete inventory record escapes the build directory")
-                if path.relative_to(self.root).as_posix() in records:
-                    continue
-                current = blocks.CodeBlock.from_json_file(str(path))
-                if current is None and path.parent.exists():
-                    raise ValueError("Obsolete owned record is unavailable: " + str(path))
-                old = record["block"]
-                if (current is not None and isinstance(current.rst_file, str) and
-                        identities.source_path(str(self.root / current.rst_file)) == source and
-                        current.project == old["project"] and
-                        current.occurrence_id == old.get("occurrence_id") and
-                        (current.occurrence_id is not None or
-                         (current.line_start == old["line_start"] and
-                          current.line_end == old["line_end"]))):
-                    shutil.rmtree(path.parent)
+            self._prune_records(source, old_records, records)
         entry = {"sha256": source_digest, "complete": complete,
                  "records": records, "projects": project_fingerprints(records)}
         if partial:
@@ -515,7 +497,47 @@ class Inventory:
                  if reference not in records})
             if retained_records:
                 entry["retained_records"] = retained_records
+        if extraction is not None:
+            entry["extraction"] = extraction
         self.sources[source] = entry
+        self.save()
+
+    def _prune_records(self, source: str, old_records: dict[str, Any],
+                       records: dict[str, Any]) -> None:
+        for reference, record in old_records.items():
+            if reference in records:
+                continue
+            path = (self.root / reference).resolve()
+            if not path.is_relative_to(self.root):
+                raise ValueError("Obsolete inventory record escapes the build directory")
+            if path.relative_to(self.root).as_posix() in records:
+                continue
+            current = blocks.CodeBlock.from_json_file(str(path))
+            if current is None and path.parent.exists():
+                raise ValueError("Obsolete owned record is unavailable: " + str(path))
+            old = record["block"]
+            if (current is not None and isinstance(current.rst_file, str) and
+                    identities.source_path(str(self.root / current.rst_file)) == source and
+                    current.project == old["project"] and
+                    current.occurrence_id == old.get("occurrence_id") and
+                    (current.occurrence_id is not None or
+                     (current.line_start == old["line_start"] and
+                      current.line_end == old["line_end"]))):
+                shutil.rmtree(path.parent)
+
+    def remove_source(self, source: str) -> None:
+        source = identities.source_path(source)
+        previous = self.sources.get(source)
+        owned = ({**previous.get("retained_records", {}), **previous["records"]}
+                 if previous is not None else self._legacy_records(source))
+        if previous is None and not owned:
+            return
+        try:
+            self._prune_records(source, owned, {})
+        except (OSError, ValueError, TypeError):
+            self.invalidate_source(source)
+            raise
+        self.sources.pop(source, None)
         self.save()
 
     def invalidate_source(self, source: str) -> None:

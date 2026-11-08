@@ -51,6 +51,7 @@ from . import constants
 from . import extraction_cache
 from . import fmt_utils
 from . import identities
+from . import incremental
 from . import inventory
 from . import toolchain_setup
 
@@ -936,7 +937,8 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
     source_inventory.replace_source(
         rst_file, inventory.digest(raw_content), emitted_records,
         complete=not analysis_error and not bool(code_block_at),
-        partial=bool(code_block_at))
+        partial=bool(code_block_at),
+        extraction=extraction_cache.source_provenance())
 
     if extr_prjs is not None and extracted_projects_list_file is not None:
         extr_prjs.replace_records(rst_file, emitted_records, work_dir)
@@ -968,7 +970,14 @@ if __name__ == "__main__":  # pragma: no cover
     parser.add_argument('--force-extraction', action='store_true',
                         help='Split code blocks into source files again instead of reusing cached contents')
 
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--changed-files', nargs='+', metavar='PATH')
+    mode.add_argument('--since-commit', metavar='REV')
+
     args = parser.parse_args()
+    incremental_mode = args.changed_files is not None or args.since_commit is not None
+    if incremental_mode and args.code_block_at:
+        parser.error('incremental extraction cannot be combined with --code-block-at')
 
     args.rst_files = [os.path.abspath(f) for f in args.rst_files]
 
@@ -994,6 +1003,21 @@ if __name__ == "__main__":  # pragma: no cover
         if verbose:
             print("Build directory is set to: " + build_dir)
 
+    build_dir = os.path.abspath(build_dir)
+    removed_sources: list[str] = []
+    if incremental_mode:
+        try:
+            selection = incremental.select(
+                build_dir, args.rst_files, changed_files=args.changed_files,
+                since_commit=args.since_commit, force=force_extraction)
+        except (OSError, ValueError, TypeError, RuntimeError, RecursionError) as error:
+            fmt_utils.error("Incremental selection", str(error))
+            exit(1)
+        args.rst_files = selection.changed
+        removed_sources = selection.removed
+        for source, reason in selection.reasons.items():
+            print("Incremental extraction: " + source + ": " + reason)
+
     if not os.path.exists(build_dir):
         os.makedirs(build_dir)
 
@@ -1001,13 +1025,21 @@ if __name__ == "__main__":  # pragma: no cover
 
     if extracted_projects is not None:
         try:
-            ProjectsList(records={}).to_json_file(extracted_projects)
+            ProjectsList(records={}, sources={} if incremental_mode else None).to_json_file(
+                extracted_projects)
         except (OSError, ValueError, TypeError) as error:
             fmt_utils.error(extracted_projects, str(error))
             test_error = True
             extracted_projects = None
 
     os.chdir(build_dir)
+
+    for source in removed_sources:
+        try:
+            inventory.Inventory(build_dir).remove_source(source)
+        except (OSError, ValueError, TypeError, RuntimeError) as error:
+            fmt_utils.error(source, str(error))
+            test_error = True
 
     for f in args.rst_files:
         try:
