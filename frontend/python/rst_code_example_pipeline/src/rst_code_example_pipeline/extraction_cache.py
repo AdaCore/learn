@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 from typing import Any
 
@@ -73,12 +74,71 @@ def _tool_identity() -> dict[str, str] | None:
         return None
 
 
-def inputs(block: blocks.CodeBlock) -> dict[str, Any] | None:
+def revision() -> dict[str, str]:
+    """Return names mapped to byte digests of the extractor implementation.
+
+    The mapping covers parsing, splitting, source objects and identities,
+    shared names, extraction, this cache, [incremental selection](incremental.py),
+    [inventory management](inventory.py), toolchain setup and configuration,
+    and the bundled toolchain.ini. The function reads files beside this module
+    and hashes them with SHA-256; it writes nothing. File-reading errors
+    propagate instead of establishing a revision from missing files.
+    """
+    package = Path(__file__).parent
+    return {name: hashlib.sha256((package / name).read_bytes()).hexdigest()
+            for name in ("blocks.py", "chop.py", "resource.py", "constants.py",
+                         "identities.py", "extract_projects.py", "extraction_cache.py",
+                         "incremental.py", "toolchain_setup.py", "toolchain_info.py",
+                         "inventory.py", "data/toolchain.ini")}
+
+
+def configuration() -> dict[str, Any]:
+    """Return copies of the loaded toolchain paths, defaults, and version lists.
+
+    The function initializes [toolchain_info](toolchain_info.py) when its root
+    path is not yet loaded. The returned mapping has paths and defaults
+    dictionaries and versions mapped to copied lists. Initialization can
+    change that module's configuration state and its errors propagate. This
+    function neither selects a toolchain nor probes an executable.
+    """
+    if "root" not in toolchain_info.TOOLCHAIN_PATH:
+        toolchain_info.init_toolchain_info()
+    return {"paths": dict(toolchain_info.TOOLCHAIN_PATH),
+            "defaults": dict(toolchain_info.DEFAULT_VERSION),
+            "versions": {name: list(versions) for name, versions in
+                         toolchain_info.TOOLCHAINS.items()}}
+
+
+def source_provenance() -> dict[str, Any]:
+    """Return extraction information that does not require an emitted block.
+
+    The mapping contains [revision()](extraction_cache.py),
+    [configuration()](extraction_cache.py), and the interpreter's
+    [sys.implementation.cache_tag](https://docs.python.org/3/library/sys.html#sys.implementation).
+    Extraction saves it in each persistent source entry, including a source
+    without supported blocks; incremental selection compares it before
+    retaining that source. It is distinct from a block's splitting inputs.
+    The function performs no compiler probe or file write. Revision and
+    configuration errors propagate.
+    """
+    return {"revision": revision(), "configuration": configuration(),
+            "python": sys.implementation.cache_tag}
+
+
+def inputs(block: blocks.CodeBlock,
+           tool_identity: dict[str, str] | None = None) -> dict[str, Any] | None:
     """Return the input information used to identify one block's splitting work.
 
     Args:
-        block (blocks.CodeBlock): [Block description](blocks.py) with the
-            toolchain already selected by the caller.
+        block (blocks.CodeBlock): [Block description](blocks.py) supplying
+            the splitting inputs. For compiler-based splitting, select its
+            toolchain before probing, or supply an identity previously
+            established for that selection through tool_identity.
+        tool_identity (dict[str, str], optional): Previously established
+            gnatchop path and version from the selected toolchain. A nonempty
+            mapping avoids another probe and is trusted without validation.
+            None or an empty mapping allows the normal probe. Manual splitting
+            ignores this argument.
 
     Returns:
         dict[str, Any], optional: A JSON-compatible mapping containing format
@@ -86,13 +146,15 @@ def inputs(block: blocks.CodeBlock) -> dict[str, Any] | None:
         compiler_switches, and loaded [toolchain_info configuration](toolchain_info.py).
         For compiler-based splitting, gnat_selection records the requested GNAT
         version, and tool contains the resolved executable path and version
-        from [_tool_identity()](extraction_cache.py).
+        from tool_identity or [_tool_identity()](extraction_cache.py).
         Manual splitting records None for gnat_selection and tool, and needs
         no executable probe.
         Revision digests cover the parser in [blocks.py](blocks.py), splitting
         in [chop.py](chop.py), source objects in [resource.py](resource.py),
         shared names in [constants.py](constants.py), [extraction](extract_projects.py),
-        [inventory management](inventory.py), this cache, [toolchain setup](toolchain_setup.py), and toolchain_info
+        [source identities](identities.py), [incremental selection](incremental.py),
+        [inventory management](inventory.py), this cache,
+        [toolchain setup](toolchain_setup.py), and toolchain_info
         with its [bundled configuration](data/toolchain.ini). Location, project,
         preceding source files, and the public text_hash fields are not included.
 
@@ -105,18 +167,10 @@ def inputs(block: blocks.CodeBlock) -> dict[str, Any] | None:
         The function does not split or write source files. Other errors can
         propagate, including errors not handled by the executable probe.
     """
-    tool = None if block.manual_chop else _tool_identity()
+    tool = None if block.manual_chop else (tool_identity or _tool_identity())
     if not block.manual_chop and tool is None:
         return None
     try:
-        package = Path(__file__).parent
-        revision = {
-            name: hashlib.sha256((package / name).read_bytes()).hexdigest()
-            for name in ("blocks.py", "chop.py", "resource.py", "constants.py",
-                         "extract_projects.py", "extraction_cache.py",
-                         "toolchain_setup.py", "toolchain_info.py", "inventory.py",
-                         "data/toolchain.ini")
-        }
         identity = {
             "schema": 1,
             "text_sha256": _digest(block.text),
@@ -125,13 +179,8 @@ def inputs(block: blocks.CodeBlock) -> dict[str, Any] | None:
             "compiler_switches": block.compiler_switches,
             "gnat_selection": block.gnat_version if not block.manual_chop else None,
             "tool": tool,
-            "revision": revision,
-            "configuration": {
-                "paths": dict(toolchain_info.TOOLCHAIN_PATH),
-                "defaults": dict(toolchain_info.DEFAULT_VERSION),
-                "versions": {name: list(versions) for name, versions in
-                             toolchain_info.TOOLCHAINS.items()},
-            },
+            "revision": revision(),
+            "configuration": configuration(),
         }
         return json.loads(json.dumps(identity, sort_keys=True))
     except (OSError, TypeError, ValueError):

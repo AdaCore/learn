@@ -25,6 +25,15 @@ The command also maintains a persistent inventory of records produced by
 this document, separate from its current selection. Successful full inputs
 are complete, including documents without supported blocks; targeted or
 failed inputs remain incomplete. Inventory failures make extraction fail.
+Incremental modes use positional source files or directories as scope. The
+command refreshes present documents explicitly named as changed or identified
+as changed since a Git commit. It also refreshes other present sources
+discovered within scope when their retained baseline is missing, incomplete,
+or incompatible. Compatible unchanged documents stay in place. Removed
+sources are cleaned up without entering the new checking selection. Put
+scope before --changed-files and its paths. Incremental modes cannot be
+combined with --code-block-at; --force-extraction refreshes every present
+source discovered in scope.
 """
 
 # The text above is what argparse prints as this command's help
@@ -51,6 +60,7 @@ from . import constants
 from . import extraction_cache
 from . import fmt_utils
 from . import identities
+from . import incremental
 from . import inventory
 from . import toolchain_setup
 
@@ -625,6 +635,10 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
         without invalidation. Extraction creates no successful checking summary.
         See the optional [inventory explanation](../../ARCHITECTURE.md#tracking-sources-across-extractions)
         for full and targeted cleanup and the separate saves.
+        Source-level [extraction_cache.source_provenance()](extraction_cache.py)
+        is saved independently of per-block splitting inputs, including when
+        the document emits no supported block. Incremental selection can use
+        this information to validate a retained empty source.
     """
 
     caller_directory = os.getcwd()
@@ -936,7 +950,8 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
     source_inventory.replace_source(
         rst_file, inventory.digest(raw_content), emitted_records,
         complete=not analysis_error and not bool(code_block_at),
-        partial=bool(code_block_at))
+        partial=bool(code_block_at),
+        extraction=extraction_cache.source_provenance())
 
     if extr_prjs is not None and extracted_projects_list_file is not None:
         extr_prjs.replace_records(rst_file, emitted_records, work_dir)
@@ -953,7 +968,7 @@ if __name__ == "__main__":  # pragma: no cover
     parser = argparse.ArgumentParser(prog='extract-code',
                                      description=__doc__)
     parser.add_argument('rst_files', type=str, nargs="+",
-                        help="The rst file from which to extract doc")
+                        help="Source files; incremental modes also accept directory scope")
     parser.add_argument('--build-dir', '-B', type=str, default=None,
                         help='Dir in which to build code')
     parser.add_argument('--extracted_projects', type=str, default=None,
@@ -966,9 +981,18 @@ if __name__ == "__main__":  # pragma: no cover
     parser.add_argument('--code-block-at', type=int, default=0)
     parser.add_argument('--max-columns', type=int, default=0)
     parser.add_argument('--force-extraction', action='store_true',
-                        help='Split code blocks into source files again instead of reusing cached contents')
+                        help='Split sources again; incremental modes refresh every present source discovered in scope')
+
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--changed-files', nargs='+', metavar='PATH',
+                      help='Changed paths inside scope; place source scope before this option')
+    mode.add_argument('--since-commit', metavar='REV',
+                      help='Select scoped Git changes from REV to the current working tree')
 
     args = parser.parse_args()
+    incremental_mode = args.changed_files is not None or args.since_commit is not None
+    if incremental_mode and args.code_block_at:
+        parser.error('incremental extraction cannot be combined with --code-block-at')
 
     args.rst_files = [os.path.abspath(f) for f in args.rst_files]
 
@@ -994,6 +1018,21 @@ if __name__ == "__main__":  # pragma: no cover
         if verbose:
             print("Build directory is set to: " + build_dir)
 
+    build_dir = os.path.abspath(build_dir)
+    removed_sources: list[str] = []
+    if incremental_mode:
+        try:
+            selection = incremental.select(
+                build_dir, args.rst_files, changed_files=args.changed_files,
+                since_commit=args.since_commit, force=force_extraction)
+        except (OSError, ValueError, TypeError, RuntimeError, RecursionError) as error:
+            fmt_utils.error("Incremental selection", str(error))
+            exit(1)
+        args.rst_files = selection.changed
+        removed_sources = selection.removed
+        for source, reason in selection.reasons.items():
+            print("Incremental extraction: " + source + ": " + reason)
+
     if not os.path.exists(build_dir):
         os.makedirs(build_dir)
 
@@ -1001,13 +1040,21 @@ if __name__ == "__main__":  # pragma: no cover
 
     if extracted_projects is not None:
         try:
-            ProjectsList(records={}).to_json_file(extracted_projects)
+            ProjectsList(records={}, sources={} if incremental_mode else None).to_json_file(
+                extracted_projects)
         except (OSError, ValueError, TypeError) as error:
             fmt_utils.error(extracted_projects, str(error))
             test_error = True
             extracted_projects = None
 
     os.chdir(build_dir)
+
+    for source in removed_sources:
+        try:
+            inventory.Inventory(build_dir).remove_source(source)
+        except (OSError, ValueError, TypeError, RuntimeError) as error:
+            fmt_utils.error(source, str(error))
+            test_error = True
 
     for f in args.rst_files:
         try:

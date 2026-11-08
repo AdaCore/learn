@@ -120,8 +120,10 @@ automatically during provisioning.
 
 ### Using the `compile_blocks.py` script
 
-After the environment is set, running `compile_blocks.py --help` displays the help
-message:
+Run this section's commands from the `frontend/` directory with the Python
+environment activated. The [compile_blocks.py script](frontend/tests/compile_blocks.py)
+uses the package's installed [extract-code and check-code commands](frontend/python/rst_code_example_pipeline/README.md#extract-and-check-an-example).
+Running `compile_blocks.py --help` displays the help message:
 
 ```sh
 python3 tests/compile_blocks.py --help
@@ -164,6 +166,53 @@ python3 tests/compile_blocks.py \
   $(find ../content/courses/intro-to-ada/ -name '*.rst')
 ```
 
+
+#### Incremental extraction
+
+Retain a build directory to extract and check only documents that need an
+update. The wrapper retains it automatically in incremental modes, even
+without `--keep_files`. From `frontend/`, select the course directory as
+scope and compare it with an earlier [Git commit](https://git-scm.com/docs/gitglossary#def_commit):
+
+```sh
+python3 tests/compile_blocks.py \
+  --build-dir test_output \
+  ../content/courses/intro-to-ada \
+  --since-commit HEAD~1
+```
+
+For an explicit changed file instead of a Git comparison, use:
+
+```sh
+python3 tests/compile_blocks.py \
+  --build-dir test_output \
+  ../content/courses/intro-to-ada \
+  --changed-files ../content/courses/intro-to-ada/chapters/imperative_language.rst
+```
+
+Put the source files or directories before `--changed-files` and its path
+list. Paths use your invocation directory; quote any that contain spaces.
+The retained [source inventory](frontend/python/rst_code_example_pipeline/README.md#keep-track-of-extracted-documents)
+is the baseline. Present sources discovered within scope are refreshed
+automatically when their saved baseline is missing, incomplete, or
+incompatible. A first run can therefore establish that baseline.
+Compatible unchanged output stays in place. Refreshed documents are read
+from their beginning, and removed sources are cleaned up without scheduling
+their older records for checking.
+
+Each wrapper run uses a distinct [selection](frontend/python/rst_code_example_pipeline/README.md#save-a-selection-from-extraction)
+filename and checks only the records emitted into it. If extraction fails before writing that selection,
+the wrapper skips checking. Handled extraction failures can still leave
+successfully emitted records to check; either extraction or checking
+failing makes the wrapper fail. Its current selection and retained output
+remain in the build directory after an incremental run.
+
+The two incremental options are mutually exclusive and cannot be combined
+with `--code-block-at`. Add `--force-extraction` to refresh every present
+source discovered in scope and split its blocks again. The package's
+[incremental workflow](frontend/python/rst_code_example_pipeline/README.md#extract-only-documents-that-need-an-update)
+explains Git comparison, scope, baseline validation, and failures before
+selection replacement.
 
 #### Single ReST file
 
