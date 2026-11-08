@@ -986,7 +986,9 @@ class CheckSession:
     metadata. A catalog appearing during that check causes saving to fail, requiring a
     new check against its recorded source relationships.
     """
-    def __init__(self, json_file: str) -> None:
+
+    def __init__(self, json_file: str,
+                 expected_block: blocks.CodeBlock | None = None) -> None:
         """Capture the current catalog identity for a block-info path.
 
         json_file is resolved from the caller's working directory. The constructor uses
@@ -1006,8 +1008,13 @@ class CheckSession:
         if self.catalog is not None:
             if self.token is None:
                 raise catalog.ConflictError("Block is not current in the catalog: " + str(self.path))
-            if digest(self.path.read_bytes()) != self.token["metadata_sha256"]:
+            metadata = self.path.read_bytes()
+            if digest(metadata) != self.token["metadata_sha256"]:
                 raise catalog.ConflictError("Block metadata does not match catalog: " + str(self.path))
+            if expected_block is not None:
+                current = blocks.CodeBlock(**json.loads(metadata))
+                if json.dumps(vars(current), sort_keys=True) != json.dumps(vars(expected_block), sort_keys=True):
+                    raise catalog.ConflictError("Queued block declarations changed: " + str(self.path))
 
     def load(self) -> checks.BlockCheck | None:
         """Return a saved BlockCheck when its overall and recorded phase times are known.

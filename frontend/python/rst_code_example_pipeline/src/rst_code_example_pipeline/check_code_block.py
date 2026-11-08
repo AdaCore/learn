@@ -40,6 +40,7 @@ from . import inventory
 from . import checks
 from . import catalog
 from . import constants
+from . import execution
 from . import fmt_utils
 from . import toolchain_setup
 
@@ -187,7 +188,7 @@ def check_block(block: blocks.CodeBlock,
         if block.prove_it:
             commands.append("gnatprove")
     try:
-        with toolchain_setup.environment(block, tuple(commands)) as env:
+        with execution.check_record(json_file), toolchain_setup.environment(block, tuple(commands)) as env:
             return _check_block(
                 block, json_file, verbose, all_diagnostics, max_columns,
                 force_checks, env,
@@ -334,7 +335,7 @@ def _check_block(block: blocks.CodeBlock,
                     "Wrong language selected for run class '{}'".format(
                         code_class))
 
-    check_session = inventory.CheckSession(json_file)
+    check_session = inventory.CheckSession(json_file, expected_block=block)
     gcc_version, gnat_version, gnat_prove_version, gprbuild_version = set_versions()
     fingerprint = cache.input_fingerprint(block, max_columns, {
         "gcc": gcc_version, "gnat": gnat_version,

@@ -91,7 +91,7 @@ def input_fingerprint(block: blocks.CodeBlock, max_columns: int,
         revision = {
             name: hashlib.sha256((package / name).read_bytes()).hexdigest()
             for name in ("cache.py", "check_code_block.py", "checks.py", "constants.py",
-                         "toolchain_setup.py", "toolchain_info.py", "data/toolchain.ini")
+                         "toolchain_setup.py", "toolchain_info.py", "execution.py", "data/toolchain.ini")
         }
         fingerprint = {
             "schema": 1,
