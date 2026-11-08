@@ -229,7 +229,14 @@ class CodeBlock(Block):
             [identities.source_snapshot()](identities.py). In contrast,
             source_files lists only the files introduced by this block.
 
-    Both attributes default to None so older saved records can still load.
+        extraction (dict, optional): Input information recorded by
+            [SourceCache.prepare()](extraction_cache.py) and saved during
+            extraction. It contains a key and inputs mapping when those inputs
+            could be identified; None means that information is unavailable.
+            This field is excluded from the checking-input fingerprint. A known
+            key does not guarantee that a cache record was written.
+
+    Both occurrence attributes default to None so older saved records can still load.
     A source location distinguishes occurrences. For result reuse,
     [cache.input_fingerprint()](cache.py) describes the checking inputs and
     [cache.can_reuse()](cache.py) compares that identity and validates the
@@ -334,7 +341,8 @@ class CodeBlock(Block):
                  text_hash: str | None = None,
                  text_hash_short: str | None = None,
                  occurrence_id: str | None = None,
-                 effective_sources: dict[str, str] | None = None) -> None:
+                 effective_sources: dict[str, str] | None = None,
+                 extraction: dict[str, Any] | None = None) -> None:
         """Create a block from parsed declarations or a previously saved record.
 
         Supplied optional flags and text digests are retained. When absent,
@@ -350,6 +358,14 @@ class CodeBlock(Block):
                 byte digests of the accumulated sources. None means no source
                 snapshot has been recorded. source_files instead names only
                 the files introduced by this block.
+            extraction (dict[str, Any], optional): Information identifying this
+                block's source-splitting inputs. Expected entries are key,
+                which identifies a cached record, and inputs, which describes
+                the text, options, tools, and implementation used. The value
+                may be None for older records or when the source-splitting
+                inputs could not be identified. The supplied value is retained
+                without validation and is excluded
+                from checking-result reuse decisions.
         """
         self.rst_file = rst_file
         self.line_start = line_start
@@ -411,6 +427,7 @@ class CodeBlock(Block):
         self.project_main_file = project_main_file
         self.occurrence_id = occurrence_id
         self.effective_sources = effective_sources
+        self.extraction = extraction
 
         # Hash of source-code
         str_text = str(self.text).encode("utf-8")

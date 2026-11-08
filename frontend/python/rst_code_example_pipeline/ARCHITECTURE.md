@@ -152,6 +152,71 @@ digest, its source lines may have moved. When the extractor uses an older
 directory, it writes the current block information, including the occurrence
 ID and source snapshot, and replaces its source files as needed.
 
+## Reusing source extraction
+
+Splitting the same block repeatedly can run the same tool on unchanged
+text. The [extraction_cache.SourceCache class](src/rst_code_example_pipeline/extraction_cache.py)
+lets extraction save those results under the build root's
+`.rst_pipeline/extraction` directory. A saved contribution is the ordered
+list of filenames and source contents produced by this block alone. It
+excludes preceding blocks' accumulated sources. The [README](README.md#reuse-source-extraction)
+shows ordinary use and the `--force-extraction` option.
+
+The [extraction_cache.inputs() function](src/rst_code_example_pipeline/extraction_cache.py)
+collects the information that must match before those source contents can
+be reused: the actual block text, language, splitting mode, compiler
+switches, loaded toolchain configuration, and digests of the package files
+that implement parsing, splitting, extraction, and toolchain setup. It reads
+the text itself rather than trusting the saved text-hash fields. For
+compiler-based splitting, it also includes the requested GNAT selection and
+the resolved [gnatchop executable](https://docs.adacore.com/gnat_ugn-docs/html/gnat_ugn/gnat_ugn/the_gnat_compilation_model.html#renaming-files-with-gnatchop)
+path and first version-output line. Manual splitting needs no executable
+version probe. Source location, project, and preceding source contents do
+not affect this identity.
+
+[SourceCache.prepare()](src/rst_code_example_pipeline/extraction_cache.py)
+calculates a key from that information and reads `<key>.json` from the cache.
+It accepts record format version 1, requires matching input information and
+key, and checks a nonempty ordered list of source entries. Each entry must
+have a basename ending in `.adb`, `.ads`, `.c`, or `.h`, text contents, and
+a matching content digest. Missing records or unavailable required input
+information cause fresh splitting. Read or validation errors handled by
+this method produce a warning and also cause fresh splitting. A cache
+directory that resolves outside the build root disables cache reads and
+writes; it does not disable extraction.
+
+A reused contribution still passes through [_source_transaction()](src/rst_code_example_pipeline/extract_projects.py).
+The helper writes the contribution's source contents into the current
+accumulated tree, hashes the resulting files, and installs the tree as
+`latest` before yielding to its caller. That caller, [_analyze_file()](src/rst_code_example_pipeline/extract_projects.py),
+implements `analyze_file()` and writes the active occurrence's source
+directory, generated project files, and block information.
+Reusing a block's own files therefore preserves the earlier declarations
+needed by this particular occurrence. It also restores missing or changed
+extracted source copies. The extractor records the computed key and input
+information, when available, in [CodeBlock.extraction](src/rst_code_example_pipeline/blocks.py).
+That field describes how splitting inputs were identified; it does not say
+that a saved checking result is reusable.
+
+The helper calls [SourceCache.publish()](src/rst_code_example_pipeline/extraction_cache.py)
+after the caller's with statement body completes successfully and before
+the helper's temporary-directory cleanup. For an active block, that body
+has written its sources, generated project files, and block information. An
+inactive predecessor can also supply a successful contribution without
+emitting its own occurrence record. A new contribution is written through
+a temporary file that replaces its cache record; an already reused or
+unkeyed contribution needs no write. The method reports its handled write
+and validation errors as warnings, so those errors do not reject extracted
+output. Publication also precedes the final selection save; a later
+failure does not undo a cache record already written.
+
+`--force-extraction` bypasses loading saved contributions, while still
+identifying the inputs and allowing freshly split contents to be saved.
+The checking commands' [`--force` option](README.md#reuse-check-results)
+controls reuse of checking results separately. Their [input fingerprint](#identifying-the-inputs-to-a-check)
+excludes `CodeBlock.extraction` and continues to include the actual source
+contents and recorded accumulated-source digests.
+
 ## Handling extraction failures
 
 For a failed block, restoring accumulated sources and removing saved
@@ -172,8 +237,9 @@ is a [context manager](https://docs.python.org/3/library/contextlib.html#context
 Its caller uses a with statement: the helper prepares sources before the
 body runs and handles recovery if the body raises an error. It backs up the
 project's accumulated `latest` directory and prepares a temporary copy with
-the block's source changes. Splitting must produce at least one file, and
-each output filename must contain no directory components. After writing
+the block's source changes. The helper obtains this block's source contents
+from the extraction cache or by splitting again. The result must contain at
+least one file, and each output filename must contain no directory components. After writing
 and hashing those files, the helper installs the prepared tree as `latest`.
 While that tree is installed, the caller writes the occurrence's source
 directory, generated project files, and block information. Only after the
@@ -240,9 +306,10 @@ loads each record and confirms that its stored source filename matches the
 source named in the selection. Invalid references are reported while valid
 references can still be returned for checking.
 
-An empty mapping explicitly selects no records. When no `records` mapping
-is supplied, an older selection instead scans its named project directories. Without a
-selection file argument, the checking command searches the build directory
+An empty mapping explicitly selects no records. When an older selection
+has no `records` mapping, the checking command instead scans the project
+directories named in that selection. Without a selection file argument, the
+checking command searches the build directory
 for all stored block records. The selected paths determine the records to
 consider; `check_projects()` still skips records marked inactive.
 
@@ -337,7 +404,8 @@ includes:
 
 - The `CodeBlock` fields, including the recorded source digests in
   `effective_sources`. The original document path, source line numbers, active
-  state, and `occurrence_id` are excluded.
+  state, and `occurrence_id` are excluded. [CodeBlock.extraction](src/rst_code_example_pipeline/blocks.py),
+  which records the block's source-splitting inputs, is excluded too.
 - The contents of the block's named source and project files, plus regular
   files in the current directory ending in `.adb`, `.ads`, `.c`, `.h`, `.gpr`,
   or `.adc`. This also covers accumulated sources from earlier blocks.
