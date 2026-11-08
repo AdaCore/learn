@@ -19,10 +19,13 @@ The package provides three commands:
 ## Set up the tools
 
 You need [Python](https://www.python.org/) 3.10 or later on a Unix-like system
-with the [fcntl module](https://docs.python.org/3/library/fcntl.html) and a shell
-that can run these commands. The catalog uses fcntl.flock to coordinate local
-writers. From this package's root directory, install it in [editable
-mode](https://pip.pypa.io/en/stable/topics/local-project-installs/) so changes to its source remain available to the installed commands:
+with [fcntl.flock](https://docs.python.org/3/library/fcntl.html#fcntl.flock), the
+[O_DIRECTORY and O_NOFOLLOW file-opening flags](https://docs.python.org/3/library/os.html#os.O_DIRECTORY),
+and a shell that can run these commands. The catalog and per-example checking
+locks use flock to coordinate local processes. From this package's root
+directory, install it in [editable
+mode](https://pip.pypa.io/en/stable/topics/local-project-installs/) so changes
+to its source remain available to the installed commands:
 
 ```sh
 python3 -m pip install -e .
@@ -35,15 +38,17 @@ for compilation and splitting examples into source files,
 for building and cleanup, and
 [GNATprove](https://docs.adacore.com/spark2014-docs/html/ug/en/gnatprove.html)
 for proof and cleanup. Put their executable directories on
-[PATH](https://www.gnu.org/software/bash/manual/html_node/Command-Search-and-Execution.html).
+[PATH](https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap08.html#tag_08_03).
 C examples use [GCC](https://gcc.gnu.org/) for compilation.
 
 Review the bundled [toolchain.ini](src/rst_code_example_pipeline/data/toolchain.ini)
 before running the commands. It gives the toolchain installation directories
-and default versions. The commands create and clear links in its `selected`
-directory, so the user running them needs permission to write there. When
-examples request a specific installed tool version, the corresponding
-`selected` executable directory must precede the default tools on `PATH`.
+and default versions. The commands prepare temporary subprocess variables and
+links to the chosen executables, then remove those links afterward. They do not
+change shared `selected` links or your shell's `PATH`. Explicitly requested
+versions must provide all commands in their tool family under the configured
+installation directory. Default commands can fall back to the remaining inherited
+`PATH` when the configured command is unavailable.
 The [toolchain setup explanation](ARCHITECTURE.md#toolchain-setup) describes
 this relationship.
 
@@ -167,6 +172,46 @@ the selected block's project. It saves only the selected block's record in
 this command's selection. Passing that selection to `check-code` therefore
 checks only that example, even if other extracted examples remain in the
 build directory.
+
+## Check several examples in parallel
+
+When a build directory contains several examples, use `--jobs N` or `-j N`
+with `check-code` to check independent examples concurrently:
+
+```sh
+check-code --build-dir test_output --jobs 4
+```
+
+The count must be a positive integer. The default, `1`, checks examples in
+the calling process. A larger count uses up to that many separate Python
+worker processes. Extraction still runs separately. Development tools can
+start additional processes or threads, so this count limits checking
+workers rather than all activity on the machine.
+
+The command orders examples by project and resolved metadata path, considering
+each path once. In parallel mode it collects each example's standard output
+and error separately, then prints the results in that order. Messages can
+therefore appear after the underlying tool has finished. The original
+interleaving between standard output and error is lost.
+
+A failed example still fails the command. Discovery errors, exceptions in a
+worker, and missing worker results also fail it and prevent the final
+selection refresh. If a check completes and reports failure, `check-code` can
+still update the selection's checking summary with that outcome. If a worker
+process exits unexpectedly, the pool can leave examples unchecked; completed
+results remain saved.
+
+Both checking commands use a persistent lock at `.rst_pipeline/check.lock`
+below each example's metadata directory. This lets independent commands wait
+for another check of the same example before loading results or running tools.
+Keep the lock file in place while checking processes may use it. The lock does
+not coordinate extraction with checking, and waiting has no overall deadline.
+If the parent is interrupted, pool shutdown can wait for running workers. Abrupt
+worker death can leave external tools running after releasing the lock. The
+pipeline does not guarantee safe automatic retry or restoration of changed
+files. The
+[parallel-checking explanation](ARCHITECTURE.md#checking-independent-examples-in-parallel)
+describes the parent, worker, and lock responsibilities.
 
 ## Keep track of extracted documents
 

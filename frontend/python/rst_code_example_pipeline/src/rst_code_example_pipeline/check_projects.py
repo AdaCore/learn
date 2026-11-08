@@ -7,11 +7,11 @@ and run their requested checks. An existing SQLite catalog identifies the
 current records for each source document.
 
 Without one, the command can import legacy inventory and readable older block
-records before checking. Previously unknown sources inferred from those
-records get incomplete entries; invalid older metadata is recorded as a
-discovery error. Import creates a catalog only if at least one current record
-or discovery error exists. An explicit empty record selection skips this
-import, checks nothing, and creates no catalog.
+records before checking. Previously unknown sources inferred from those records
+get incomplete entries; invalid older metadata is recorded as a discovery
+error. Import creates a catalog only if at least one current record or
+discovery error exists. An explicit empty record selection skips this import,
+checks nothing, and creates no catalog.
 
 A selection with record paths limits discovery to those exact paths; otherwise
 project names or all current catalog records determine the scope. Before a
@@ -19,8 +19,8 @@ catalog exists, directory scanning remains the fallback. Catalog errors are
 reported without a fallback scan.
 
 The command rejects outside-root paths and checks selected source names.
-Enriched selections also require the actual metadata bytes to match their
-saved digest. Inactive blocks are skipped.
+Enriched selections also require the actual metadata bytes to match their saved
+digest. Inactive blocks are skipped.
 
 check_block() uses CheckSession to load and save full checking results; the
 catalog commits a result and summary together before exporting JSON. Discovery
@@ -28,13 +28,25 @@ errors, publication failures, and failed checks make the command fail;
 unhandled errors can also terminate it.
 
 After checking, the command refreshes a nonempty enriched selection from
-inventory if discovery reported no skipped paths and no per-block exception
-was handled. Reused results keep their original checking times.
+inventory if discovery reported no skipped paths and no per-block exception was
+handled. Reused results keep their original checking times.
+
+Use --jobs or -j with a positive integer to check independent examples in
+separate spawned Python processes; the default 1 checks inline. The command
+deduplicates resolved metadata paths and orders work by project and path. It
+buffers each parallel task's standard output and error separately, then prints
+results in work order. Worker failures and unavailable results make the command
+fail and suppress selection refresh. If the parent is interrupted, pool
+shutdown can wait for running tasks; completed results remain saved.
 """
 
 import argparse
 import os
 import glob
+from collections import Counter
+from concurrent.futures import Future, ProcessPoolExecutor
+import multiprocessing
+import sys
 from pathlib import Path
 
 from . import blocks
@@ -44,7 +56,7 @@ from . import extract_projects
 from . import fmt_utils
 from . import identities
 from . import inventory
-from . import toolchain_setup
+from . import workers
 
 verbose: bool = False
 all_diagnostics: bool = False
@@ -166,24 +178,27 @@ def get_projects(build_dir: str, projects_list_file: str | None = None,
         dict: Project names mapped to lists of (CodeBlock, absolute record path) pairs.
         Valid records can be returned alongside reported errors.
 
-    A records selection supplies literal paths resolved inside build_dir, with repeated
-    resolved paths considered once. Sources must match the selection. When the selection
-    includes descriptions in its sources mapping, the expected row is looked up under
-    the supplied reference before normalization; actual metadata bytes must match its
-    metadata_sha256. Conflicting source or enriched rows for the same resolved path are
-    reported. An empty records mapping returns no blocks without initializing a catalog.
+    A records selection supplies literal paths resolved inside build_dir, with
+    repeated resolved paths considered once. Sources must match the selection.
+    When the selection includes descriptions in its sources mapping, the
+    expected row is looked up under the supplied reference before
+    normalization; actual metadata bytes must match its metadata_sha256.
+    Conflicting source or enriched rows for the same resolved path are
+    reported. An empty records mapping returns no blocks without initializing a
+    catalog.
 
-    Before loading requested exact paths or searching all records or selected projects,
-    the function calls [Inventory.adopt_legacy()](inventory.py). That helper creates a
-    missing catalog only if at least one current legacy record or discovery error
-    exists. An explicit empty records selection skips the call. Once a catalog exists,
-    explicit records must be current and belong to the selected source. A project-only
-    selection queries current records below those projects; no selection queries all
-    current records. These latter two routes also compare actual metadata with catalog
-    digests and report stored discovery errors. An explicit selection uses its own
-    enriched digests, if any; [CheckSession](inventory.py) separately verifies catalog
-    metadata for checks that are not skipped by a no-check declaration. If no catalog
-    was established, project/all discovery uses directory scanning.
+    Before loading requested exact paths or searching all records or selected
+    projects, the function calls [Inventory.adopt_legacy()](inventory.py). That
+    helper creates a missing catalog only if at least one current legacy record
+    or discovery error exists. An explicit empty records selection skips the
+    call. Once a catalog exists, explicit records must be current and belong to
+    the selected source. A project-only selection queries current records below
+    those projects; no selection queries all current records. These latter two
+    routes also compare actual metadata with catalog digests and report stored
+    discovery errors. An explicit selection uses its own enriched digests, if
+    any; [CheckSession](inventory.py) separately verifies catalog metadata for
+    checks that are not skipped by a no-check declaration. If no catalog was
+    established, project/all discovery uses directory scanning.
 
     Note:
         The function first constructs Inventory with an empty source scope, checking
@@ -193,12 +208,11 @@ def get_projects(build_dir: str, projects_list_file: str | None = None,
         handled state, selection, and catalog operations and returns no records for
         those failures. It never substitutes a directory scan after a catalog error. A
         missing or nonregular explicit selection is an error. Other failures, including
-        missing expected mapping keys, can propagate. Normal return leaves cwd at
-        build_dir and does not reset tools.
+        missing expected mapping keys, can propagate. Normal return leaves cwd at build_dir. Discovery prepares no tool environment.
 
         The optional source-checkout [selection
-        explanation](../../ARCHITECTURE.md#selecting-records-for-checking) describes the
-        formats and discovery routes.
+        explanation](../../ARCHITECTURE.md#selecting-records-for-checking)
+        describes the formats and discovery routes.
     """
     json_files_regex_list: list[str] = list()
     catalog_projects: list[str] | None = None
@@ -309,6 +323,15 @@ def get_projects(build_dir: str, projects_list_file: str | None = None,
 
 
 def check_block(block: blocks.CodeBlock, json_file: str) -> bool:
+    """Call the public checking API with this module's current options.
+
+    block is a [CodeBlock](blocks.py) and json_file identifies its metadata.
+    The function passes this module's verbosity, diagnostics, column limit, and
+    force settings to [check_code_block.check_block()](check_code_block.py),
+    then returns that API's True-means-error flag. Exceptions propagate.
+    [check_projects()](check_projects.py) uses this helper for jobs=1; parallel
+    work uses [workers.check_record()](workers.py) with copied options.
+    """
     has_error = check_code_block.check_block(
         block, json_file, verbose, all_diagnostics, max_columns,
         force_checks)
@@ -316,99 +339,149 @@ def check_block(block: blocks.CodeBlock, json_file: str) -> bool:
     return has_error
 
 
-def check_projects(build_dir: str, projects_list_file: str | None = None) -> bool:
-    """Check active discovered blocks and return whether the run had an error.
+def check_projects(build_dir: str, projects_list_file: str | None = None,
+                   jobs: int = 1) -> bool:
+    """Check active selected blocks and return whether any part of the run failed.
 
     Args:
-        build_dir (str): Directory containing extracted examples.
+        build_dir (str): Root containing extracted examples and optional catalog state.
         projects_list_file (str, optional): Selection passed to
-            [get_projects()](check_projects.py), or None for all current records
-            (with directory scanning only before a catalog exists).
+            [get_projects()](check_projects.py). Relative paths use build_dir.
+            None selects all current catalog records, with directory scanning
+            only before a catalog is established.
+        jobs (int): Positive worker count, defaulting to 1. Booleans, nonintegers,
+            and values below one raise ValueError before discovery.
+
+    The function discovers blocks, skips inactive entries, resolves metadata
+    paths, and considers each resulting path once. It orders work by project
+    and resolved path. jobs=1 calls this module's
+    [check_block()](check_projects.py) inline with current options. Larger
+    counts use a
+    [ProcessPoolExecutor](https://docs.python.org/3/library/concurrent.futures.html#concurrent.futures.ProcessPoolExecutor)
+    with the [spawn start
+    method](https://docs.python.org/3/library/multiprocessing.html#contexts-and-start-methods),
+    passing copied flags, reuse policy, and toolchain configuration to
+    [workers.check_record()](workers.py). Python callers must use a safely
+    importable main module, normally with an if __name__ == "__main__" entry
+    guard.
 
     Returns:
-        bool: True if discovery reports invalid state or skipped records, an
-        active block check fails, a handled check/recording exception occurs,
-        or the final selection refresh fails. False otherwise, including when
-        no active blocks are found. [check_code_block.check_block()](check_code_block.py)
-        performs each active block's checks.
+        bool: True for discovery errors, failed checks, handled checking/publication
+        exceptions, unavailable worker results, or failed selection refresh. False
+        otherwise, including when there is no active work. The parent inspects every
+        submitted future and emits separately buffered stdout/stderr in work order.
+        That output may be delayed; original cross-stream interleaving is not retained.
 
-    Note:
-        The function reports OSError, ValueError, and TypeError while checking
-        a block or publishing/exporting its result, then attempts later blocks.
-        After each attempt it restores the entry working directory and resets
-        selected-tool links. Cleanup failures and other exceptions propagate;
-        discovery errors can also propagate before directory restoration.
+    In inline mode the function reports OSError, ValueError, and TypeError from
+    a block check and attempts later blocks. In parallel mode it records
+    submission errors and reports errors returned or raised by each future.
+    When a worker catches Exception, SystemExit, or KeyboardInterrupt, it sets
+    CheckResult.storage_error. These failures and discovery skips prevent the
+    final selection refresh. If a check returns a failure result, the function
+    can still refresh a nonempty enriched selection with that actual summary.
+    Older unenriched and empty selections are not refreshed. Handled
+    refresh/write failures make the return value True; the selection write
+    remains separate from catalog commits and JSON exports.
 
-        After all checks, a nonempty selection with sources and records is
-        refreshed from inventory and written only if discovery reported no
-        skipped paths and no per-block exception was handled. A failed checking
-        status alone does not prevent this refresh. Empty or older unenriched
-        selections are not refreshed. The same three exception types during
-        refresh or writing are reported and make the result True. That selection write is separate from catalog commits and JSON exports;
-        it can leave a partial selection. A catalog result can already have committed
-        when a later export or selection write fails.
-        The entry working directory is restored on normal return.
+    The function restores its entry cwd in a finally clause, including when
+    discovery raises. If that restoration fails, its error can replace an
+    earlier exception. Discovery, configuration, pool setup or shutdown, and
+    unhandled checking errors can propagate. Parent KeyboardInterrupt also
+    propagates; pool shutdown may wait for running work. A broken pool can
+    leave examples unchecked. Completed publications remain, and external-tool
+    termination or rollback of all filesystem changes is not guaranteed. See
+    the optional source-checkout [parallel
+    explanation](../../ARCHITECTURE.md#checking-independent-examples-in-parallel).
     """
 
-    check_error = False
-
+    if type(jobs) is not int or jobs < 1:
+        raise ValueError("jobs must be a positive integer")
     work_dir = os.getcwd()
-
-    # Every skip above describes a block that was not checked -- one whose
-    # info file could not be read, and one that names no project.  Reporting
-    # either and then exiting 0 would claim a clean run over an example
-    # nothing looked at.
+    build_root = Path(build_dir).resolve()
     skipped: list[str] = []
+    check_error = inventory_error = False
+    try:
+        projects = get_projects(str(build_root), projects_list_file, skipped)
+        check_error = bool(skipped)
+        seen: set[str] = set()
+        work: list[tuple[str, blocks.CodeBlock, str]] = []
+        for project in sorted(projects):
+            for block, json_file in sorted(projects[project], key=lambda item: str(Path(item[1]).resolve())):
+                if not block.active:
+                    continue
+                path = str(Path(json_file).resolve())
+                if path not in seen:
+                    seen.add(path)
+                    work.append((project, block, path))
+        counts = Counter(project for project, _, _ in work)
+        previous_project: str | None = None
 
-    projects = get_projects(build_dir, projects_list_file, skipped)
-
-    if skipped:
-        check_error = True
-    inventory_error = False
-
-    for project in projects:
-
-        if verbose:
-            print(fmt_utils.header("Checking project {}".format(project)))
-            print("Number of code blocks: {}".format(len(projects[project])))
-
-        for block, json_file in projects[project]:
-
-            if not block.active:
-                continue
-
-            os.chdir(work_dir)  # change to work directory using absolute path
-
-            try:
-                has_error = check_block(block, json_file)
-            except (OSError, ValueError, TypeError) as error:
-                fmt_utils.error(json_file, str(error))
-                inventory_error = True
-                has_error = True
-            finally:
-                os.chdir(work_dir)
-                toolchain_setup.reset_toolchain()
-
-            if has_error:
-                check_error = True
+        def announce(project: str) -> None:
+            nonlocal previous_project
+            if verbose and previous_project != project:
+                print(fmt_utils.header("Checking project {}".format(project)))
+                print("Number of code blocks: {}".format(counts[project]))
+            previous_project = project
 
         os.chdir(work_dir)
-
-    os.chdir(work_dir)
-    if projects_list_file is not None and not skipped and not inventory_error:
-        selection_path = Path(projects_list_file)
-        if not selection_path.is_absolute():
-            selection_path = Path(build_dir).resolve() / selection_path
-        try:
-            selection = extract_projects.ProjectsList.from_json_file(str(selection_path))
-            if (selection is not None and selection.sources is not None and
-                    selection.records is not None and any(selection.records.values())):
-                selection.refresh_inventory(str(Path(build_dir).resolve()))
-                selection.to_json_file(str(selection_path))
-        except (OSError, ValueError, TypeError) as error:
-            fmt_utils.error(str(selection_path), str(error))
-            check_error = True
-    return check_error
+        if jobs == 1:
+            for project, block, json_file in work:
+                announce(project)
+                try:
+                    check_error = check_block(block, json_file) or check_error
+                except (OSError, ValueError, TypeError) as error:
+                    fmt_utils.error(json_file, str(error))
+                    check_error = inventory_error = True
+                finally:
+                    os.chdir(work_dir)
+        elif work:
+            options = workers.capture_options(verbose, all_diagnostics, max_columns,
+                                              force_checks, check_code_block.LOOK_FOR_PREVIOUS_CHECKS)
+            futures: list[tuple[str, str, Future[workers.CheckResult] | BaseException]] = []
+            with ProcessPoolExecutor(max_workers=jobs,
+                                     mp_context=multiprocessing.get_context("spawn")) as executor:
+                for project, block, json_file in work:
+                    try:
+                        future = executor.submit(workers.check_record, block, json_file, options)
+                        futures.append((project, json_file, future))
+                    except Exception as error:
+                        futures.append((project, json_file, error))
+                for project, json_file, future in futures:
+                    announce(project)
+                    try:
+                        if isinstance(future, BaseException):
+                            error = future
+                        else:
+                            error = future.exception()
+                        if error is not None:
+                            fmt_utils.error(json_file, type(error).__name__ + ": " + str(error))
+                            check_error = inventory_error = True
+                            continue
+                        assert not isinstance(future, BaseException)
+                        result = future.result()
+                        sys.stdout.write(result.stdout)
+                        sys.stderr.write(result.stderr)
+                        check_error = result.has_error or check_error
+                        inventory_error = result.storage_error or inventory_error
+                    except Exception as error:
+                        fmt_utils.error(json_file, type(error).__name__ + ": " + str(error))
+                        check_error = inventory_error = True
+        if projects_list_file is not None and not skipped and not inventory_error:
+            selection_path = Path(projects_list_file)
+            if not selection_path.is_absolute():
+                selection_path = build_root / selection_path
+            try:
+                selection = extract_projects.ProjectsList.from_json_file(str(selection_path))
+                if (selection is not None and selection.sources is not None and
+                        selection.records is not None and any(selection.records.values())):
+                    selection.refresh_inventory(str(build_root))
+                    selection.to_json_file(str(selection_path))
+            except (OSError, ValueError, TypeError) as error:
+                fmt_utils.error(str(selection_path), str(error))
+                check_error = True
+        return check_error
+    finally:
+        os.chdir(work_dir)
 
 
 if __name__ == "__main__":  # pragma: no cover
@@ -428,6 +501,8 @@ if __name__ == "__main__":  # pragma: no cover
                         help='Show more information')
     parser.add_argument('--all-diagnostics', '-A', action='store_true')
     parser.add_argument('--max-columns', type=int, default=0)
+    parser.add_argument('--jobs', '-j', type=workers.positive_jobs, default=1,
+                        help='Positive block worker count; 1 checks inline (default: 1)')
     parser.add_argument('--force', '-f', action='store_true',
                         help="Force checks even if previous check exists.")
 
@@ -456,7 +531,7 @@ if __name__ == "__main__":  # pragma: no cover
         if verbose:
             print("Build directory is set to: " + build_dir)
 
-    test_error = check_projects(build_dir, extracted_projects)
+    test_error = check_projects(build_dir, extracted_projects, jobs=args.jobs)
 
     if test_error:
         fmt_utils.simple_error("TEST ERROR")

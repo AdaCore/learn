@@ -3,14 +3,14 @@
 """Extract and check documentation code examples using the installed commands.
 
 This repository's wrapper runs extract-code followed by check-code. Block
-declarations choose syntax, build, run, and proof checks. Ordinary full
-runs remove the build directory before and after work unless --keep_files
-is supplied. Incremental modes retain it automatically and use positional
-files or directories as source scope. Put scope before --changed-files and
-its path list, or use --since-commit to compare a Git commit with the current
-working tree. Present sources discovered in scope are also refreshed when
-their saved baseline is missing, incomplete, or incompatible, even if no
-change hint names them.
+declarations choose syntax, build, run, and proof checks. Ordinary full runs
+remove the build directory before and after work unless --keep_files is
+supplied. Incremental modes retain it automatically and use positional files or
+directories as source scope. Put scope before --changed-files and its path
+list, or use --since-commit to compare a Git commit with the current working
+tree. Present sources discovered in scope are also refreshed when their saved
+baseline is missing, incomplete, or incompatible, even if no change hint names
+them.
 
 Each run passes a distinct selection filename to extraction. If extraction
 creates that file, the wrapper checks only the records listed in it.
@@ -18,8 +18,13 @@ Successfully emitted records can still be checked after handled extraction
 errors. If extraction creates no selection file, the wrapper skips checking.
 Either subprocess failing makes the wrapper exit with status 1. Incremental
 modes cannot be combined with --code-block-at. --force-extraction refreshes
-every present source discovered in scope and splits its blocks again. Argument lists
-preserve paths containing spaces.
+every present source discovered in scope and splits its blocks again. Argument
+lists preserve paths containing spaces.
+
+--jobs or -j supplies a positive checking worker count, defaulting to 1. The
+wrapper forwards it to check-code after extraction. Parallel checking buffers
+each example's standard output and error separately and reports results in
+project/record order, rather than completion order.
 """
 
 import argparse
@@ -30,6 +35,7 @@ from uuid import uuid4
 from datetime import datetime
 
 import rst_code_example_pipeline.fmt_utils as fmt_utils
+from rst_code_example_pipeline.workers import positive_jobs
 
 EXTRACTED_PROJECTS_JSON = "extracted_projects_TIMESTAMP.json"
 USE_TIMESTAMP = True
@@ -55,6 +61,8 @@ if __name__ == "__main__":
     parser.add_argument('--all-diagnostics', '-A', action='store_true')
     parser.add_argument('--code-block-at', type=int, default=0)
     parser.add_argument('--max-columns', type=int, default=0)
+    parser.add_argument('--jobs', '-j', type=positive_jobs, default=1,
+                        help='Positive checking worker count; default: 1')
 
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--changed-files', nargs='+', metavar='PATH',
@@ -118,6 +126,8 @@ if __name__ == "__main__":
         if RUN_PROJECT_CHECK and os.path.isfile(extracted_projects_json):
             cmd_check_projects = ["check-code", "--extracted_projects",
                                   extracted_projects_json]
+            if args.jobs != 1:
+                cmd_check_projects.extend(["--jobs", str(args.jobs)])
             if args.verbose:
                 cmd_check_projects.append("--verbose")
             if args.all_diagnostics:

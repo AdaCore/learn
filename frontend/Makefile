@@ -192,6 +192,7 @@ test_content: test_content_courses                                             #
 			-x "*extracted_projects*.json" \
 			-x "*block_checks*.json" \
 			-x ".rst_pipeline/*" \
+			-x "*/.rst_pipeline/*" \
 			-x "*/gnatprove/*" \
 			-x "*.log" -x "*/latest*"
 	@mkdir -p $(BUILDDIR)/zip
