@@ -4,6 +4,9 @@ import os
 import re
 import shutil
 import subprocess
+from collections.abc import Mapping
+
+from . import toolchain_setup
 import tempfile
 from typing import List, Optional
 
@@ -93,7 +96,8 @@ def cheapo_gnatchop(lines: List[str]) -> List[Resource]:
     return results
 
 
-def real_gnatchop(lines: List[str], compiler_switches: Optional[List[str]] = None) -> List[Resource]:
+def real_gnatchop(lines: List[str], compiler_switches: Optional[List[str]] = None,
+                  env: Mapping[str, str] | None = None) -> List[Resource]:
     """Uses gnatchop to chop the text into files
 
     Args:
@@ -123,7 +127,12 @@ def real_gnatchop(lines: List[str], compiler_switches: Optional[List[str]] = Non
                 if "gnat" in sw:
                     cmd.append(sw)
             cmd.append(gnatchop_file)
-        output = subprocess.check_output(cmd, cwd=wd)
+        if env is not None:
+            executable = toolchain_setup.executable("gnatchop", env)
+            if executable is None:
+                raise FileNotFoundError("Tool is unavailable: gnatchop")
+            cmd[0] = executable
+        output = subprocess.check_output(cmd, cwd=wd, env=env)
         files = [os.path.join(wd, f.decode("utf-8").strip()) for f in output.splitlines()
                  if not f.startswith(b'splitting ')]
         os.remove(gnatchop_file)

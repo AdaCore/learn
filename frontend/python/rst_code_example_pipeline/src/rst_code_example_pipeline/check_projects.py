@@ -44,7 +44,6 @@ from . import extract_projects
 from . import fmt_utils
 from . import identities
 from . import inventory
-from . import toolchain_setup
 
 verbose: bool = False
 all_diagnostics: bool = False
@@ -387,7 +386,6 @@ def check_projects(build_dir: str, projects_list_file: str | None = None) -> boo
                 has_error = True
             finally:
                 os.chdir(work_dir)
-                toolchain_setup.reset_toolchain()
 
             if has_error:
                 check_error = True

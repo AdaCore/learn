@@ -58,7 +58,7 @@ import os
 import shutil
 import json
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 import tempfile
 
@@ -493,9 +493,13 @@ def _source_transaction(block: blocks.CodeBlock, project_dir: Path,
         else:
             stage.mkdir()
         split = block.text.splitlines()
-        contribution = source_cache.prepare(
-            block, lambda: (manual_chop(split) if block.manual_chop else
-                            real_gnatchop(split, block.compiler_switches)))
+        context = (nullcontext(None) if block.manual_chop else
+                   toolchain_setup.environment(block, ("gnatchop",)))
+        with context as env:
+            contribution = source_cache.prepare(
+                block, lambda: (manual_chop(split) if block.manual_chop else
+                                real_gnatchop(split, block.compiler_switches, env=env)),
+                **({"env": env} if env is not None else {}))
         source_files = contribution.sources
         block.extraction = contribution.provenance
         if not source_files:
@@ -797,7 +801,6 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                 break
             if isinstance(block, blocks.ConfigBlock):  # pragma: no cover
                 current_config.update(block)
-                toolchain_setup.reset_toolchain()
                 continue
 
             block.occurrence_id = identities.occurrence_id(block, i)
@@ -901,7 +904,6 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                 return project_block_dir, ref_block
 
             try:
-                toolchain_setup.set_toolchain(block)
                 if not block.no_check and not block.syntax_only:
                     if block.prove_it and block.language != "ada":
                         raise ValueError("Wrong language selected for prove button")
@@ -953,7 +955,6 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                 print("Error while updating code for the block, continuing with next one!")
             finally:
                 os.chdir(work_dir)
-                toolchain_setup.reset_toolchain()
 
         os.chdir(work_dir)
         if not code_block_at:

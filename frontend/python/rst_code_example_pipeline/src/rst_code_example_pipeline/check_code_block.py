@@ -71,75 +71,157 @@ def check_block(block: blocks.CodeBlock,
                 verbose: bool = verbose,
                 all_diagnostics: bool = all_diagnostics,
                 max_columns: int = max_columns,
-                force_checks: bool = force_checks) -> bool:
+                force_checks: bool = force_checks,
+                reuse_previous: bool | None = None) -> bool:
     """Run the checks declared by one extracted code block and report errors.
 
-    The [block description](blocks.py) determines which checks to run.
-    If the block has a no-check declaration, this function returns without
-    invoking tools or saving a result, even when ``force_checks`` is True.
-    Otherwise, [inventory.CheckSession](inventory.py) captures the current catalog
-    record before this function collects tool versions and an input digest.
-    [cache.can_reuse()](cache.py) decides whether a loaded result can supply the
-    outcome. A compatible saved failure makes this function return True. No result,
-    unknown saved times, incompatible or incomplete results, or an unavailable input
-    digest cause fresh checks. Catalog errors propagate rather than falling back to
-    JSON; handled errors while loading standalone JSON instead permit fresh checks.
+    The [block description](blocks.py) determines which checks to run. If the block
+    has a no-check declaration, this function returns without invoking tools or
+    saving a result, even when ``force_checks`` is True. Otherwise, the function
+    obtains a temporary subprocess environment from
+    [toolchain_setup.environment()](toolchain_setup.py) and delegates checking to
+    [_check_block()](check_code_block.py). Before capturing the current catalog
+    record with [inventory.CheckSession](inventory.py), the helper reports run
+    classes naming another language. It carries these errors into the returned flag
+    even when it reuses a result or returns after syntax-only checking. It then
+    collects tool versions and an input digest. [cache.can_reuse()](cache.py)
+    decides whether a loaded result can supply the outcome. A compatible saved
+    failure makes this function return True. No result, unknown saved times,
+    incompatible or incomplete results, or an unavailable input digest cause fresh
+    checks. Catalog errors propagate rather than falling back to JSON; handled
+    errors while loading standalone JSON instead permit fresh checks.
 
-    Before considering reuse or running fresh checks, this function reports
-    run classes naming another language. These errors affect the returned flag
-    even when it reuses a result or returns after syntax-only checking.
-
-    Fresh checks start with syntax checking unless ``nosyntax-check`` is
-    declared. For Ada and C, this function invokes a compiler. For other
-    languages, it records that phase without invoking a compiler. If
-    ``ada-syntax-only`` is declared, this function returns after this step.
-    A requested build follows even if syntax checking failed, but execution
-    requires a successful build with no preceding syntax error. A build that
-    fails as expected also prevents execution. Proof checking is independent
-    of the build. Finally, this function checks for unmet expected failures and missing
-    required buttons. That final declaration phase also includes the
-    wrong-language errors already reported.
+    Fresh checks start with syntax checking unless ``nosyntax-check`` is declared.
+    For Ada and C, this function invokes a compiler. For other languages, it records
+    that phase without invoking a compiler. If ``ada-syntax-only`` is declared, this
+    function returns after this step. A requested build follows even if syntax
+    checking failed, but execution requires a successful build with no preceding
+    syntax error. A build that fails as expected also prevents execution. Proof
+    checking is independent of the build. Finally, the helper checks for unmet
+    expected failures and missing required buttons. That final declaration phase
+    also includes any wrong-language errors already reported before the session was
+    opened.
 
     Args:
-        block (blocks.CodeBlock): The example's declarations and extracted
-            source filenames.
-        json_file (str): Path to its ``block_info.json`` file. Its directory
-            must contain the extracted files. The complete path also identifies
-            the metadata bound to the [CheckSession](inventory.py).
+        block (blocks.CodeBlock): The example's declarations and extracted source
+            filenames.
+        json_file (str): Path to its ``block_info.json`` file. Its directory must
+            contain the extracted files. The complete path also identifies the
+            metadata bound to the [CheckSession](inventory.py).
         verbose (bool): Print commands, tool versions and paths, and progress.
-        all_diagnostics (bool): Print the collected compiler diagnostics at the
-            end of a fresh check that continues beyond syntax-only checking,
-            in addition to reports made for individual failures.
-        max_columns (int): Ada syntax-check line-length limit; zero disables
-            the limit. C syntax checking does not use this option.
-        force_checks (bool): Run fresh checks instead of reusing a saved
-            result. No-check declarations still skip the example.
+        all_diagnostics (bool): Print the collected compiler diagnostics at the end
+            of a fresh check that continues beyond syntax-only checking, in addition
+            to reports made for individual failures.
+        max_columns (int): Ada syntax-check line-length limit; zero disables the
+            limit. C syntax checking does not use this option.
+        force_checks (bool): Run fresh checks instead of reusing a saved result.
+            No-check declarations still skip the example.
+        reuse_previous (bool, optional): Permit loading a previous result when True.
+            False skips loading even when force_checks is False. None uses this
+            module's LOOK_FOR_PREVIOUS_CHECKS setting. force_checks still prevents
+            reuse when loading is permitted. Fresh results are saved regardless of
+            this option.
 
     Returns:
-        bool: True when a check or declaration fails, including a reused
-        failure; False when the block passes or is skipped. This is an error
-        flag, which callers combine across examples.
+        bool: True when a check or declaration fails, including a reused failure;
+        False when the block passes or is skipped. This is an error flag, which
+        callers combine across examples.
 
     Note:
-        Changes the process working directory to the directory containing
-        ``json_file`` and does not restore it. Toolchain selection is also
-        changed. This function does not reset it when skipping a block, reusing
-        a result, or returning after syntax-only checking.
+        For a no-check block, the function returns before preparing tools or
+        changing cwd. Otherwise, it resolves json_file from the caller's directory
+        and restores that directory in a finally clause, including on a reused
+        result, syntax-only return, or exception. Its environment is passed to tool
+        probes, input identification, and commands without changing the parent
+        process's environment or shared selected-tool links. Temporary command links
+        exist only during the context managed by toolchain_setup.environment().
+        Environment preparation, tool invocation, temporary-link cleanup, and cwd
+        restoration errors can propagate.
+
         The function submits fresh or reused [BlockCheck](checks.py) results to
         [CheckSession.save()](inventory.py). With a catalog, the full result and
-        descriptive summary commit together, then JSON files are exported.
-        A reused result keeps its exact saved payload and original times. The session
-        rejects publication when the source generation, record identity, or metadata
-        bytes have changed. Reuse also requires the loaded raw result to remain unchanged. These
-        conflicts and catalog errors propagate. An export error can occur after
-        commit, while compiler output and logs can already have changed before any
-        publication failure. For no-check blocks, the function saves neither a result
-        nor a summary.
+        descriptive summary are committed together. The JSON files are then exported.
+        A reused result keeps its exact saved payload and original times.
+
+        At construction, the session captures the source document recorded for this
+        metadata path, that source's catalog generation, the digest of its metadata bytes,
+        and the [extraction-record fingerprint](inventory.py), which identifies saved
+        block declarations and extracted-file digests. The generation is a revision
+        number for the source's saved extraction entry. The catalog increments it
+        when the entry changes beyond its checking summaries. Deleting and recreating
+        the entry also gives it a later generation. Before committing a result, the
+        catalog requires these four captured values to match the current record and
+        the actual metadata bytes to match the recorded digest. For reuse, the
+        session also requires the in-memory result's serialized fields and types to
+        remain unchanged since loading, and the catalog requires its stored raw
+        result to remain unchanged between that load and publication.
+
+        These conflicts and catalog errors propagate. An export error can occur
+        after the result and summary have been committed. Compiler output and logs
+        can already have changed before any publication failure. For no-check
+        blocks, the function saves neither a result nor a summary.
+
         Without a catalog, standalone result and legacy summary writes are separate.
         Errors starting required tools or writing output also propagate.
 
-        The source-checkout [checking explanation](../../ARCHITECTURE.md#running-the-requested-checks)
-        describes the phases and their relationship to saved results.
+        The source-checkout [checking
+        explanation](../../ARCHITECTURE.md#running-the-requested-checks) describes
+        the phases and their relationship to saved results.
+    """
+    if block.no_check:
+        if verbose:
+            print("Skipping code block at {}:{} (code block hash: {})".format(
+                block.rst_file, block.line_start, block.text_hash_short))
+        return False
+    json_file = os.path.abspath(json_file)
+    caller_directory = os.getcwd()
+    commands = []
+    if block.language in ("ada", "c"):
+        commands.append("gcc")
+    if block.language == "ada":
+        commands.append("gnat")
+        if block.project_filename is not None:
+            commands.extend(("gprclean", "gnatprove"))
+        if block.compile_it:
+            commands.append("gprbuild")
+        if block.prove_it:
+            commands.append("gnatprove")
+    try:
+        with toolchain_setup.environment(block, tuple(commands)) as env:
+            return _check_block(
+                block, json_file, verbose, all_diagnostics, max_columns,
+                force_checks, env,
+                LOOK_FOR_PREVIOUS_CHECKS if reuse_previous is None else reuse_previous)
+    finally:
+        os.chdir(caller_directory)
+
+
+def _check_block(block: blocks.CodeBlock,
+                json_file: str,
+                verbose: bool,
+                all_diagnostics: bool,
+                max_columns: int,
+                force_checks: bool,
+                env: dict[str, str],
+                reuse_previous: bool) -> bool:
+    """Run one block's checks inside the environment prepared by check_block().
+
+    The public [check_block()](check_code_block.py) supplies block, the absolute
+    json_file path, reporting options, max_columns, and force_checks as documented
+    there. env maps environment-variable names to values for tool lookup and
+    subprocesses. [toolchain_setup.environment()](toolchain_setup.py) supplies it;
+    the caller must keep its temporary command links usable for the entire call.
+    reuse_previous enables saved-result loading, independently of force_checks,
+    which still prevents reuse.
+
+    The helper changes cwd to the metadata directory, loads and saves results
+    through [CheckSession](inventory.py), and returns True for checking or
+    declaration errors, including reused failures, and False otherwise. It does not
+    handle the public API's no-check shortcut, restore cwd, or close the environment
+    context. Those steps are the caller's responsibility. The helper handles
+    certain command failures by recording checking outcomes, reporting an error,
+    or treating a version as unknown. Unhandled exceptions, including errors
+    starting tools, writing files, or publishing results, propagate.
     """
 
     json_file = os.path.abspath(json_file)
@@ -148,7 +230,13 @@ def check_block(block: blocks.CodeBlock,
         if verbose:
             print("Running \"{}\"".format(" ".join(run_args)))
         try:
-            output = S.check_output(run_args, stderr=S.STDOUT).decode("utf-8")
+            command = run_args[0]
+            if not P.dirname(command):
+                resolved = toolchain_setup.executable(command, env)
+                if resolved is None:
+                    raise FileNotFoundError("Tool is unavailable: " + command)
+                run_args = (resolved, *run_args[1:])
+            output = S.check_output(run_args, stderr=S.STDOUT, env=env).decode("utf-8")
             all_output.extend(output.splitlines())
         except S.CalledProcessError as e:
             all_output.extend(e.output.decode("utf-8").splitlines())
@@ -226,15 +314,8 @@ def check_block(block: blocks.CodeBlock,
                 print_error(loc, "Failed to clean-up example")
                 print(e.output)
 
-    toolchain_setup.set_toolchain(block)
-
     project_block_dir = os.path.dirname(json_file)
     os.chdir(project_block_dir)
-
-    if block.no_check:
-        if verbose:
-            print("Skipping code block {}".format(loc))
-        return has_error
 
     # A run class names a language, and is honored only for a code block
     # written in it.  Reported rather than passed over: the code block would
@@ -258,9 +339,9 @@ def check_block(block: blocks.CodeBlock,
     fingerprint = cache.input_fingerprint(block, max_columns, {
         "gcc": gcc_version, "gnat": gnat_version,
         "gnatprove": gnat_prove_version, "gprbuild": gprbuild_version,
-    })
+    }, env=env)
 
-    if LOOK_FOR_PREVIOUS_CHECKS:
+    if reuse_previous:
         ref_block_check = None
 
         try:
@@ -288,17 +369,15 @@ def check_block(block: blocks.CodeBlock,
         print(fmt_utils.header("Checking code block {}".format(loc)))
 
     if verbose:
-        import shutil
-
         print("GCC version {}".format(gcc_version))
         print("GNAT version {}".format(gnat_version))
         print("GNATprove version {}".format(gnat_prove_version))
         print("GPRbuild version {}".format(gprbuild_version))
 
-        print("GCC: {}".format(shutil.which("gcc")))
-        print("GNAT: {}".format(shutil.which("gnat")))
-        print("GNATprove: {}".format(shutil.which("gnatprove")))
-        print("GPRbuild: {}".format(shutil.which("gprbuild")))
+        print("GCC: {}".format(toolchain_setup.executable("gcc", env)))
+        print("GNAT: {}".format(toolchain_setup.executable("gnat", env)))
+        print("GNATprove: {}".format(toolchain_setup.executable("gnatprove", env)))
+        print("GPRbuild: {}".format(toolchain_setup.executable("gprbuild", env)))
 
         print("Specified GNAT version {}".format(block.gnat_version))
         print("Specified GNATprove version {}".format(block.gnatprove_version))
@@ -543,7 +622,10 @@ def check_block(block: blocks.CodeBlock,
             line = ["gnatprove", "-P", block.spark_project_filename,
                     "--checks-as-errors=on", "--level=0",
                     "--function-sandboxing=off", "--output=oneline"]
-            if block.gnatprove_version[1].startswith("12"):
+            measured_version = re.search(r"\b([1-9]\d*)\.\d+", gnat_prove_version)
+            legacy_prover = (measured_version.group(1) == "12" if measured_version is not None
+                             else toolchain_setup.version(block, "gnatprove").startswith("12"))
+            if legacy_prover:
                 line = ["gnatprove", "-P", block.spark_project_filename,
                         "--checks-as-errors", "--level=0",
                         "--no-axiom-guard", "--output=oneline"]
@@ -660,8 +742,6 @@ def check_block(block: blocks.CodeBlock,
     block_check.status_ok = not has_error
     check_session.save(block_check, fingerprint)
 
-    toolchain_setup.reset_toolchain()
-
     return has_error
 
 
@@ -681,11 +761,13 @@ def check_code_block_json(json_file: str) -> bool:
     TypeError during loading, checking, result publication, or export. Other errors
     propagate.
 
-    A finally clause restores the caller's working directory and, when a block
-    was loaded, resets selected-tool links. Failures in those cleanup operations
-    can propagate. The catalog commits result and summary together, but JSON exports,
-    compiler output, and log writes are separate. A reported failure can occur after a result has committed.
-    Standalone result and legacy summary writes are also separate.
+    A finally clause restores the caller's working directory; a failure there
+    propagates. The called check_block() manages its temporary tool environment.
+    Handled errors from environment preparation or cleanup are reported as checking
+    failures. The catalog commits the result and summary together, but JSON
+    exports, compiler output, and log writes are separate. A reported failure can
+    occur after the catalog has committed a result. Standalone result and legacy
+    summary writes are also separate.
     """
     caller_directory = os.getcwd()
     b = None
@@ -703,9 +785,6 @@ def check_code_block_json(json_file: str) -> bool:
         return True
     finally:
         os.chdir(caller_directory)
-        if b is not None:
-            toolchain_setup.reset_toolchain()
-
 
 if __name__ == "__main__":  # pragma: no cover
     # prog is the name this command is installed under. Without it,

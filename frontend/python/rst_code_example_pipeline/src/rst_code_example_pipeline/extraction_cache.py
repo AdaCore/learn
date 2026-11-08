@@ -13,13 +13,12 @@ For an optional source-checkout overview, see
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -28,6 +27,7 @@ from typing import Any
 from . import blocks
 from . import fmt_utils
 from . import toolchain_info
+from . import toolchain_setup
 from .resource import Resource
 
 
@@ -42,7 +42,7 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _tool_identity() -> dict[str, str] | None:
+def _tool_identity(env: Mapping[str, str] | None = None) -> dict[str, str] | None:
     """Identify gnatchop on the current executable search path.
 
     The function uses [shutil.which()](https://docs.python.org/3/library/shutil.html#shutil.which)
@@ -58,14 +58,14 @@ def _tool_identity() -> dict[str, str] | None:
     including timeout or unsuccessful exit.
     Other errors can propagate.
     """
-    executable = shutil.which("gnatchop")
+    executable = toolchain_setup.executable("gnatchop", env)
     if executable is None:
         return None
     try:
         path = Path(executable).resolve(strict=True)
         result = subprocess.run([str(path), "--version"], check=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, timeout=5)
+                                text=True, timeout=5, env=env)
         version = result.stdout.partition("\n")[0].strip()
         if not version or version == "<unknown>":
             return None
@@ -127,7 +127,8 @@ def source_provenance() -> dict[str, Any]:
 
 
 def inputs(block: blocks.CodeBlock,
-           tool_identity: dict[str, str] | None = None) -> dict[str, Any] | None:
+           tool_identity: dict[str, str] | None = None,
+           env: Mapping[str, str] | None = None) -> dict[str, Any] | None:
     """Return the input information used to identify one block's splitting work.
 
     Args:
@@ -168,7 +169,7 @@ def inputs(block: blocks.CodeBlock,
         The function does not split or write source files. Other errors can
         propagate, including errors not handled by the executable probe.
     """
-    tool = None if block.manual_chop else (tool_identity or _tool_identity())
+    tool = None if block.manual_chop else (tool_identity or (_tool_identity(env) if env is not None else _tool_identity()))
     if not block.manual_chop and tool is None:
         return None
     try:
@@ -258,7 +259,8 @@ class SourceCache:
             return False
 
     def prepare(self, block: blocks.CodeBlock,
-                expand: Callable[[], list[Resource]]) -> Contribution:
+                expand: Callable[[], list[Resource]],
+                env: Mapping[str, str] | None = None) -> Contribution:
         """Obtain one block's source contents from a valid record or an expansion callback.
 
         The method collects [inputs()](extraction_cache.py) and hashes their sorted
@@ -292,7 +294,7 @@ class SourceCache:
             from expand() or from input collection outside its handled cases
             propagate. Publish fresh output separately after extraction succeeds.
         """
-        identity = inputs(block)
+        identity = inputs(block, env=env) if env is not None else inputs(block)
         key = (_digest(json.dumps(identity, sort_keys=True))
                if identity is not None else None)
         provenance = {"key": key, "inputs": identity} if key is not None else None

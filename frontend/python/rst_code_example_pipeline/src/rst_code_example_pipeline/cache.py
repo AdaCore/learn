@@ -12,14 +12,16 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-import shutil
+from collections.abc import Mapping
 
 from . import blocks
 from . import constants
+from . import toolchain_setup
 
 
 def input_fingerprint(block: blocks.CodeBlock, max_columns: int,
-                      versions: dict[str, str]) -> str | None:
+                      versions: dict[str, str],
+                      env: Mapping[str, str] | None = None) -> str | None:
     """Return a digest describing the inputs available for this block's check.
 
     The caller must first change into the directory containing the block's
@@ -64,7 +66,7 @@ def input_fingerprint(block: blocks.CodeBlock, max_columns: int,
     identities = {}
     for tool in sorted(tools):
         version = versions.get(tool)
-        executable = shutil.which(tool)
+        executable = toolchain_setup.executable(tool, env)
         if not version or version == "<unknown>" or executable is None:
             return None
         identities[tool] = (str(Path(executable).resolve()), version)
@@ -88,7 +90,8 @@ def input_fingerprint(block: blocks.CodeBlock, max_columns: int,
         package = Path(__file__).parent
         revision = {
             name: hashlib.sha256((package / name).read_bytes()).hexdigest()
-            for name in ("cache.py", "check_code_block.py", "checks.py", "constants.py")
+            for name in ("cache.py", "check_code_block.py", "checks.py", "constants.py",
+                         "toolchain_setup.py", "toolchain_info.py", "data/toolchain.ini")
         }
         fingerprint = {
             "schema": 1,

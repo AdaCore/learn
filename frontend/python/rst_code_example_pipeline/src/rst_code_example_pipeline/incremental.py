@@ -210,11 +210,8 @@ def _current(store: inventory.Inventory, source: str,
         else:
             key = tuple(block.gnat_version)
             if key not in tools:
-                try:
-                    toolchain_setup.set_toolchain(block)
-                    tools[key] = extraction_cache._tool_identity()
-                finally:
-                    toolchain_setup.reset_toolchain()
+                with toolchain_setup.environment(block, ("gnatchop",)) as env:
+                    tools[key] = extraction_cache._tool_identity(env)
             tool = tools[key]
             if tool is None:
                 return "unknown chopping tool"
