@@ -122,11 +122,25 @@ checking results.
 It still writes the current block information and required generated project
 files; the checking cache independently decides whether a result is reusable.
 
-During full extraction, it removes obsolete occurrence directories whose
-saved source path and project match the source and project being processed.
-It does not traverse projects absent from the input. Targeted extraction
-retains other stored occurrences while collecting sources from preceding
-blocks for the selected block.
+If a block fails during this call, `analyze_file()` attempts to discard its
+source changes and removes any partially written occurrence directory. It
+also removes saved directories whose block information matches the failed
+block's normalized source path, project, and occurrence ID. For an older
+record without an occurrence ID, the saved source path and project must
+match, together with the exact line range. The failed occurrence is omitted
+from the selection. After successful recovery, later blocks use the last
+successfully accumulated sources. Previously completed occurrences remain
+saved. Source recovery or temporary-directory cleanup can fail and leave
+partially changed sources; errors reading or removing saved output can also
+stop processing.
+
+During full extraction, the function removes obsolete occurrence directories
+whose saved source path and project match the source and project being
+processed. It searches only the projects processed by this call. Targeted
+extraction collects sources from preceding blocks for the selected block
+and leaves other stored occurrences in place. If one of those preceding
+blocks fails, the function still removes its saved occurrence directories
+under the matching rules above.
 
 An older directory has only `text_hash_short` as its name, and its saved record
 has no `occurrence_id`. The extractor can use it for the current occurrence
@@ -187,9 +201,9 @@ the process's
 [PATH](https://www.gnu.org/software/bash/manual/html_node/Command-Search-and-Execution.html)
 must search selected-tool executable directories before the default tools. The checking function also probes tool versions through
 that same environment. The [reset_toolchain() function](src/rst_code_example_pipeline/toolchain_setup.py)
-removes selected paths whose targets exist; it does not remove dangling
-links. Callers must also account for early returns from the checking function,
-which do not all perform that cleanup.
+removes selected-tool links even when their targets are missing. Callers
+must also account for early returns from the checking function, which do
+not all perform that cleanup.
 
 ## Running the requested checks
 

@@ -209,11 +209,17 @@ compiler diagnostics collected during a fresh check.
 - `check-code` and `check-block` exit with status `1` if a checked example
   fails, including when its block information cannot be loaded. They exit
   with status `0` otherwise.
-- `extract-code` exits with status `1` when it cannot proceed, for example
-  when an example has no project name or neither output option was given.
-  Some malformed examples produce an `ERROR` message while extraction
-  continues and exits with status `0`, so also read its output.
+- `extract-code` exits with status `1` if an attempted block cannot be
+  extracted, its declarations fail validation, or an input or selection
+  file cannot be processed. An example without a project name
+  also fails, as does omitting both output options. A run without extraction
+  errors exits with status `0`.
 - An invalid command line produces exit status `2` before work begins.
+
+During extraction, each processed block must declare at least one button
+indicator, and proof requests must use Ada. Blocks with
+[no-check or syntax-only declarations](ARCHITECTURE.md#code-block-declarations)
+skip these two validations, but their source extraction must still succeed.
 
 If a tool cannot be started, check its installation and `PATH`. If a saved
 result cannot be reused, the checking command tries fresh checks; the mere
