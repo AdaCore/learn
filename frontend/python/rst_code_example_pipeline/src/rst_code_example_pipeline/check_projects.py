@@ -1,18 +1,28 @@
 #! /usr/bin/env python3
 
-"""
-This program will check all the code blocks from all projects.
+"""Check extracted examples selected from a build directory.
+The check-code command uses check_projects() to find saved block descriptions
+and run their requested checks. A selection containing record paths limits
+checking to those exact records; the command verifies their source filenames
+and rejects references outside the build directory. Repeated paths are
+considered once and an empty record selection checks nothing. Older
+project-only selections scan the named project directories. With no selection
+argument, the command scans all block_info.json files below the build directory.
+Inactive blocks are skipped. Reported discovery errors and failed checks make
+the command fail; unhandled file errors can also terminate it.
 """
 
 import argparse
 import os
 import glob
+from pathlib import Path
 
 from . import blocks
 from . import check_code_block
 from . import constants
 from . import extract_projects
 from . import fmt_utils
+from . import identities
 
 verbose: bool = False
 all_diagnostics: bool = False
@@ -21,11 +31,40 @@ force_checks: bool = False
 
 
 def get_blocks(json_files_regex_list: list[str],
-               skipped: list[str] | None = None) -> dict[str, list[tuple[blocks.CodeBlock, str]]]:
+               skipped: list[str] | None = None,
+               literal: bool = False,
+               expected_sources: dict[str, str] | None = None) -> dict[str, list[tuple[blocks.CodeBlock, str]]]:
+    """Load block descriptions and group them by their declared project.
+
+    Args:
+        json_files_regex_list (list[str]): Recursive file-search patterns,
+            or exact filenames when literal is True.
+        skipped (list[str], optional): List to which the function appends
+            paths for records it cannot load, records without a project, or
+            records whose source does not match expected_sources. Reports
+            are also printed when this list is absent.
+        literal (bool): Use filenames as given, without interpreting wildcard
+            characters. A missing literal file is reported, whereas a search
+            pattern with no matches supplies no records.
+        expected_sources (dict[str, str], optional): Absolute record paths
+            mapped to their required normalized source filenames. When supplied,
+            it must contain a key for every record path considered.
+
+    Returns:
+        dict: Project names mapped to lists of (CodeBlock, absolute record
+        path) pairs. Valid records are returned even if others are skipped.
+
+    Note:
+        This function does not restrict paths to a build directory;
+        [get_projects()](check_projects.py) imposes that restriction for an
+        explicit selection. File-opening errors from [CodeBlock.from_json_file()](blocks.py)
+        can propagate. A missing expected_sources key raises KeyError.
+    """
     projects: dict[str, list[tuple[blocks.CodeBlock, str]]] = dict()
 
     for json_regex in json_files_regex_list:
-        for json_file in glob.iglob(json_regex, recursive=True):
+        files = [json_regex] if literal else glob.iglob(json_regex, recursive=True)
+        for json_file in files:
             json_file_path = os.path.abspath(json_file)
             b = blocks.CodeBlock.from_json_file(json_file_path)
 
@@ -41,6 +80,19 @@ def get_blocks(json_files_regex_list: list[str],
                     skipped.append(json_file_path)
                 continue
 
+            if expected_sources is not None:
+                try:
+                    matches = (isinstance(b.rst_file, str) and
+                               identities.source_path(b.rst_file) ==
+                               expected_sources[json_file_path])
+                except (OSError, ValueError):
+                    matches = False
+                if not matches:
+                    print("ERROR: Record source does not match selection in " + json_file_path)
+                    if skipped is not None:
+                        skipped.append(json_file_path)
+                    continue
+
             if not b.project in projects:
                 projects[b.project] = list()
             projects[b.project].append((b, json_file_path))
@@ -50,15 +102,72 @@ def get_blocks(json_files_regex_list: list[str],
 
 def get_projects(build_dir: str, projects_list_file: str | None = None,
                  skipped: list[str] | None = None) -> dict[str, list[tuple[blocks.CodeBlock, str]]]:
+    """Find block descriptions after changing into the build directory.
+
+    Args:
+        build_dir (str): Directory in which to search for extracted examples.
+        projects_list_file (str, optional): [ProjectsList](extract_projects.py)
+            selection file. A relative path is interpreted from build_dir.
+            None searches all block_info.json files below that directory.
+        skipped (list[str], optional): List receiving invalid selection-file
+            or record references, plus skipped records reported by get_blocks().
+
+    Returns:
+        dict: Project names mapped to (CodeBlock, absolute record path) lists.
+        If the selection has a records mapping, the function resolves those
+        literal paths within the build directory, deduplicates them, and
+        requires each stored source filename to match the selection. Invalid
+        references are reported while valid records can still be returned.
+        With an empty records mapping, this function returns no blocks. A
+        project-only selection instead makes it search those project directories.
+
+    Note:
+        Leaves the working directory at build_dir on normal return. A missing
+        or nonregular selection file produces a warning and no records, without
+        appending to skipped. OSError, ValueError, and TypeError while loading
+        an existing selection are reported and appended when skipped is given.
+        Other discovery or record-reading errors may propagate.
+
+        The optional source-checkout [selection explanation](../../ARCHITECTURE.md#selecting-records-for-checking)
+        describes the selection format and its producers.
+    """
     json_files_regex_list: list[str] = list()
 
     os.chdir(build_dir)
 
     if projects_list_file is not None:
-        extracted_projects = \
-            extract_projects.ProjectsList.from_json_file(projects_list_file)
+        try:
+            extracted_projects = \
+                extract_projects.ProjectsList.from_json_file(projects_list_file)
+        except (OSError, ValueError, TypeError) as error:
+            print("ERROR: Could not load project selection from {}: {}".format(
+                projects_list_file, error))
+            if skipped is not None:
+                skipped.append(projects_list_file)
+            return {}
 
         if extracted_projects:
+            if extracted_projects.records is not None:
+                root = Path.cwd()
+                paths: dict[str, str] = {}
+                for source, references in extracted_projects.records.items():
+                    for reference in references:
+                        try:
+                            path = (root / reference).resolve()
+                            normalized_source = identities.source_path(source)
+                            if not path.is_relative_to(root):
+                                raise ValueError("record escapes build directory")
+                            previous = paths.get(str(path))
+                            if previous is not None and previous != normalized_source:
+                                raise ValueError("record belongs to conflicting sources")
+                            paths[str(path)] = normalized_source
+                        except (OSError, ValueError) as error:
+                            print("ERROR: Invalid selected record {}: {}".format(
+                                reference, error))
+                            if skipped is not None:
+                                skipped.append(reference)
+                return get_blocks(list(paths), skipped, literal=True,
+                                  expected_sources=paths)
             for prj in extracted_projects.projects:
                 json_files_regex_list.append(extract_projects.get_project_dir(prj) +
                                             "/**/" + constants.BLOCK_INFO_FILENAME)
@@ -81,6 +190,24 @@ def check_block(block: blocks.CodeBlock, json_file: str) -> bool:
 
 
 def check_projects(build_dir: str, projects_list_file: str | None = None) -> bool:
+    """Check active discovered blocks and return whether the run had an error.
+
+    Args:
+        build_dir (str): Directory containing extracted examples.
+        projects_list_file (str, optional): Selection passed to
+            [get_projects()](check_projects.py), or None for a directory scan.
+
+    Returns:
+        bool: True if discovery reports skipped records or invalid selections,
+        or if an active block check returns an error. False otherwise, including
+        when no active blocks are found. Each block is checked by
+        [check_code_block.check_block()](check_code_block.py).
+
+    Note:
+        Restores the entry working directory on normal return. Unhandled
+        discovery or checking errors propagate before that restoration.
+        A missing selection file follows get_projects()'s warning-only path.
+    """
 
     check_error = False
 
@@ -117,6 +244,7 @@ def check_projects(build_dir: str, projects_list_file: str | None = None) -> boo
 
         os.chdir(work_dir)
 
+    os.chdir(work_dir)
     return check_error
 
 

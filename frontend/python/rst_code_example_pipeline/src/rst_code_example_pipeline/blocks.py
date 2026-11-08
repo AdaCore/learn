@@ -208,30 +208,34 @@ class Block(object):
             json.dump(block_info, f, indent=4)
 
 class CodeBlock(Block):
-    """A single code block extracted from a ReST file
+    """Describe one parsed code example and its extracted files.
 
-    Note:
-        ``text_hash`` and ``text_hash_short`` are derived from the block's
-        text whenever the constructor is not handed them. What this package
-        asks of them is exactly three things:
+    The [extract_projects.analyze_file() function](extract_projects.py) fills
+    the source and project filenames. The
+    [check_code_block.check_block() function](check_code_block.py) reads the
+    requested operations and expectations. The ``text_hash`` and ``text_hash_short`` fields
+    describe only the block's own text and are calculated when not supplied.
+    The short digest supplies a directory-name prefix; repeated blocks can
+    share that prefix while having different source files available to them.
 
-        * **determinism** -- the same text hashes the same way in every run,
-          or a block's directory moves and the result cached in it is never
-          found again;
-        * **distinctness** -- two different texts do not collide, or one
-          block's extracted project overwrites another's and one of the two
-          silently stops being checked;
-        * **hexadecimal shape** -- the short hash is used verbatim as a
-          directory name, so it must hold nothing a path would have to
-          escape.
+    Attributes:
+        occurrence_id (str, optional): Digest identifying the normalized source
+            filename, project, and position assigned before active-block
+            selection. [identities.occurrence_id()](identities.py) computes it
+            during extraction. It does not include the block text.
+        effective_sources (dict[str, str], optional): Names of all source files
+            accumulated through this block, mapped to digests of their byte
+            contents. Extraction records this using
+            [identities.source_snapshot()](identities.py). In contrast,
+            source_files lists only the files introduced by this block.
 
-        What this package does **not** ask of them is any particular digest.
-        Neither hash is compared against a value computed anywhere else in
-        the package, so SHA-512 and MD5 are a choice made here, not a
-        promise made to a caller. Tests belong on the three properties above
-        and never on a literal digest: pinning one turns a correct change of
-        algorithm into a test failure, which is the opposite of what such a
-        test is for.
+    Both attributes default to None so older saved records can still load.
+    A source location distinguishes occurrences. For result reuse,
+    [cache.input_fingerprint()](cache.py) describes the checking inputs and
+    [cache.can_reuse()](cache.py) compares that identity and validates the
+    saved phase records. The optional source-checkout
+    [source-context explanation](../../ARCHITECTURE.md#keeping-the-sources-for-each-occurrence)
+    describes how the extractor separates repeated examples.
     """
 
     @staticmethod
@@ -328,7 +332,25 @@ class CodeBlock(Block):
                  spark_project_filename: str | None = None,
                  project_main_file: str | None = None,
                  text_hash: str | None = None,
-                 text_hash_short: str | None = None) -> None:
+                 text_hash_short: str | None = None,
+                 occurrence_id: str | None = None,
+                 effective_sources: dict[str, str] | None = None) -> None:
+        """Create a block from parsed declarations or a previously saved record.
+
+        Supplied optional flags and text digests are retained. When absent,
+        run, compile, proof, no-check, and syntax-only flags are derived from
+        declarations; active defaults to True. Missing digests are computed
+        from text. This constructor does not read or accumulate source files.
+
+        Args:
+            occurrence_id (str, optional): Identity computed during extraction
+                from the source path, project, and original parsed position.
+                None means no occurrence identity has been recorded.
+            effective_sources (dict[str, str], optional): Recorded names and
+                byte digests of the accumulated sources. None means no source
+                snapshot has been recorded. source_files instead names only
+                the files introduced by this block.
+        """
         self.rst_file = rst_file
         self.line_start = line_start
         self.line_end = line_end
@@ -387,6 +409,8 @@ class CodeBlock(Block):
         self.project_filename = project_filename
         self.spark_project_filename = spark_project_filename
         self.project_main_file = project_main_file
+        self.occurrence_id = occurrence_id
+        self.effective_sources = effective_sources
 
         # Hash of source-code
         str_text = str(self.text).encode("utf-8")

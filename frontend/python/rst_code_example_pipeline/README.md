@@ -93,30 +93,38 @@ commands read the extracted files, not the original document.
 
 ## Choose which examples to check
 
-### Save a list of project names
+### Save a selection from extraction
 
-The `--extracted_projects` option saves the names of extracted projects in a
-[JSON](https://www.json.org/json-en.html) file. The checking command can read
-that file to search only those projects:
+The `--extracted_projects` option saves a selection of the records emitted by
+one extraction command. Pass the same selection to `check-code` when you want
+to check only those extracted examples:
 
 ```sh
 extract-code --extracted_projects test_output/extracted_projects.json hello.rst
 check-code --extracted_projects test_output/extracted_projects.json
 ```
 
-With no `--build-dir`, both commands use the directory containing the list,
-which is `test_output` here. If the list already exists, extraction adds
-project names to it. The list selects projects, so checking can find several
-extracted examples belonging to the same project.
+With no `--build-dir`, both commands use the directory containing the
+selection, which is `test_output` here. Each extraction command replaces the
+selection with records for its current input documents. Outputs from earlier
+extractions may remain in the build directory, but this checking command
+reads only the selected records. To check everything retained in a build
+directory, use `check-code --build-dir test_output` without a selection.
 
-To keep the list outside the build directory, give both paths:
+The selection uses [JSON](https://www.json.org/json-en.html). The
+[selection explanation](ARCHITECTURE.md#selecting-records-for-checking)
+describes its fields and support for older files containing only project
+names. [Source snapshots](ARCHITECTURE.md#keeping-the-sources-for-each-occurrence)
+let repeated examples retain the earlier source declarations they need.
+
+To keep the selection outside the build directory, give both paths:
 
 ```sh
 extract-code --build-dir test_output --extracted_projects extracted_projects.json hello.rst
 check-code --build-dir test_output --extracted_projects extracted_projects.json
 ```
 
-These commands write and read examples under `test_output`, while the list
+These commands write and read examples under `test_output`, while the selection
 is saved as `extracted_projects.json` in the current directory.
 
 ### Check one extracted example
@@ -146,9 +154,11 @@ extract-code --code-block-at 10 --extracted_projects one_example/projects.json h
 check-code --extracted_projects one_example/projects.json
 ```
 
-The extractor activates the code block containing that line and writes it
-under `one_example`. Use a separate build directory, as above, when you want
-to avoid finding other examples retained from earlier extractions.
+The extractor also processes earlier blocks that supply source files for
+the selected block's project. It saves only the selected block's record in
+this command's selection. Passing that selection to `check-code` therefore
+checks only that example, even if other extracted examples remain in the
+build directory.
 
 ## Reuse earlier results
 
