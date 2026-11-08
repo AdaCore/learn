@@ -79,7 +79,8 @@ def revision() -> dict[str, str]:
 
     The mapping covers parsing, splitting, source objects and identities,
     shared names, extraction, this cache, [incremental selection](incremental.py),
-    [inventory management](inventory.py), toolchain setup and configuration,
+    [inventory management](inventory.py), the [catalog implementation](catalog.py),
+    toolchain setup and configuration,
     and the bundled toolchain.ini. The function reads files beside this module
     and hashes them with SHA-256; it writes nothing. File-reading errors
     propagate instead of establishing a revision from missing files.
@@ -153,7 +154,7 @@ def inputs(block: blocks.CodeBlock,
         in [chop.py](chop.py), source objects in [resource.py](resource.py),
         shared names in [constants.py](constants.py), [extraction](extract_projects.py),
         [source identities](identities.py), [incremental selection](incremental.py),
-        [inventory management](inventory.py), this cache,
+        [inventory management](inventory.py), the [catalog](catalog.py), this cache,
         [toolchain setup](toolchain_setup.py), and toolchain_info
         with its [bundled configuration](data/toolchain.ini). Location, project,
         preceding source files, and the public text_hash fields are not included.
@@ -217,7 +218,7 @@ class Contribution:
 
 
 class SourceCache:
-    """Load previously split source contents and save successful fresh contents.
+    """Load previously split source contents and save fresh contents after extraction.
 
     Use [prepare()](extraction_cache.py) to obtain a [Contribution](extraction_cache.py),
     then write its sources and any required project and block-information files.

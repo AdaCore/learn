@@ -1,3 +1,20 @@
+"""Store which source documents produced current records and their full results.
+
+[Catalog](catalog.py) uses [SQLite](https://www.sqlite.org/about.html), an
+embedded database, in .rst_pipeline/catalog.sqlite3 below a build root.
+It stores source entries, current block records, earlier paths retained for
+cleanup, and raw overall/per-phase checking results. The pipeline also
+exports JSON for existing consumers; once the database exists, those files
+do not override it. Missing state is left untouched by construction/queries.
+
+Writers compare source generations or checked-record tokens before committing
+updates. Catalog transactions cover database state, not compiler execution,
+source files, logs, or directories already removed by cleanup callbacks.
+Exports are separate writes after commit. See the optional source-checkout
+[catalog explanation](../../ARCHITECTURE.md#tracking-sources-across-extractions)
+and [storage recovery](../../ARCHITECTURE.md#recovering-catalog-storage-and-exports).
+"""
+
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
@@ -23,34 +40,90 @@ STATE_DIRECTORY = ".rst_pipeline"
 
 
 class CatalogError(ValueError):
+    """Report invalid or unavailable catalog state or a rejected catalog operation.
+
+    This ValueError subtype covers reported storage, schema, path, and result
+    validation failures. An existing database failure does not authorize
+    importing older JSON exports as a fallback. [ConflictError](catalog.py) and
+    [ExportError](catalog.py) identify distinct update/recovery cases.
+    """
     pass
 
 
 class ConflictError(CatalogError):
+    """Report that a source snapshot or checked-record token is no longer current.
+
+    [Catalog.apply()](catalog.py) raises this for conflicting source generations
+    or summaries. [Catalog.publish()](catalog.py) also rejects replaced owners,
+    changed metadata, or changed expected result evidence. The requested
+    transaction does not commit; callers must reload and repeat the relevant
+    work rather than attach stale results to the current occurrence.
+    """
     pass
 
 
 class ExportError(CatalogError):
+    """Report that a database update committed but a later JSON export failed.
+
+    Initialization, source saves, and result publication can raise this after
+    committing. The database changes remain in place. Reload current state and
+    use [Catalog.regenerate_exports()](catalog.py) to rewrite exports from an
+    existing valid database; do not retry by importing stale JSON.
+    """
     pass
 
 
 def _json(value: Any) -> str:
+    """Return value serialized as JSON with sorted keys and escaped Unicode.
+
+    The function writes no file. Standard [JSON serialization](https://docs.python.org/3/library/json.html)
+    errors propagate. Catalog payload comparisons use this representation,
+    including its distinctions between serialized field types.
+    """
     return json.dumps(value, sort_keys=True, ensure_ascii=True)
 
 
 def _key(value: str) -> bytes:
+    """Encode a source, project, or reference string as a filesystem key.
+
+    Returns bytes from [os.fsencode()](https://docs.python.org/3/library/os.html#os.fsencode),
+    without treating any characters as search patterns. Encoding errors
+    propagate; this function does not normalize paths.
+    """
     return os.fsencode(value)
 
 
 def _name(value: bytes) -> str:
+    """Decode stored filesystem-key bytes with
+    [os.fsdecode()](https://docs.python.org/3/library/os.html#os.fsdecode).
+
+    This reverses [_key()](catalog.py) for accepted filesystem strings. It does not
+    interpret wildcard characters or normalize the returned name.
+    """
     return os.fsdecode(value)
 
 
 def _projection(value: str | None) -> bytes | None:
+    """Encode an optional result or diagnostic string for database query fields.
+
+    A string becomes UTF-8 bytes using [surrogatepass](https://docs.python.org/3/library/codecs.html#error-handlers),
+    which preserves supplied code points including unpaired surrogates. None
+    stays None. Result fields come from decoding the serialized JSON payload;
+    query filters and diagnostic messages are encoded as supplied. This differs
+    from the filesystem encoding used by ownership keys. Invalid inputs can
+    raise encoding or type errors.
+    """
     return value.encode("utf-8", errors="surrogatepass") if value is not None else None
 
 
 def _structure(entry: dict[str, Any] | None) -> Any:
+    """Copy a source entry without descriptive per-record check summaries.
+
+    entry is a source mapping, or None; None returns None. The returned deep
+    copy omits each current record's check field. [Catalog.apply()](catalog.py)
+    uses it to distinguish structural changes from summary-only updates.
+    Malformed input and copying errors propagate; no state is written.
+    """
     value = copy.deepcopy(entry)
     if value is not None:
         for record in value["records"].values():
@@ -59,6 +132,12 @@ def _structure(entry: dict[str, Any] | None) -> Any:
 
 
 def _time(value: Any) -> bool:
+    """Return whether value is an accepted actual timestamp in [Unix seconds](https://docs.python.org/3/library/time.html#time.time).
+
+    The accepted form is a finite nonnegative built-in int or float; booleans
+    are excluded. This checks the value's form without comparing it with the
+    current clock.
+    """
     try:
         return type(value) in (int, float) and value >= 0 and math.isfinite(value)
     except OverflowError:
@@ -66,6 +145,23 @@ def _time(value: Any) -> bool:
 
 
 def validate_result(value: Any) -> dict[str, Any]:
+    """Validate raw overall/per-phase result fields and return the same mapping.
+
+    value must be a dictionary with string text_hash and text_hash_short fields.
+    Optional overall fields are timestamp, Boolean status_ok, string fingerprint,
+    checks (phase names mapped to dictionaries), and completed_checks (a list of
+    strings). Missing or None legacy values remain unknown where accepted.
+    A phase can contain timestamp, Boolean status_ok, integer returncode, and
+    string version, cmdline, and logfile fields, with None for unknown values.
+    Known timestamps must pass [_time()](catalog.py). Unknown field names or
+    invalid known types raise [CatalogError](catalog.py).
+
+    The function does not construct result objects, invent times, reconstruct
+    completed phases, compare input fingerprints, or inspect logs. It accepts
+    legacy string fingerprints without requiring current digest form. Storage
+    serialization is separate; passing this validator alone does not authorize
+    checking-result reuse.
+    """
     if (not isinstance(value, dict) or
             not isinstance(value.get("text_hash"), str) or
             not isinstance(value.get("text_hash_short"), str) or
@@ -93,11 +189,28 @@ def validate_result(value: Any) -> dict[str, Any]:
 
 
 def reusable_times(value: dict[str, Any]) -> bool:
+    """Return whether actual overall and recorded phase timestamps are available.
+
+    Pass a result-shaped mapping, normally accepted by [validate_result()](catalog.py).
+    Every recorded phase and the overall result must have a time accepted by
+    [_time()](catalog.py). The predicate does not check phase completeness,
+    statuses, inputs, or logs. Malformed containers can raise errors instead
+    of returning False.
+    """
     return _time(value.get("timestamp")) and all(
         _time(phase.get("timestamp")) for phase in value.get("checks", {}).values())
 
 
 def _state_path(root: Path, name: str) -> Path:
+    """Return root/.rst_pipeline/name after checking the core file location.
+
+    root is the resolved build directory and name identifies a core state file.
+    Missing state is allowed. An existing state directory and file must be
+    accessible, the file must be regular, and its resolved path must remain
+    inside root. Invalid, dangling, inaccessible, or escaping paths raise
+    [CatalogError](catalog.py). This function creates nothing and does not
+    validate file contents.
+    """
     path = root / STATE_DIRECTORY / name
     try:
         parent = path.parent
@@ -117,6 +230,13 @@ def _state_path(root: Path, name: str) -> Path:
 
 
 def _atomic_json(path: Path, value: Any) -> None:
+    """Replace one JSON export using a temporary file beside path.
+
+    value is JSON-compatible data to serialize; path's parent must already exist. The
+    function returns None. Write/serialization errors propagate; an OSError removing a
+    leftover temporary file is reported as a warning. This file replacement is separate
+    from the database transaction.
+    """
     temporary: str | None = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", dir=path.parent,
@@ -134,7 +254,33 @@ def _atomic_json(path: Path, value: Any) -> None:
 
 
 class Catalog:
+    """Store authoritative source entries and full results for one build root.
+
+    root is the resolved build directory and path names its
+    .rst_pipeline/catalog.sqlite3 file. Construction and queries leave missing
+    state untouched. Source/project/reference keys use filesystem-encoded bytes;
+    source payloads and raw results follow JSON serialization semantics. Current
+    records and earlier paths retained only for cleanup are separate.
+
+    Source generations identify loaded structural snapshots. Their private
+    history survives deletion but is excluded from current-source queries and
+    exports. [token()](catalog.py) binds one current reference to its source,
+    generation, metadata digest, and extraction fingerprint. Writers use those
+    values to reject stale updates, not to lock physical compilation or files.
+    Connections are opened and closed for individual operations.
+    """
     def __init__(self, build_dir: str | Path) -> None:
+        """Set the build root and validate an existing catalog without writing state.
+
+        build_dir may name an existing directory or a missing build root. Existing
+        core paths must be accessible and valid. An existing database must have
+        schema version 1 and the expected table columns; unsupported or unreadable
+        storage raises [CatalogError](catalog.py). Missing database state is valid
+        and is not initialized. JSON export contents are not read as authority.
+        Initial path-resolution errors can also propagate. A hot rollback journal
+        can require explicit writable SQLite recovery before read-only validation
+        succeeds; see the optional [recovery explanation](../../ARCHITECTURE.md#recovering-catalog-storage-and-exports).
+        """
         self.root = Path(build_dir).resolve()
         try:
             self.root.stat()
@@ -152,10 +298,24 @@ class Catalog:
 
     @property
     def exists(self) -> bool:
+        """Return whether path exists, including a dangling symbolic link.
+
+        This is a path-existence predicate, not an independent validity check.
+        """
         return os.path.lexists(self.path)
 
     @contextmanager
     def _connection(self, writable: bool = False) -> Iterator[sqlite3.Connection]:
+        """Yield a validated SQLite connection and close it on every exit.
+
+        writable=False opens read-only; True opens an existing database for writing
+        and selects FULL synchronization. Neither mode creates a missing database.
+        SQLite lock waiting uses BUSY_TIMEOUT seconds. The yielded
+        [sqlite3.Connection](https://docs.python.org/3/library/sqlite3.html#sqlite3.Connection)
+        uses named rows and foreign-key enforcement. Closing an unfinished manual
+        transaction rolls back its database changes. Handled SQLite, path, payload,
+        and conversion failures become CatalogError; other errors can propagate.
+        """
         connection: sqlite3.Connection | None = None
         try:
             path = _state_path(self.root, "catalog.sqlite3")
@@ -177,6 +337,12 @@ class Catalog:
                 connection.close()
 
     def _validate(self, connection: sqlite3.Connection) -> None:
+        """Require schema version 1 and the expected columns on connection.
+
+        The method returns None or raises CatalogError/SQLite errors for unsupported
+        storage. It queries table shape without checking every stored payload or
+        performing a full database integrity check.
+        """
         if connection.execute("PRAGMA user_version").fetchone()[0] != SCHEMA:
             raise CatalogError("Unsupported catalog schema: " + str(self.path))
         for statement in (
@@ -191,6 +357,15 @@ class Catalog:
 
     @contextmanager
     def _writer(self) -> Iterator[None]:
+        """Hold the local catalog writer lock until the caller's body exits.
+
+        The context manager creates the state directory and lock file when needed,
+        then attempts an exclusive advisory [flock](https://docs.python.org/3/library/fcntl.html#fcntl.flock)
+        for at most BUSY_TIMEOUT seconds. It yields None and closes its descriptor
+        on exit. A lock timeout raises CatalogError; file-open and other errors can
+        also propagate. SQLite has a separate bounded busy wait, so this lock budget
+        is not a deadline for the whole operation or a lock around compiler work.
+        """
         lock = _state_path(self.root, "catalog.lock")
         lock.parent.mkdir(parents=True, exist_ok=True)
         descriptor = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
@@ -211,18 +386,40 @@ class Catalog:
             os.close(descriptor)
 
     def _reference(self, reference: str) -> str:
+        """Resolve reference within root and return its relative forward-slash path.
+
+        Absolute and relative metadata paths are resolved with symbolic links.
+        A resolved path outside root raises CatalogError; resolution errors can
+        propagate. This function does not read the metadata file.
+        """
         path = (self.root / reference).resolve()
         if not path.is_relative_to(self.root):
             raise CatalogError("Catalog record escapes the build directory: " + reference)
         return path.relative_to(self.root).as_posix()
 
     def source_names(self) -> list[str]:
+        """Return current source names ordered by encoded filesystem key.
+
+        Deleted-source generation history is excluded. The method returns an empty list
+        if no catalog exists; existing storage errors propagate. Source payloads are not
+        loaded.
+        """
         if not self.exists:
             return []
         with self._connection() as connection:
             return [_name(row[0]) for row in connection.execute("SELECT source FROM sources ORDER BY source")]
 
     def sources(self, names: list[str] | None = None) -> tuple[dict[str, Any], dict[str, int]]:
+        """Return detached source entries and their generation numbers.
+
+        names supplies normalized absolute source keys for indexed lookups. None reads
+        all current sources; [] reads none. The returned tuple contains two dictionaries
+        keyed by source: full source entries and positive integer generations. Missing
+        or deleted sources are omitted, even when private generation history remains;
+        recreation assigns a later generation. The method returns two empty mappings if
+        no catalog exists. Editing these snapshots does not save them. Storage/JSON
+        errors propagate from the read.
+        """
         values: dict[str, Any] = {}
         generations: dict[str, int] = {}
         if not self.exists or names == []:
@@ -240,6 +437,20 @@ class Catalog:
 
     def records(self, references: list[str] | None = None,
                 projects: list[str] | None = None) -> dict[str, dict[str, Any]]:
+        """Return current record rows selected by reference or project subtree.
+
+        references supplies metadata paths to resolve inside root. When it is not None
+        it takes precedence over project filters. projects supplies literal project
+        names, with dotted names selecting nested project directories. None for both
+        reads all current records. An empty list for either filter returns no rows, even
+        if the other filter is nonempty.
+
+        The result maps relative resolved references to dictionaries with source (the
+        owning document name) and record (the full source-inventory row). Cleanup-only
+        rows are excluded. Payloads are validated as source records; path, payload, and
+        storage errors propagate rather than scanning JSON exports. The method returns
+        an empty mapping if no catalog exists.
+        """
         if not self.exists or references == [] or projects == []:
             return {}
         values: dict[str, dict[str, Any]] = {}
@@ -270,6 +481,15 @@ class Catalog:
         return values
 
     def token(self, reference: str) -> dict[str, Any] | None:
+        """Return the current identity needed to publish a result for reference.
+
+        reference is resolved inside root. A current row returns a mapping with source,
+        generation, metadata_sha256, and fingerprint. The last field is the extraction
+        record fingerprint, separate from checking-input identity. The method returns
+        None if no catalog exists or the reference has no current record. Storage/path
+        errors propagate. A source recreated after deletion receives a later generation,
+        so identical metadata does not restore an old token.
+        """
         if not self.exists:
             return None
         with self._connection() as connection:
@@ -282,6 +502,16 @@ class Catalog:
                     if row is not None else None)
 
     def result(self, reference: str) -> dict[str, Any] | None:
+        """Return raw full checking evidence for a current reference, or None.
+
+        reference is resolved inside root. The method returns None if the catalog does
+        not exist or the current record has no saved result. A saved result whose
+        generation or metadata digest no longer matches current ownership raises
+        CatalogError. The returned mapping follows [validate_result()](catalog.py), with
+        checks containing raw phase dictionaries. Unknown or omitted legacy fields
+        remain unknown; no result constructor or JSON-export fallback is used.
+        Read/validation errors propagate.
+        """
         if not self.exists:
             return None
         with self._connection() as connection:
@@ -299,6 +529,20 @@ class Catalog:
 
     def query_results(self, status_ok: bool | None = None, phase: str | None = None,
                       version: str | None = None, before: float | None = None) -> list[dict[str, Any]]:
+        """Return saved raw results in reference order with optional filters.
+
+        status_ok filters the overall Boolean outcome. phase and version require one
+        recorded phase matching both supplied strings, regardless of whether that phase
+        passed. Filters use strings decoded from the serialized raw result, including
+        JSON surrogate-pair decoding. before is a Unix-seconds cutoff: matching overall
+        times are strictly earlier, and unknown times are also included. None leaves the
+        corresponding filter unrestricted.
+
+        Each returned row has reference and result fields; result is the raw mapping
+        accepted by [validate_result()](catalog.py). The method returns an empty list if
+        no catalog exists. These queries do not establish complete reuse validity,
+        current tool identity, or log availability. Storage/payload errors propagate.
+        """
         if not self.exists:
             return []
         query = "SELECT DISTINCT e.reference,e.payload FROM results e"
@@ -326,6 +570,14 @@ class Catalog:
                     for row in connection.execute(query, parameters)]
 
     def unverified(self, phase: str, version: str) -> list[str]:
+        """Return current references lacking a recorded phase/version pair.
+
+        phase and version are exact strings from decoded raw results. A matching failed
+        phase still counts as recorded. The returned list follows encoded reference
+        order; the method returns an empty list if no catalog exists. Storage errors
+        propagate. The query does not decide whether a whole check is fresh or
+        successful.
+        """
         if not self.exists:
             return []
         with self._connection() as connection:
@@ -336,6 +588,16 @@ class Catalog:
 
     def errors(self, references: list[str] | None = None,
                projects: list[str] | None = None) -> dict[str, str]:
+        """Return saved first-use adoption errors within reference or project scope.
+
+        Filter meaning, precedence, and empty-list behavior match
+        [records()](catalog.py). The returned mapping associates references with
+        diagnostic strings. Errors can remain visible even though no current record was
+        adopted, and removing the older file alone does not erase them. Message code
+        points are preserved; invalid stored message bytes raise CatalogError. The
+        method returns an empty mapping if no catalog exists; path and storage errors
+        can also propagate.
+        """
         if not self.exists or references == [] or projects == []:
             return {}
         values: dict[str, str] = {}
@@ -361,6 +623,11 @@ class Catalog:
         return values
 
     def _schema(self, connection: sqlite3.Connection) -> None:
+        """Create the version-1 tables, lookup indexes, and source-generation history.
+
+        connection is the newly initialized database inside a transaction. The
+        method returns None; SQLite failures propagate to its initializing caller.
+        """
         for statement in (
                 "CREATE TABLE source_generations(source BLOB PRIMARY KEY,generation INTEGER NOT NULL CHECK(generation>0 AND typeof(generation)='integer'))",
                 "CREATE TABLE sources(source BLOB PRIMARY KEY,payload TEXT NOT NULL,generation INTEGER NOT NULL CHECK(generation>0 AND typeof(generation)='integer'))",
@@ -380,6 +647,22 @@ class Catalog:
 
     def _source(self, connection: sqlite3.Connection, source: str,
                 entry: dict[str, Any], generation: int) -> None:
+        """Write one source entry and its record rows inside an existing transaction.
+
+        connection supplies the writable database connection, source is the source
+        entry's key, and entry supplies its validated fields. generation is the assigned
+        positive counter. The method preserves the highest generation independently of
+        current ownership. It rejects a reference already belonging to another source
+        and incompatible aliases. It replaces current and retained rows and clears
+        adoption errors for newly captured references.
+
+        Full result evidence survives when a record's extraction fingerprint is
+        unchanged, and is rebound to the assigned generation and metadata digest. A
+        changed fingerprint deletes that evidence. This differs from the caller's
+        separate rule for carrying descriptive summaries forward. The method does not
+        commit, export JSON, or inspect physical files. It returns None;
+        validation/serialization/storage errors propagate within the transaction.
+        """
         source_key = _key(source)
         connection.execute("INSERT INTO source_generations VALUES(?,?) ON CONFLICT(source) DO UPDATE SET "
                            "generation=MAX(source_generations.generation,excluded.generation)",
@@ -418,6 +701,16 @@ class Catalog:
 
     def _result(self, connection: sqlite3.Connection, reference: str,
                 value: dict[str, Any], generation: int, metadata: str) -> bool:
+        """Store a raw result and its query fields inside the caller's transaction.
+
+        reference identifies the current metadata row; value supplies validated raw
+        result fields; generation and metadata bind it to that row's owner. The
+        method returns True if the serialized payload changed and False if it was
+        identical. It records overall and phase query fields from decoding that
+        payload so string filters agree with returned results. Missing legacy fields
+        are not synthesized. It does not commit or write exports; validation and
+        storage errors propagate.
+        """
         validate_result(value)
         key = _key(self._reference(reference))
         payload = _json(value)
@@ -440,6 +733,15 @@ class Catalog:
 
     def _initialize(self, sources: dict[str, Any], results: dict[str, Any],
                     errors: dict[str, str]) -> None:
+        """Build a missing catalog privately and publish the completed database.
+
+        The caller holds the writer lock. sources supplies source entries, results
+        maps matching record references to raw results, and errors maps older
+        references to diagnostic messages. The method commits these source entries, results, and errors
+        in a temporary database before replacing path with that file. An existing catalog
+        is unchanged. This method writes no JSON exports. Handled failures become
+        CatalogError; cleanup of leftover database/journal files can warn.
+        """
         if self.exists:
             return
         descriptor, temporary = tempfile.mkstemp(prefix=".catalog-", suffix=".sqlite3", dir=self.path.parent)
@@ -480,6 +782,19 @@ class Catalog:
 
     def initialize(self, sources: dict[str, Any], results: dict[str, Any] | None = None,
                    errors: dict[str, str] | None = None) -> None:
+        """Import first-use state only if the catalog is missing.
+
+        sources must pass [inventory.validate_sources()](inventory.py). Optional results maps current
+        record references to raw evidence; errors maps older references to discovery
+        messages. Both default to empty mappings. The method validates sources,
+        serializes writers, publishes a completed initial database, then exports
+        inventory JSON. Existing catalogs are not replaced or reimported.
+
+        Returns None. Validation/storage errors propagate. ExportError means the
+        initial database committed but its inventory export failed. This method
+        neither scans files nor invents result times; the caller supplies adoption
+        data gathered from older output.
+        """
         from .inventory import validate_sources
         validate_sources(sources)
         with self._writer():
@@ -492,6 +807,12 @@ class Catalog:
                     raise ExportError("Catalog initialized; inventory export failed; regenerate exports: " + str(error)) from error
 
     def _export_inventory(self) -> None:
+        """Write inventory JSON from the catalog's current source entries.
+
+        The method returns None after replacing the export. Read, path, serialization,
+        and file-write errors propagate. Deleted-source generation history and full
+        raw result rows are not added to the source-entry export.
+        """
         sources, _ = self.sources()
         _atomic_json(_state_path(self.root, "inventory.json"), {"schema": 1, "sources": sources})
 
@@ -499,6 +820,39 @@ class Catalog:
               generations: dict[str, int], initial_sources: dict[str, Any],
               initial_results: dict[str, Any], initial_errors: dict[str, str],
               before_commit: Callable[[], None] | None = None) -> None:
+        """Commit source changes after comparing them with the caller's loaded state.
+
+        Args:
+            changes (dict): Normalized source keys mapped to replacement entries, or
+                None to delete current ownership.
+            baseline (dict): Detached source entries previously read by the caller.
+            generations (dict[str, int]): Their counters from [sources()](catalog.py);
+                sources absent from the loaded state have no counter.
+            initial_sources (dict): Source entries to adopt only if no catalog exists.
+            initial_results (dict): Matching raw results for that first-use adoption.
+            initial_errors (dict): Older-record diagnostic messages for adoption.
+            before_commit (Callable, optional): No-argument callback after all requested
+                guards succeed, while the writer lock and transaction remain held. A
+                conflict skips it. Defaults to None.
+
+        The method checks loaded generations and, for an absent loaded generation,
+        expected source structure. It preserves unrelated concurrent source updates. A
+        stale loaded generation raises ConflictError. For a record present in both the
+        loaded and current entries, the method also rejects a requested summary change
+        when the current summary differs from the baseline. This applies even when the
+        two changed summaries are equal. If the caller leaves a summary unchanged, the
+        method can merge compatible current summary data into the requested source
+        update. Structural changes advance source generations; summary-only changes do
+        not. Deletion retains private counter history so recreation uses a later number.
+
+        Returns None after commit and inventory export. First-use adoption can publish
+        its initial database before the requested-change transaction begins. A later
+        conflict or callback failure therefore does not undo that initialization.
+        Callback errors abort requested database changes, but external callback effects
+        are not reversed, including if a later commit fails. ExportError means the
+        requested changes committed before export failed. Validation, callback, and
+        storage errors propagate; this operation does not roll back physical output.
+        """
         from .inventory import validate_sources
         validate_sources({source: entry for source, entry in changes.items() if entry is not None})
         validate_sources(baseline)
@@ -552,6 +906,29 @@ class Catalog:
     def publish(self, reference: str, result: dict[str, Any], token: dict[str, Any],
                 current_fingerprint: str | None,
                 expected_result: dict[str, Any] | None = None) -> None:
+        """Commit a full result and summary for the occurrence identified before checking.
+
+        reference resolves inside root. result is raw overall/per-phase evidence.
+        token is the mapping captured by [token()](catalog.py) at the start of the
+        check. current_fingerprint is the caller's checking-input digest, or None
+        when unavailable; it must equal the result fingerprint. A known digest must
+        be 64 lowercase hexadecimal characters. A Boolean overall status and an
+        actual accepted overall timestamp are required. Invalid evidence or identity
+        raises CatalogError before publication.
+
+        With expected_result, reuse must supply exactly that serialized raw payload,
+        including field types, and the stored result must still match it inside the
+        transaction. None omits that comparison for fresh publication. A changed or
+        deleted result raises ConflictError. The current owner token and actual
+        metadata bytes must also match; replaced/deleted ownership or changed metadata
+        raises ConflictError before committing the result.
+
+        Returns None. Full phases and the descriptive source summary commit together.
+        Unchanged raw evidence is not rewritten, though a summary can still update.
+        Changed JSON exports are written afterward; ExportError leaves committed
+        catalog state in place. Storage errors also propagate. This method neither
+        recomputes the checking inputs nor locks compiler execution or physical files.
+        """
         from .inventory import _is_digest
         validate_result(result)
         if (type(result.get("status_ok")) is not bool or not _time(result.get("timestamp")) or
@@ -612,6 +989,15 @@ class Catalog:
                 raise ExportError("Catalog committed; checking export failed; regenerate exports: " + str(error)) from error
 
     def regenerate_exports(self) -> None:
+        """Rewrite inventory and result JSON from an existing catalog's raw state.
+
+        The method holds the writer lock, replaces inventory JSON, then writes result
+        exports. It returns None without rechecking code, changing saved timestamps,
+        rebuilding phase inventories, or recreating source, metadata, or log files.
+        A missing catalog raises CatalogError before state or exports are created.
+        Read/validation/write errors propagate and can leave some exports already
+        rewritten. Older JSON is not imported as recovery.
+        """
         if not self.exists:
             raise CatalogError("Cannot regenerate exports without an existing catalog: " + str(self.path))
         with self._writer():
@@ -624,6 +1010,14 @@ class Catalog:
 
 
 def locate(metadata: str | Path) -> Catalog | None:
+    """Find the nearest ancestor catalog for a block metadata path.
+
+    metadata is resolved to an absolute path. The function validates encountered
+    state locations while walking its ancestors and returns the first existing
+    [Catalog](catalog.py), or None if none exists. Inventory JSON alone does not
+    establish a catalog. Path/storage errors propagate; missing state is neither
+    initialized nor written.
+    """
     path = Path(metadata).resolve()
     for root in path.parents:
         if not os.path.lexists(root / STATE_DIRECTORY):
@@ -637,8 +1031,10 @@ def locate(metadata: str | Path) -> Catalog | None:
 if __name__ == "__main__":  # pragma: no cover
     import argparse
     parser = argparse.ArgumentParser(prog="python -m rst_code_example_pipeline.catalog")
-    parser.add_argument("--build-dir", "-B", required=True)
-    parser.add_argument("--export", action="store_true", required=True)
+    parser.add_argument("--build-dir", "-B", required=True,
+                        help="Build root containing the existing canonical catalog")
+    parser.add_argument("--export", action="store_true", required=True,
+                        help="Regenerate inventory and result JSON without rechecking code")
     arguments = parser.parse_args()
     try:
         Catalog(arguments.build_dir).regenerate_exports()

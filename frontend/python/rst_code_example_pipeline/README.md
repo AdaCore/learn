@@ -18,8 +18,10 @@ The package provides three commands:
 
 ## Set up the tools
 
-You need [Python](https://www.python.org/) 3.10 or later and a shell that can run
-these commands. From this package's root directory, install it in [editable
+You need [Python](https://www.python.org/) 3.10 or later on a Unix-like system
+with the [fcntl module](https://docs.python.org/3/library/fcntl.html) and a shell
+that can run these commands. The catalog uses fcntl.flock to coordinate local
+writers. From this package's root directory, install it in [editable
 mode](https://pip.pypa.io/en/stable/topics/local-project-installs/) so changes to its source remain available to the installed commands:
 
 ```sh
@@ -108,8 +110,8 @@ With no `--build-dir`, both commands use the directory containing the
 selection, which is `test_output` here. Each extraction command replaces the
 selection with records for its current input documents. Outputs from earlier
 extractions may remain in the build directory, but this checking command
-reads only the selected records. To check everything retained in a build
-directory, use `check-code --build-dir test_output` without a selection.
+reads only the selected records. To check all records currently tracked in the build directory's catalog,
+use `check-code --build-dir test_output` without a selection.
 
 The selection uses [JSON](https://www.json.org/json-en.html). New selections
 also describe the selected sources and the saved bytes of each block record.
@@ -119,7 +121,8 @@ causes checking to fail; an intentionally empty selection checks nothing
 and succeeds. The
 [selection explanation](ARCHITECTURE.md#selecting-records-for-checking)
 describes its fields and support for older files containing only project
-names. [Source snapshots](ARCHITECTURE.md#keeping-the-sources-for-each-occurrence)
+names. With a catalog, those names select current records in the named
+project subtrees. [Source snapshots](ARCHITECTURE.md#keeping-the-sources-for-each-occurrence)
 let repeated examples retain the earlier source declarations they need.
 
 To keep the selection outside the build directory, give both paths:
@@ -167,10 +170,14 @@ build directory.
 
 ## Keep track of extracted documents
 
-Extraction maintains a [source inventory](ARCHITECTURE.md#tracking-sources-across-extractions)
-in `test_output/.rst_pipeline/inventory.json`. It remembers the records
-produced by each document across commands. Replacing a command's selection
-file does not discard entries for other documents in this inventory.
+Extraction maintains a [SQLite](https://www.sqlite.org/about.html) catalog in
+`test_output/.rst_pipeline/catalog.sqlite3`. It records which document
+produced each current block record and stores full checking results. The
+commands use this catalog as the authoritative state across runs. They also
+export `inventory.json` and `block_checks.json` so existing tools can read
+those JSON files. Replacing a command's selection does not discard catalog
+entries for other documents. The [source-inventory explanation](ARCHITECTURE.md#tracking-sources-across-extractions)
+describes the records and their separate cleanup information.
 
 Continue the greeting workflow with an explicit selection:
 
@@ -180,7 +187,7 @@ check-code --extracted_projects test_output/extracted_projects.json
 ```
 
 A successful full extraction marks `hello.rst` complete. This means that
-extraction considered the entire document successfully, including when it
+extraction successfully processed the entire document, including when it
 contains no supported code blocks. Targeted extraction and extraction with
 handled block failures mark it incomplete. A full update can remove older
 output for that document even when a project was renamed or removed.
@@ -192,11 +199,10 @@ the directory containing `test_output`:
 
 ```sh
 python3 - <<'PYTHON'
-import json
-from pathlib import Path
+from rst_code_example_pipeline.catalog import Catalog
 
-inventory = json.loads(Path("test_output/.rst_pipeline/inventory.json").read_text())
-for source, entry in inventory["sources"].items():
+sources, _ = Catalog("test_output").sources()
+for source, entry in sources.items():
     print(source, "complete:", entry["complete"])
     for record, details in entry["records"].items():
         outcome = details.get("check")
@@ -212,18 +218,59 @@ A reused result retains its original checking time. The
 [summary explanation](ARCHITECTURE.md#recording-checking-outcomes) describes
 these times, earlier successful results, and when summaries are refreshed.
 
-Use a selection to check the intended records after extraction. Without a
-selection, `check-code --build-dir test_output` still searches all retained
-block records, including older output left by an incomplete run. The
-inventory does not limit that search.
+Use a selection to check only the records emitted by an extraction command.
+Without one, `check-code --build-dir test_output` queries all current records
+in the catalog. Directories remembered only for later cleanup are excluded.
+When no catalog exists, `check-code` can import legacy inventory and readable
+records from older output before checking. Entries inferred for previously
+unknown sources are incomplete. Invalid older records are reported rather
+than silently omitted. An explicit empty record selection skips this work
+and does not create a catalog. The
+[adoption explanation](ARCHITECTURE.md#adopting-older-output) describes this
+transition.
 
-If persistent inventory data or its storage path is invalid or unreadable,
-`extract-code` and `check-code` report an error. `check-block` encounters
-inventory errors when recording a non-skipped outcome; a no-check block
-returns without validating inventory. To rebuild without removing the
-existing output, extract into a fresh build directory and check its new
-selection. See [failure handling](ARCHITECTURE.md#updating-one-source-and-cleaning-older-output)
-for what remains after a partial update.
+### Inspect and recover saved state
+
+The [Catalog API](src/rst_code_example_pipeline/catalog.py) can also return
+full saved results. For example, list records whose saved overall outcome
+failed:
+
+```sh
+python3 - <<'PYTHON'
+from rst_code_example_pipeline.catalog import Catalog
+
+for row in Catalog("test_output").query_results(status_ok=False):
+    print(row["reference"], row["result"].get("checks", {}))
+PYTHON
+```
+
+The returned phase details describe saved checks; they do not contain log
+contents or establish that current inputs still match. Reuse still requires
+the [checking cache comparison](#reuse-check-results), including real saved
+checking times and referenced log files.
+
+A catalog error makes `extract-code` or `check-code` fail when the affected
+state is accessed. `check-block` accesses the catalog for examples it does
+not skip; a no-check example still returns without validating it. Once a
+catalog exists, older JSON contents cannot override it. Missing or stale
+JSON exports can be regenerated from an existing valid catalog:
+
+```sh
+python3 -m rst_code_example_pipeline.catalog --build-dir test_output --export
+```
+
+This writes inventory and result exports without rechecking examples or
+changing their saved times. It does not recreate source files, block
+metadata, or logs. A failed export can follow a committed catalog update;
+regeneration repairs the export rather than undoing that update. If there
+is no catalog, the command fails without creating one.
+
+For interrupted-write recovery and the limits of validation, read
+[storage recovery](ARCHITECTURE.md#recovering-catalog-storage-and-exports).
+To rebuild unusable state while keeping the existing files for inspection,
+extract into a fresh build directory and check its new selection. The
+[cleanup explanation](ARCHITECTURE.md#updating-one-source-and-cleaning-older-output)
+identifies what can remain after a partial update.
 
 ## Extract only documents that need an update
 
@@ -294,15 +341,15 @@ describes these comparisons and tool probes.
 Each refreshed document is extracted from its beginning so earlier blocks
 supply the sources needed by later ones. Removed sources are cleaned up
 using the inventory's saved source and occurrence information; their old
-records do not enter this run's selection. Sources outside the scope remain
-untouched. A missing source with no recorded or readable older output has
+records do not enter this run's selection. The command does not refresh or
+remove extracted files for sources outside the scope. A missing source with no recorded or readable older output has
 nothing to remove.
 
 Checking the new selection checks only records emitted by this invocation,
 so it skips retained unchanged documents. A run with no work writes an
-intentional empty selection. A direct build-directory scan still searches
-all retained records. Extraction does not run checks or advance checking
-timestamps.
+intentional empty selection. Checking the build directory without a selection
+still queries all current catalog records, including compatible unchanged
+documents. Extraction does not run checks or advance checking timestamps.
 
 `--changed-files` and `--since-commit` are mutually exclusive and cannot be
 combined with `--code-block-at`. Add `--force-extraction` to refresh all
@@ -343,16 +390,18 @@ To split the blocks again, bypassing reads from that cache, use:
 extract-code --force-extraction --build-dir test_output hello.rst
 ```
 
-Successful fresh contents can still be saved in the extraction cache. This
-option does not force checking commands to rerun their checks. Conversely,
-the checking commands' `--force` option does not repeat source extraction.
-An extraction-cache save warning does not by itself invalidate successfully
-written example files; future extraction may need to split the block again.
+The extractor can still save newly split source contents in the extraction cache
+after its output writes succeed. This option does not force checking commands to
+rerun their checks. Conversely, the checking commands' `--force` option does not
+repeat source extraction. An extraction-cache save warning does not by itself
+invalidate successfully written example files; future extraction may need to
+split the block again.
 
 ### Reuse check results
 
 When you retain the build directory, `check-code` and `check-block` can reuse
-a saved result. Repeating the checking command is enough:
+a saved result from the catalog, or standalone result JSON when there is no
+catalog. Repeating the checking command is enough:
 
 ```sh
 check-code --verbose --build-dir test_output
@@ -360,8 +409,11 @@ check-code --verbose --build-dir test_output
 
 The command still obtains tool versions, but it can skip the example's
 checks when the extracted inputs and saved result are compatible. A reused
-failure still fails the command. Changed inputs, unreadable records, missing
-checking details, or missing referenced logs cause a fresh check. The
+failure still fails the command. Changed inputs, missing checking details,
+missing actual overall or phase times, or missing referenced logs cause a
+fresh check. Catalog errors fail the operation; they do not cause a fallback
+to result JSON. Unreadable standalone legacy result JSON can instead cause
+a fresh check. The
 [cache explanation](ARCHITECTURE.md#reusing-a-saved-result) describes what the
 comparison covers.
 
@@ -398,7 +450,7 @@ compiler diagnostics collected during a fresh check.
 - `check-code` and `check-block` exit with status `1` if a checked example
   fails, including when its block information cannot be loaded. They exit
   with status `0` otherwise. Missing or invalid selections, invalid inventory
-  state, and failures saving checking summaries also cause status `1` when
+  state, and failures publishing or exporting checking results also cause status `1` when
   handled by the command. An empty selection is valid.
 - `extract-code` exits with status `1` if an attempted block cannot be
   extracted, its declarations fail validation, or an input or selection

@@ -60,15 +60,18 @@ class CodeCheck(object):
 class BlockCheck(object):
     """Group a block's overall outcome with the records of its checking phases.
 
-    The [check_code_block.check_block() function](check_code_block.py) saves this object beside the
-    block's extracted files. Loading restores the phase records as
-    [CodeCheck](checks.py) objects, preserving their recorded fields.
-    Construction alone does not establish that the result can be reused:
-    [cache.can_reuse()](cache.py) also compares input identity and checks the
-    phase records. Older results without a fingerprint remain loadable.
+    The [check_code_block.check_block() function](check_code_block.py) creates these
+    objects for checking. It uses [inventory.CheckSession](inventory.py) to load and
+    save results through an existing catalog, or standalone result JSON when no catalog
+    exists. The catalog also exports JSON beside the extracted files. The standalone
+    [from_json_file()](checks.py) loader restores phase records as
+    [CodeCheck](checks.py) objects. That method describes how constructor defaults
+    handle missing or None timestamps. Construction alone does not establish that the
+    result can be reused: [cache.can_reuse()](cache.py) also compares input identity and
+    checks the phase records. Older results without a fingerprint remain loadable.
 
-    For a source-checkout overview, see
-    [saved results](../../ARCHITECTURE.md#saved-results).
+    For a source-checkout overview, see [saved
+    results](../../ARCHITECTURE.md#saved-results).
     """
 
     @staticmethod
@@ -80,10 +83,12 @@ class BlockCheck(object):
                 ``block_checks.json`` in the current working directory.
 
         Returns:
-            BlockCheck, optional: The restored result, or None if the path
-            is absent or is not a regular file. Saved timestamps and other
-            phase fields are retained. Older records may lack a fingerprint
-            or completed-phase list and therefore be ineligible for reuse.
+            BlockCheck, optional: The restored result, or None if the path is absent or
+            is not a regular file. Supplied non-None timestamps and other phase fields
+            are retained. A missing or None timestamp uses the constructor's
+            current-time default; this is not evidence of an actual check. Older records
+            may lack a fingerprint or completed-phase list and therefore be ineligible
+            for reuse.
 
         Raises:
             OSError: If a regular result file cannot be read.
@@ -93,10 +98,15 @@ class BlockCheck(object):
             AttributeError: If the saved phase collection is not a mapping.
 
         Note:
-            Loading does not validate the result for reuse. The
-            [check_code_block.check_block() function](check_code_block.py) catches
-            loading errors
-            and attempts fresh checks instead.
+            This standalone loader propagates errors and does not validate reuse.
+            Pipeline checking instead uses
+            [inventory.CheckSession.load()](inventory.py), which requires actual saved
+            overall and phase times before construction. That method reads authoritative
+            catalog results when a catalog exists; catalog errors propagate without a
+            JSON fallback. The checking function can attempt fresh checks after other
+            handled errors while loading a standalone result.
+            [cache.can_reuse()](cache.py) separately checks inputs, phase records, and
+            logs.
         """
 
         if json_filename is None:
