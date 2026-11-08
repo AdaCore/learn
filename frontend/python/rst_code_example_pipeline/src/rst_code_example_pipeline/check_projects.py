@@ -1,23 +1,35 @@
 #! /usr/bin/env python3
 
 """Check extracted examples selected from a build directory.
+
 The check-code command uses check_projects() to find saved block descriptions
-and run their requested checks. A selection containing record paths limits
-checking to those exact records; the command verifies their source filenames
-and rejects references outside the build directory. Repeated paths are
-considered once and an empty record selection checks nothing. With an older
-project-only selection, the command scans the named project directories.
-With no selection argument, it scans all block_info.json files below the
-build directory.
-Inactive blocks are skipped. Reported discovery errors and failed checks make
-the command fail; unhandled errors can also terminate it.
-A missing or nonregular explicit selection is an error. Selections with
-source descriptions require the metadata file's saved byte digest to match.
-The command validates existing inventory state before discovery and records
-descriptive checking summaries without using them to decide cache reuse.
-After checking without discovery or result-recording errors, it refreshes a
-nonempty enriched selection from inventory. Reused results keep their
-original checking times.
+and run their requested checks. An existing SQLite catalog identifies the
+current records for each source document.
+
+Without one, the command can import legacy inventory and readable older block
+records before checking. Previously unknown sources inferred from those
+records get incomplete entries; invalid older metadata is recorded as a
+discovery error. Import creates a catalog only if at least one current record
+or discovery error exists. An explicit empty record selection skips this
+import, checks nothing, and creates no catalog.
+
+A selection with record paths limits discovery to those exact paths; otherwise
+project names or all current catalog records determine the scope. Before a
+catalog exists, directory scanning remains the fallback. Catalog errors are
+reported without a fallback scan.
+
+The command rejects outside-root paths and checks selected source names.
+Enriched selections also require the actual metadata bytes to match their
+saved digest. Inactive blocks are skipped.
+
+check_block() uses CheckSession to load and save full checking results; the
+catalog commits a result and summary together before exporting JSON. Discovery
+errors, publication failures, and failed checks make the command fail;
+unhandled errors can also terminate it.
+
+After checking, the command refreshes a nonempty enriched selection from
+inventory if discovery reported no skipped paths and no per-block exception
+was handled. Reused results keep their original checking times.
 """
 
 import argparse
@@ -138,52 +150,62 @@ def get_blocks(json_files_regex_list: list[str],
 
 def get_projects(build_dir: str, projects_list_file: str | None = None,
                  skipped: list[str] | None = None) -> dict[str, list[tuple[blocks.CodeBlock, str]]]:
-    """Find block descriptions after changing into the build directory.
+    """Find saved block descriptions after changing into the build directory.
 
     Args:
-        build_dir (str): Directory containing extracted examples and any
-            persistent [inventory](inventory.py).
+        build_dir (str): Directory containing extracted examples and optional [catalog
+            and inventory state](inventory.py).
         projects_list_file (str, optional): [ProjectsList](extract_projects.py)
-            selection file. A relative path is interpreted from build_dir.
-            None searches all block_info.json files below that directory.
-        skipped (list[str], optional): List receiving invalid inventory or
-            selection paths, invalid record references, and records skipped by
-            [get_blocks()](check_projects.py). Errors are reported even when
-            this list is absent.
+            selection. Relative paths are interpreted from build_dir. None selects all
+            current catalog records, or scans if no catalog exists.
+        skipped (list[str], optional): List receiving paths for invalid state, invalid
+            selections, initial-discovery errors, and records skipped by
+            [get_blocks()](check_projects.py). Reports are printed even without it.
 
     Returns:
-        dict: Project names mapped to (CodeBlock, absolute record path) lists.
-        A records mapping supplies literal paths resolved inside build_dir,
-        with repeated resolved paths considered once. Each record's source
-        must match its selection entry. When sources is present, its enriched
-        row is looked up under the supplied reference before normalization,
-        and the actual metadata bytes must match that row's metadata_sha256.
-        Conflicting source or enriched entries for the same resolved path are
-        reported. Valid records can be returned alongside reported errors.
+        dict: Project names mapped to lists of (CodeBlock, absolute record path) pairs.
+        Valid records can be returned alongside reported errors.
 
-        An empty records mapping returns no blocks. A projects-only selection
-        makes the function search the named directories instead. No selection
-        means a scan of all retained records, regardless of which paths the
-        inventory currently tracks.
+    A records selection supplies literal paths resolved inside build_dir, with repeated
+    resolved paths considered once. Sources must match the selection. When the selection
+    includes descriptions in its sources mapping, the expected row is looked up under
+    the supplied reference before normalization; actual metadata bytes must match its
+    metadata_sha256. Conflicting source or enriched rows for the same resolved path are
+    reported. An empty records mapping returns no blocks without initializing a catalog.
+
+    Before loading requested exact paths or searching all records or selected projects,
+    the function calls [Inventory.adopt_legacy()](inventory.py). That helper creates a
+    missing catalog only if at least one current legacy record or discovery error
+    exists. An explicit empty records selection skips the call. Once a catalog exists,
+    explicit records must be current and belong to the selected source. A project-only
+    selection queries current records below those projects; no selection queries all
+    current records. These latter two routes also compare actual metadata with catalog
+    digests and report stored discovery errors. An explicit selection uses its own
+    enriched digests, if any; [CheckSession](inventory.py) separately verifies catalog
+    metadata for checks that are not skipped by a no-check declaration. If no catalog
+    was established, project/all discovery uses directory scanning.
 
     Note:
-        Before discovery, the function loads and validates any persistent
-        inventory. Missing inventory is valid. It reports OSError, ValueError,
-        TypeError, and RecursionError from inventory or selection loading,
-        appends the affected path when skipped is supplied, and returns no
-        records. An explicit missing or nonregular selection is also an error.
-        Other discovery errors, including missing expected mapping keys, can
-        propagate. The function leaves the working directory at build_dir on
-        normal return and does not reset selected tools.
+        The function first constructs Inventory with an empty source scope, checking
+        core state paths and catalog schema without loading every source payload. Legacy
+        inventory JSON, when used, is still validated in full. Missing state is valid.
+        The function reports OSError, ValueError, TypeError, and RecursionError from
+        handled state, selection, and catalog operations and returns no records for
+        those failures. It never substitutes a directory scan after a catalog error. A
+        missing or nonregular explicit selection is an error. Other failures, including
+        missing expected mapping keys, can propagate. Normal return leaves cwd at
+        build_dir and does not reset tools.
 
-        The optional source-checkout [selection explanation](../../ARCHITECTURE.md#selecting-records-for-checking)
-        describes the format, its producers, and inventory summaries.
+        The optional source-checkout [selection
+        explanation](../../ARCHITECTURE.md#selecting-records-for-checking) describes the
+        formats and discovery routes.
     """
     json_files_regex_list: list[str] = list()
+    catalog_projects: list[str] | None = None
 
     os.chdir(build_dir)
     try:
-        inventory.Inventory(Path.cwd())
+        source_inventory = inventory.Inventory(Path.cwd(), source_names=[])
     except (OSError, ValueError, TypeError, RecursionError) as error:
         print("ERROR: Could not load source inventory: " + str(error))
         if skipped is not None:
@@ -232,8 +254,27 @@ def get_projects(build_dir: str, projects_list_file: str | None = None,
                                 reference, error))
                             if skipped is not None:
                                 skipped.append(reference)
+                if paths:
+                    try:
+                        source_inventory.adopt_legacy()
+                        if source_inventory.catalog.exists:
+                            current = source_inventory.catalog.records(
+                                [str(Path(path).relative_to(root)) for path in paths])
+                            for path, source in list(paths.items()):
+                                row = current.get(Path(path).relative_to(root).as_posix())
+                                if row is None or row["source"] != source:
+                                    print("ERROR: Selected record is not current in catalog: " + path)
+                                    if skipped is not None:
+                                        skipped.append(path)
+                                    paths.pop(path)
+                    except (OSError, ValueError, TypeError, RecursionError) as error:
+                        print("ERROR: Could not read selected catalog records: " + str(error))
+                        if skipped is not None:
+                            skipped.append(str(source_inventory.catalog_path))
+                        return {}
                 return get_blocks(list(paths), skipped, literal=True,
                                   expected_sources=paths, expected_records=expected_records)
+            catalog_projects = list(extracted_projects.projects)
             for prj in extracted_projects.projects:
                 json_files_regex_list.append(extract_projects.get_project_dir(prj) +
                                             "/**/" + constants.BLOCK_INFO_FILENAME)
@@ -242,6 +283,26 @@ def get_projects(build_dir: str, projects_list_file: str | None = None,
     else:
         json_files_regex_list.append("./**/" + constants.BLOCK_INFO_FILENAME)
 
+    if json_files_regex_list:
+        try:
+            source_inventory.adopt_legacy()
+            if source_inventory.catalog.exists:
+                current = source_inventory.catalog.records(projects=catalog_projects)
+                root = Path.cwd()
+                for reference, message in source_inventory.catalog.errors(projects=catalog_projects).items():
+                    path = str(root / reference)
+                    print("ERROR: Legacy record could not be adopted: " + path + ": " + message)
+                    if skipped is not None:
+                        skipped.append(path)
+                paths = {str(root / reference): row["source"] for reference, row in current.items()}
+                expected = {str(root / reference): row["record"] for reference, row in current.items()}
+                return get_blocks(list(paths), skipped, literal=True,
+                                  expected_sources=paths, expected_records=expected)
+        except (OSError, ValueError, TypeError, RecursionError) as error:
+            print("ERROR: Could not read catalog records: " + str(error))
+            if skipped is not None:
+                skipped.append(str(source_inventory.catalog_path))
+            return {}
     projects = get_blocks(json_files_regex_list, skipped)
 
     return projects
@@ -261,7 +322,8 @@ def check_projects(build_dir: str, projects_list_file: str | None = None) -> boo
     Args:
         build_dir (str): Directory containing extracted examples.
         projects_list_file (str, optional): Selection passed to
-            [get_projects()](check_projects.py), or None for a directory scan.
+            [get_projects()](check_projects.py), or None for all current records
+            (with directory scanning only before a catalog exists).
 
     Returns:
         bool: True if discovery reports invalid state or skipped records, an
@@ -272,7 +334,7 @@ def check_projects(build_dir: str, projects_list_file: str | None = None) -> boo
 
     Note:
         The function reports OSError, ValueError, and TypeError while checking
-        a block or recording its inventory summary, then attempts later blocks.
+        a block or publishing/exporting its result, then attempts later blocks.
         After each attempt it restores the entry working directory and resets
         selected-tool links. Cleanup failures and other exceptions propagate;
         discovery errors can also propagate before directory restoration.
@@ -282,8 +344,9 @@ def check_projects(build_dir: str, projects_list_file: str | None = None) -> boo
         skipped paths and no per-block exception was handled. A failed checking
         status alone does not prevent this refresh. Empty or older unenriched
         selections are not refreshed. The same three exception types during
-        refresh or writing are reported and make the result True. That write
-        is separate from inventory updates and can leave a partial selection.
+        refresh or writing are reported and make the result True. That selection write is separate from catalog commits and JSON exports;
+        it can leave a partial selection. A catalog result can already have committed
+        when a later export or selection write fails.
         The entry working directory is restored on normal return.
     """
 

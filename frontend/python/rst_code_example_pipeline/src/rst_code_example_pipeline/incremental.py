@@ -1,7 +1,9 @@
 """Choose which scoped documents need full extraction or output removal.
 
 [select()](incremental.py) reads the build root's persistent
-[inventory.Inventory](inventory.py), then combines explicit or
+[inventory.Inventory](inventory.py), backed by the [Catalog](catalog.py) when
+one exists. It reads known source keys and then loads only candidate source
+entries. The selector combines explicit or
 [Git](https://git-scm.com/) change hints with validation of every candidate's retained inputs. A complete
 compatible document can remain unchanged without reparsing its text.
 The extraction command uses [Selection](incremental.py) to find whole files
@@ -76,6 +78,7 @@ def _scope(paths: list[str], store: inventory.Inventory) -> _Scope:
     raise ValueError; path-resolution and file-inspection errors propagate.
     This function writes nothing.
     """
+    known_sources = set(store.source_names())
     files: set[Path] = set()
     directories: set[Path] = set()
     for name in paths:
@@ -83,7 +86,7 @@ def _scope(paths: list[str], store: inventory.Inventory) -> _Scope:
         try:
             mode = path.stat().st_mode
         except FileNotFoundError:
-            if path.suffix.lower() != ".rst" and str(path) not in store.sources:
+            if path.suffix.lower() != ".rst" and str(path) not in known_sources:
                 raise ValueError("Missing incremental scope: " + str(path))
             files.add(path)
         else:
@@ -228,41 +231,46 @@ def select(build_dir: str | Path, paths: list[str],
 
     Args:
         build_dir (str | Path): Root containing the persistent inventory baseline.
-        paths (list[str]): Nonempty positional files/directories, resolved from
-            the caller's working directory by [_scope()](incremental.py).
-        changed_files (list[str], optional): Nonempty changed-file hints within
-            scope. Explicit file scope accepts any suffix; other hints need
-            a case-insensitive .rst suffix. This mode does not require Git.
-        since_commit (str, optional): [Git commit](https://git-scm.com/docs/gitglossary#def_commit)
-            compared with the current [worktree](https://git-scm.com/docs/gitglossary#def_worktree),
-            including [staged, unstaged, and nonignored untracked sources](https://git-scm.com/docs/git-status#_description).
-            All scope paths must remain within that worktree.
-        force (bool): Select every present candidate for full extraction.
-            Defaults to False.
+        paths (list[str]): Nonempty positional files/directories, resolved from the
+            caller's working directory by [_scope()](incremental.py).
+        changed_files (list[str], optional): Nonempty changed-file hints within scope.
+            Explicit file scope accepts any suffix; other hints need a case-insensitive
+            .rst suffix. This mode does not require Git.
+        since_commit (str, optional): [Git
+            commit](https://git-scm.com/docs/gitglossary#def_commit) compared with the
+            current [worktree](https://git-scm.com/docs/gitglossary#def_worktree),
+            including [staged, unstaged, and nonignored untracked
+            sources](https://git-scm.com/docs/git-status#_description). All scope paths
+            must remain within that worktree.
+        force (bool): Select every present candidate for full extraction. Defaults to
+            False.
 
     Returns:
-        Selection: Sorted normalized absolute changed and removed paths with
-        diagnostic reasons. Present change hints always require extraction.
-        Other present candidates also require it when their baseline is missing,
-        incomplete, incompatible, or unavailable. An absent candidate enters
-        removed even when no earlier output exists.
+        Selection: Sorted normalized absolute changed and removed paths with diagnostic
+        reasons. Present change hints always require extraction. Other present
+        candidates also require it when their baseline is missing, incomplete,
+        incompatible, or unavailable. An absent candidate enters removed even when no
+        earlier output exists.
 
     Exactly one mode is required. In changed-files mode, the function includes
-    explicitly scoped files and recursively finds files with a .rst suffix
-    under the scoped directories, ignoring suffix case. Git mode discovers
-    tracked and nonignored untracked sources within scope. Both modes add
-    change hints and earlier inventoried paths in scope. Invalid modes,
-    scopes, Git input, or a nonregular candidate raise ValueError. Inventory loading or common extraction-information errors can
-    also propagate before a plan is returned. OSError, ValueError, TypeError,
-    and RuntimeError while validating an individual baseline instead request
-    that file's extraction. If inspecting a source file's filesystem status
-    fails for a reason other than the file being missing, the function selects
-    that source for extraction.
+    explicitly scoped files and recursively finds files with a .rst suffix under the
+    scoped directories, ignoring suffix case. Git mode discovers tracked and nonignored
+    untracked sources within scope. Both modes add change hints and earlier inventoried
+    paths in scope. Invalid modes, scopes, Git input, or a nonregular candidate raise
+    ValueError. Inventory loading or common extraction-information errors can also
+    propagate before a plan is returned. If validating an individual baseline raises
+    OSError, ValueError, TypeError, or RuntimeError, the function instead selects that
+    file for extraction. If inspecting a source file's filesystem status fails for a
+    reason other than the file being missing, the function selects that source for
+    extraction.
 
-    The function neither writes inventory/output/selection files nor changes
-    cwd. Compiler-tool validation can select and clear tool links; failure in
-    that cleanup can prevent retention. The caller performs the selected
-    extraction and removal work.
+    The function first discovers known source keys without loading their payloads, then
+    loads only candidate source entries from an existing catalog. Without a catalog,
+    legacy inventory JSON is still read and validated in full. Missing state remains
+    missing: selection neither initializes a catalog nor imports older output. The
+    function writes no inventory, output, or selection files and does not change cwd.
+    Compiler-tool validation can select and clear tool links; failure in that cleanup
+    can prevent retention. The caller performs the selected extraction and removal work.
     """
     if (changed_files is None) == (since_commit is None):
         raise ValueError("Select exactly one incremental mode")
@@ -271,7 +279,7 @@ def select(build_dir: str | Path, paths: list[str],
     if changed_files is not None and not changed_files:
         raise ValueError("Changed-files mode requires at least one path")
     invocation = Path.cwd()
-    store = inventory.Inventory(build_dir)
+    store = inventory.Inventory(build_dir, source_names=[])
     scope = _scope(paths, store)
     if since_commit is not None:
         candidates, hints = _git_selection(scope, since_commit, invocation)
@@ -287,8 +295,9 @@ def select(build_dir: str | Path, paths: list[str],
                 raise ValueError("Changed file is outside source scope: " + str(path))
             if path.suffix.lower() != ".rst" and path not in scope.files:
                 raise ValueError("Changed file is not an RST source: " + str(path))
-    candidates.update(Path(source) for source in store.sources if scope.contains(Path(source)))
+    candidates.update(Path(source) for source in store.source_names() if scope.contains(Path(source)))
     candidates.update(hints)
+    store = inventory.Inventory(build_dir, source_names=[str(path) for path in candidates])
     provenance = extraction_cache.source_provenance()
     tools: dict[tuple[str, ...], dict[str, str] | None] = {}
     changed: list[str] = []

@@ -1,39 +1,49 @@
 #! /usr/bin/env python3
 
 """Extract Ada and C examples from reStructuredText documents for checking.
+
 The extract-code command calls analyze_file() for each document. Every code
 block must name a project. The function splits examples into source files,
 using gnatchop for Ada or filename markers for manual splitting, and
-accumulates those files separately for each project within one document.
-Each emitted block gets its own snapshot of the sources available at that
-point and a block_info.json record describing its requested checks. The
-function generates project files for requested builds and Ada proofs.
+accumulates those files separately for each project within one document. Each
+emitted block gets its own snapshot of the sources available at that point and
+a block_info.json record describing its requested checks. The function
+generates project files for requested builds and Ada proofs.
+
 The command can write a JSON selection of its emitted record paths for
-check-code. Targeted extraction still collects earlier sources needed by
-the selected block. If an occurrence fails during this call, the function
-attempts to remove its saved output.
+check-code. Targeted extraction still collects earlier sources needed by the
+selected block. If an occurrence fails during this call, the function attempts
+to remove its saved output.
+
 The function reports handled extraction and declaration errors and attempts
-later blocks. The command also attempts later input files after handled
-input or selection errors. Any extraction failure makes the
-command exit unsuccessfully; a block without a project name stops
-extraction immediately.
+later blocks. The command also attempts later input files after handled input
+or selection errors. Any extraction failure makes the command exit
+unsuccessfully; a block without a project name stops extraction immediately.
+
 The command can reuse a block's previously split source contents from the
 build directory's extraction cache. Those contents still populate the current
 accumulated sources. Forced extraction splits again, while the checking
 commands separately control reuse of their saved results.
-The command also maintains a persistent inventory of records produced by
-this document, separate from its current selection. Successful full inputs
-are complete, including documents without supported blocks; targeted or
-failed inputs remain incomplete. Inventory failures make extraction fail.
+
+The command also records which source document produced each saved block in a
+SQLite catalog, separate from its current selection. Inventory loads only this
+document's source entry and saves its changes with concurrent-change checks.
+The inventory marks a source complete when full extraction succeeds, including
+when the document contains no supported blocks. Targeted or failed extraction
+leaves it incomplete. The catalog commits before inventory JSON is exported
+and a selection is written. Storage, conflict, and export failures make
+extraction fail, without undoing earlier occurrence writes or all directory
+cleanup.
+
 Incremental modes use positional source files or directories as scope. The
 command refreshes present documents explicitly named as changed or identified
 as changed since a Git commit. It also refreshes other present sources
 discovered within scope when their retained baseline is missing, incomplete,
-or incompatible. Compatible unchanged documents stay in place. Removed
-sources are cleaned up without entering the new checking selection. Put
-scope before --changed-files and its paths. Incremental modes cannot be
-combined with --code-block-at; --force-extraction refreshes every present
-source discovered in scope.
+or incompatible. Compatible unchanged documents stay in place. Removed sources
+are cleaned up without entering the new checking selection. Put scope before
+--changed-files and its paths. Incremental modes cannot be combined with
+--code-block-at; --force-extraction refreshes every present source discovered
+in scope.
 """
 
 # The text above is what argparse prints as this command's help
@@ -222,34 +232,38 @@ def write_project_file(main_file: str | None,
 class ProjectsList(object):
     """Represent the extracted block records selected for a checking run.
 
-    The [extract-code command](../../README.md#save-a-selection-from-extraction)
-    writes this object as JSON, and [check_projects.get_projects()](check_projects.py)
-    reads it to find records to check. The ``projects`` mapping names projects;
-    the optional ``records`` mapping supplies exact block-info paths grouped
-    under normalized source filenames. Record paths are relative to the build
-    directory, even when the selection file is stored elsewhere.
+    The [extract-code command](../../README.md#save-a-selection-from-extraction) writes
+    this object as JSON, and [check_projects.get_projects()](check_projects.py) reads it
+    to find records to check. The ``projects`` mapping names projects; the optional
+    ``records`` mapping supplies exact block-info paths grouped under normalized source
+    filenames. Record paths are relative to the build directory, even when the selection
+    file is stored elsewhere.
 
-    The optional ``sources`` mapping describes the same selected records with
-    input-byte identities, extraction completeness, saved block information,
-    and checking summaries supplied by [inventory.Inventory](inventory.py).
-    It is a subset for this selection, separate from the persistent inventory
-    of all processed documents.
+    The optional ``sources`` mapping describes the same selected records with input-byte
+    identities, extraction completeness, saved block information, and checking summaries
+    supplied by [inventory.Inventory](inventory.py). It is a subset for this selection,
+    separate from the persistent inventory of all processed documents in the
+    [Catalog](catalog.py). Neither this JSON selection nor the exported inventory.json
+    overrides an existing catalog.
 
-    ``records=None`` preserves older project-directory scanning. An empty
-    mapping explicitly selects no records. For an optional source-checkout
-    explanation, see [record selection](../../ARCHITECTURE.md#selecting-records-for-checking).
+    With records=None, checking uses project names to query current catalog records in
+    those project subtrees. It scans project directories only if no catalog is
+    established. An empty records mapping explicitly selects no records. For an optional
+    source-checkout explanation, see [record
+    selection](../../ARCHITECTURE.md#selecting-records-for-checking).
     """
 
     @staticmethod
     def from_json_file(json_filename: str) -> ProjectsList | None:
         """Read a selection file and return a ProjectsList object, or None.
 
-        json_filename names the file; relative paths use the current working
-        directory. None is returned when it does not name a regular file. Missing
-        records preserves older project-directory scanning. File-reading and
+        json_filename names the file; relative paths use the current working directory.
+        None is returned when it does not name a regular file. When records is omitted,
+        checking uses project names to query an existing catalog, with directory
+        scanning only as a fallback before a catalog exists. File-reading and
         JSON-decoding errors propagate, as do constructor errors while validating
-        projects, records, and optional source descriptions. This method neither
-        reads the selected output files nor refreshes the inventory.
+        projects, records, and optional source descriptions. This method neither reads
+        the selected output files nor refreshes the inventory.
         """
 
         if os.path.isfile(json_filename):
@@ -266,25 +280,25 @@ class ProjectsList(object):
 
         Args:
             projects (dict[str, bool], optional): Project names mapped to Boolean
-                values. None creates an empty mapping. Only names are used for
-                older project-directory scanning; producers use True.
-            records (dict[str, list[str]], optional): Source filenames mapped
-                to lists of selected block-info paths. None uses older project
-                scanning; an empty mapping selects nothing. Producers normalize
-                source names with [identities.source_path()](identities.py) and
-                make paths relative to the build directory.
+                values. None creates an empty mapping. Checking uses the names to select
+                current catalog records below those projects, or to scan directories
+                before a catalog exists. Producers use True.
+            records (dict[str, list[str]], optional): Source filenames mapped to lists
+                of selected block-info paths. None selects projects as described above;
+                an empty mapping selects nothing. Producers normalize source names with
+                [identities.source_path()](identities.py) and make paths relative to the
+                build directory.
             sources (dict[str, object], optional): Source descriptions accepted by
-                [inventory.validate_sources()](inventory.py). They must have the
-                same source keys and per-source record-path sets as records.
-                None creates a selection without those descriptions.
+                [inventory.validate_sources()](inventory.py). They must have the same
+                source keys and per-source record-path sets as records. None creates a
+                selection without those descriptions.
 
         Raises:
-            ValueError: If projects is not a string-to-Boolean dictionary, records
-                is not a string-to-list-of-strings dictionary, or sources does
-                not match records. The source validator can also raise errors for
-                invalid fields or object construction and serialization failures.
-                Construction reads no block files and does not resolve selected
-                paths against a build directory.
+            ValueError: If projects is not a string-to-Boolean dictionary, records is
+            not a string-to-list-of-strings dictionary, or sources does not match
+            records. The source validator can also raise errors for invalid fields or
+            object construction and serialization failures. Construction reads no block
+            files and does not resolve selected paths against a build directory.
         """
         self.projects: dict[str, bool] = projects if projects is not None else \
             dict()
@@ -309,12 +323,13 @@ class ProjectsList(object):
     def to_json_file(self, json_filename: str) -> None:
         """Write projects and the non-None records and sources fields as JSON.
 
-        Omitting records preserves project-directory scanning; an empty mapping
-        explicitly selects no blocks. The caller supplies json_filename, whose
-        relative path uses the current working directory. This method does not
-        refresh or revalidate the object, create parent directories, or update the
-        persistent inventory. It writes directly to the selection file, so a file
-        or serialization error can leave a partial file and propagates.
+        When records is omitted, checking uses project names for catalog subtree
+        queries, with directory scanning only before a catalog exists. An empty mapping
+        explicitly selects no blocks. The caller supplies json_filename, whose relative
+        path uses the current working directory. This method does not refresh or
+        revalidate the object, create parent directories, or update the persistent
+        inventory. The method writes directly to the selection file. File or
+        serialization errors propagate and can leave a partial file.
         """
         projects_info: dict[str, object] = {"projects": self.projects}
         if self.records is not None:
@@ -381,8 +396,9 @@ class ProjectsList(object):
         The method leaves a projects-only selection (records is None) unchanged.
         Otherwise, it normalizes source filenames, resolves each selected path
         inside build_dir, and deduplicates the resulting relative paths. It calls
-        [Inventory.selected_sources()](inventory.py) to populate sources, then
-        rebuilds projects from that subset. Cleanup-only rows are omitted.
+        [Inventory.selected_sources()](inventory.py) to populate sources, loading only
+        source entries named by the normalized selection rather than every catalog
+        source. It then rebuilds projects from that subset. Cleanup-only rows are omitted.
 
         This changes the object without writing its selection file. Capturing
         older output for a source without a persistent entry also saves an
@@ -408,7 +424,7 @@ class ProjectsList(object):
                 if relative not in paths:
                     paths.append(relative)
         self.records = normalized
-        self.sources = inventory.Inventory(root).selected_sources(self.records)
+        self.sources = inventory.Inventory(root, source_names=list(self.records)).selected_sources(self.records)
         self.projects = {project: True for entry in self.sources.values()
                          for project in entry["projects"]}
 
@@ -567,9 +583,9 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
     normalized source path, project, and occurrence ID. For an older record
     without an ID, the source path and project must match, together with the
     exact line range.
-    During full extraction, the function removes obsolete output for this
-    source in the projects it processes, then reconciles earlier records in
-    [inventory.Inventory](inventory.py). The latter step includes removed or
+    During full extraction, the function removes obsolete output for this source
+    in the projects it processes before saving its [inventory.Inventory](inventory.py)
+    entry. Inventory then reconciles earlier paths across that source's projects. The latter step includes removed or
     renamed projects and documents with no supported code blocks. It verifies
     an obsolete record's saved source, project, and occurrence ID against the
     earlier inventory entry; older records without an ID also require the
@@ -623,16 +639,22 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
         decoding and newline normalization. A successful full extraction is
         complete, including an empty source; targeted and failed runs are
         incomplete. Its source entry is saved before any optional selection
-        is enriched and written. These saves and occurrence-directory writes
-        are separate operations, so a later failure does not roll them back.
+        is enriched and written. The catalog transaction precedes its JSON export.
+        Occurrence writes and the earlier per-project cleanup happen outside that
+        transaction. Inventory's final cleanup of obsolete saved paths runs only
+        after its source-generation and summary comparisons succeed, before commit.
+        A conflict at that stage prevents that final cleanup, but does not undo
+        earlier extraction writes or per-project removals. Filesystem removals are
+        not restored if a later database or export operation fails.
 
         If an Exception or SystemExit escapes processing, the wrapper attempts
         to invalidate this source's current inventory records while retaining
         the source and paths of earlier output for cleanup. It reports OSError,
         ValueError, or TypeError from that attempt and re-raises the original
         processing error. Other invalidation errors can propagate instead.
-        Initial inventory loading occurs before this handler and can fail
-        without invalidation. Extraction creates no successful checking summary.
+        Initial inventory loading occurs before this handler and can fail without
+        invalidation. It loads only this source's snapshot and generation from an
+        existing catalog; without one, legacy inventory JSON is validated in full. Extraction creates no successful checking summary.
         See the optional [inventory explanation](../../ARCHITECTURE.md#tracking-sources-across-extractions)
         for full and targeted cleanup and the separate saves.
         Source-level [extraction_cache.source_provenance()](extraction_cache.py)
@@ -642,7 +664,7 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
     """
 
     caller_directory = os.getcwd()
-    source_inventory = inventory.Inventory(caller_directory)
+    source_inventory = inventory.Inventory(caller_directory, source_names=[rst_file])
     try:
         return _analyze_file(rst_file, extracted_projects_list_file, source_inventory)
     except (Exception, SystemExit):
@@ -659,25 +681,29 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                   source_inventory: inventory.Inventory) -> bool:
     """Extract one document using the current directory as the build root.
 
-    This implementation is called by [analyze_file()](extract_projects.py).
-    It reads rst_file, processes the relevant projects, and updates
-    extracted_projects_list_file when supplied. Relative input and selection
-    paths use the build root. The required source_inventory is the
-    [inventory.Inventory](inventory.py) loaded by the public wrapper for that
-    same root; this helper uses it to reconcile and save this source's records.
+    This implementation is called by [analyze_file()](extract_projects.py). It reads
+    rst_file, processes the relevant projects, and updates
+    extracted_projects_list_file when supplied. Relative input and selection paths
+    use the build root. The required source_inventory is the
+    [inventory.Inventory](inventory.py) loaded by the public wrapper for that same
+    root, scoped to this source. This helper uses it to reconcile and save this
+    source's records without loading unrelated catalog source payloads.
 
-    The helper returns True if an attempted block fails and its per-block
-    handler completes; otherwise it returns False. Later blocks are attempted
-    with the preceding successful sources after a handled failure. Only
-    completed active occurrences enter the emitted record list. It saves the
-    source's byte digest and full/partial completion state after processing
-    blocks, before enriching and writing an optional selection. Earlier
-    successful output is not rolled back after a later failure.
+    The helper returns True if an attempted block fails and its per-block handler
+    completes; otherwise it returns False. After a handled failure, the helper
+    attempts later blocks using the source files accumulated by preceding
+    successfully extracted blocks. Only completed active occurrences enter the
+    emitted record list. It saves the source's byte digest and full/partial
+    completion state after processing blocks, before enriching and writing an
+    optional selection. Earlier successful output is not rolled back after a later
+    failure. Per-project cleanup also precedes the inventory transaction. The
+    inventory's final obsolete-record cleanup runs inside that transaction after
+    concurrent-change checks; neither a database rollback nor an export failure
+    restores removed directories.
 
-    Input, selection, cleanup, and inventory errors can propagate. This helper
-    does not guarantee restoration of the caller's working directory or
-    invalidate inventory after an unhandled error; the public wrapper supplies
-    those steps.
+    Input, selection, cleanup, and inventory errors can propagate. This helper does
+    not guarantee restoration of the caller's working directory or invalidate
+    inventory after an unhandled error; the public wrapper supplies those steps.
     """
     analysis_error = False
     rst_file = identities.source_path(rst_file)

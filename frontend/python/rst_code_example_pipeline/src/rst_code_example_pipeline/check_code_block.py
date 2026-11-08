@@ -1,18 +1,24 @@
 #! /usr/bin/env python3
 
 """Check extracted code examples, one block_info.json record at a time.
-The check_block() function runs syntax checking, compilation, execution,
-and Ada proof checking according to the block's declarations. If the block
-has an ada-nocheck or c-nocheck declaration, check_block() skips the example
-without running tools. Otherwise, check_block() obtains tool versions and
-reuses a saved outcome only when the extracted inputs and recorded checking
-details remain compatible. The check-code and check-block commands use this
-function; both accept --force to bypass reuse. A reused failure still causes
-these commands to fail. After fresh checks, check_block() writes
-block_checks.json and diagnostic logs for the phases that create them.
-For a record already tracked by a persistent inventory, check_block() also
-saves a descriptive summary of the actual result and its original checking
-time. Inventory summaries do not decide whether a result can be reused.
+
+The check_block() function runs syntax checking, compilation, execution, and
+Ada proof checking according to the block's declarations. An ada-nocheck or
+c-nocheck declaration skips the example without opening a check session or
+running tools.
+
+Otherwise, a CheckSession object captures the current catalog record before
+tool probes and loads earlier results from that catalog, or from standalone
+result JSON when no catalog exists. check_block() reuses an outcome only when
+its extracted inputs and recorded checking details remain compatible. The
+check-code and check-block commands both accept --force to bypass reuse. A
+reused failure still makes these commands fail.
+
+check_block() writes diagnostic logs for phases that create them. CheckSession
+saves the full result and descriptive summary together in the catalog, then
+exports JSON for existing tools. A stale session fails instead of replacing a
+newer record's result. Standalone checks save result JSON beside the metadata.
+Summaries describe outcomes and do not decide whether a result can be reused.
 """
 
 # The text above is what argparse prints as this command's help
@@ -32,6 +38,7 @@ from . import blocks
 from . import cache
 from . import inventory
 from . import checks
+from . import catalog
 from . import constants
 from . import fmt_utils
 from . import toolchain_setup
@@ -70,11 +77,13 @@ def check_block(block: blocks.CodeBlock,
     The [block description](blocks.py) determines which checks to run.
     If the block has a no-check declaration, this function returns without
     invoking tools or saving a result, even when ``force_checks`` is True.
-    Otherwise, tool versions and an input digest are collected before [cache.can_reuse()](cache.py) decides whether
-    a loaded result can supply the outcome. If a compatible saved result
-    records a failure, this function returns True. An absent, unreadable,
-    incompatible, or incomplete record causes fresh checks, as does an
-    unavailable input digest.
+    Otherwise, [inventory.CheckSession](inventory.py) captures the current catalog
+    record before this function collects tool versions and an input digest.
+    [cache.can_reuse()](cache.py) decides whether a loaded result can supply the
+    outcome. A compatible saved failure makes this function return True. No result,
+    unknown saved times, incompatible or incomplete results, or an unavailable input
+    digest cause fresh checks. Catalog errors propagate rather than falling back to
+    JSON; handled errors while loading standalone JSON instead permit fresh checks.
 
     Before considering reuse or running fresh checks, this function reports
     run classes naming another language. These errors affect the returned flag
@@ -96,7 +105,7 @@ def check_block(block: blocks.CodeBlock,
             source filenames.
         json_file (str): Path to its ``block_info.json`` file. Its directory
             must contain the extracted files. The complete path also identifies
-            the metadata checked by [inventory.record_check()](inventory.py).
+            the metadata bound to the [CheckSession](inventory.py).
         verbose (bool): Print commands, tool versions and paths, and progress.
         all_diagnostics (bool): Print the collected compiler diagnostics at the
             end of a fresh check that continues beyond syntax-only checking,
@@ -116,16 +125,18 @@ def check_block(block: blocks.CodeBlock,
         ``json_file`` and does not restore it. Toolchain selection is also
         changed. This function does not reset it when skipping a block, reusing
         a result, or returning after syntax-only checking.
-        Fresh checks save [BlockCheck](checks.py) and [CodeCheck](checks.py)
-        records in ``block_checks.json``. Errors starting a required tool or
-        writing output files can propagate to the caller.
-
-        After saving a fresh result or accepting a reused one, the function
-        calls [inventory.record_check()](inventory.py) to update an existing
-        inventory record. A reused result retains its original saved time.
-        This is separate from writing block_checks.json: inventory errors
-        propagate even when that result file has already been saved. No-check
-        blocks create neither a result nor an inventory checking summary.
+        The function submits fresh or reused [BlockCheck](checks.py) results to
+        [CheckSession.save()](inventory.py). With a catalog, the full result and
+        descriptive summary commit together, then JSON files are exported.
+        A reused result keeps its exact saved payload and original times. The session
+        rejects publication when the source generation, record identity, or metadata
+        bytes have changed. Reuse also requires the loaded raw result to remain unchanged. These
+        conflicts and catalog errors propagate. An export error can occur after
+        commit, while compiler output and logs can already have changed before any
+        publication failure. For no-check blocks, the function saves neither a result
+        nor a summary.
+        Without a catalog, standalone result and legacy summary writes are separate.
+        Errors starting required tools or writing output also propagate.
 
         The source-checkout [checking explanation](../../ARCHITECTURE.md#running-the-requested-checks)
         describes the phases and their relationship to saved results.
@@ -242,6 +253,7 @@ def check_block(block: blocks.CodeBlock,
                     "Wrong language selected for run class '{}'".format(
                         code_class))
 
+    check_session = inventory.CheckSession(json_file)
     gcc_version, gnat_version, gnat_prove_version, gprbuild_version = set_versions()
     fingerprint = cache.input_fingerprint(block, max_columns, {
         "gcc": gcc_version, "gnat": gnat_version,
@@ -252,7 +264,9 @@ def check_block(block: blocks.CodeBlock,
         ref_block_check = None
 
         try:
-            ref_block_check = checks.BlockCheck.from_json_file()
+            ref_block_check = check_session.load()
+        except catalog.CatalogError:
+            raise
         except Exception:
             pass
 
@@ -267,7 +281,7 @@ def check_block(block: blocks.CodeBlock,
                 print_error(
                     loc, "Previous check of example has failed"
                 )
-            inventory.record_check(json_file, ref_block_check, fingerprint, reused=True)
+            check_session.save(ref_block_check, fingerprint, reused=True)
             return has_error or bool(wrong_language_classes)
 
     if verbose:
@@ -335,8 +349,7 @@ def check_block(block: blocks.CodeBlock,
         # return comes before the declaration checks that would carry it.
         has_error = has_error or bool(wrong_language_classes)
         block_check.status_ok = not has_error
-        block_check.to_json_file()
-        inventory.record_check(json_file, block_check, fingerprint)
+        check_session.save(block_check, fingerprint)
         return has_error
 
     compile_error = False
@@ -645,8 +658,7 @@ def check_block(block: blocks.CodeBlock,
         print_diags()
 
     block_check.status_ok = not has_error
-    block_check.to_json_file()
-    inventory.record_check(json_file, block_check, fingerprint)
+    check_session.save(block_check, fingerprint)
 
     toolchain_setup.reset_toolchain()
 
@@ -666,13 +678,14 @@ def check_code_block_json(json_file: str) -> bool:
     verbose, all_diagnostics, max_columns, and force_checks settings. A loaded
     inactive block is checked with a warning. It returns the checking error
     flag, or True after reporting missing metadata or OSError, ValueError, or
-    TypeError during loading, checking, or inventory recording. Other errors
+    TypeError during loading, checking, result publication, or export. Other errors
     propagate.
 
     A finally clause restores the caller's working directory and, when a block
     was loaded, resets selected-tool links. Failures in those cleanup operations
-    can propagate. The check result and inventory summary are separate writes,
-    so a reported failure does not imply that neither was saved.
+    can propagate. The catalog commits result and summary together, but JSON exports,
+    compiler output, and log writes are separate. A reported failure can occur after a result has committed.
+    Standalone result and legacy summary writes are also separate.
     """
     caller_directory = os.getcwd()
     b = None

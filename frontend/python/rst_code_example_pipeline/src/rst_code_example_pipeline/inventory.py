@@ -1,18 +1,19 @@
-"""Track which source documents produced saved block records across runs.
+"""Track source documents, extracted records, and checking results within a build root.
 
-[Inventory](inventory.py) stores format-version-1 source entries below the
-build root in .rst_pipeline/inventory.json, separately from a command's
-[ProjectsList selection](extract_projects.py). Extraction records original
-input-byte identities, successful occurrence output, and whether the whole
-document was processed successfully. Earlier source/path relationships can
-be retained for cleanup without treating that output as a current record.
+[Inventory](inventory.py) loads source descriptions from the authoritative
+[Catalog](catalog.py), or from legacy inventory.json before a catalog exists.
+It saves changes to the sources in its snapshot without replacing unrelated
+sources. Entries identify the original document bytes, current block records,
+and whether full extraction succeeded. Incomplete entries can retain earlier
+source/path relationships for cleanup without treating them as current records.
 
-[record_check()](inventory.py) adds summaries of actual saved checking
-outcomes and preserves their original time on reuse. These summaries do
-not authorize reuse; [cache.can_reuse()](cache.py) independently checks
-compatibility with the current checking inputs and recorded phases.
-For an optional source-checkout overview, see
-[source inventory](../../ARCHITECTURE.md#tracking-sources-across-extractions).
+[check_code_block.check_block()](check_code_block.py) uses [CheckSession](inventory.py)
+to load and save full checking results. The session binds publication to the
+record captured before checking. [record_check()](inventory.py) remains a
+summary-only helper for callers using standalone result JSON. Summaries describe
+outcomes; [cache.can_reuse()](cache.py) decides compatibility with current inputs.
+The optional source-checkout [architecture](../../ARCHITECTURE.md#tracking-sources-across-extractions)
+explains catalog transactions and the JSON files exported for existing tools.
 """
 
 from __future__ import annotations
@@ -24,11 +25,11 @@ import math
 import os
 from pathlib import Path
 import shutil
-import tempfile
-from typing import Any
+from typing import Any, Callable
 
 from . import blocks
 from . import checks
+from . import catalog
 from . import constants
 from . import fmt_utils
 from . import identities
@@ -275,84 +276,242 @@ def _inventory_path(root: Path) -> Path:
 
 
 class Inventory:
-    """Remember each source document's saved records within one build root.
+    """Load and update source descriptions for one resolved build root.
 
-    The root and path attributes identify the resolved build root and its
-    .rst_pipeline/inventory.json file. sources maps normalized absolute source
-    paths to input-byte digests, completeness, current records, and per-project
-    fingerprints. Incomplete entries can also keep retained_records containing
-    only the fields needed to recognize older output for cleanup. Such rows
-    have no current text, file digests, provenance, or checking summary.
+    The root attribute identifies that directory. catalog and catalog_path identify
+    its [Catalog](catalog.py); path names the inventory.json file exported below
+    .rst_pipeline. sources is a mutable snapshot keyed by normalized absolute source
+    filenames. Each entry describes original-byte identity, completeness, current
+    records, and per-project fingerprints. Incomplete entries may also retain only
+    the fields needed to recognize earlier output during cleanup.
 
-    A source entry can also contain extraction information from
-    [extraction_cache.source_provenance()](extraction_cache.py), identifying the
-    extractor implementation, toolchain configuration, and Python cache tag.
-    Incremental selection uses it even when the source has no emitted block;
-    missing information cannot establish retention compatibility.
+    Optional source-level extraction information from
+    [source_provenance()](extraction_cache.py) identifies the implementation,
+    configuration, and Python cache tag, including for sources that emitted no block.
+    Incremental selection compares this information before retaining a source.
 
-    Extraction calls [replace_source()](inventory.py) to reconcile one source
-    without dropping unrelated entries. [selected_sources()](inventory.py)
-    returns a subset for a command's selection, while [record_check()](inventory.py)
-    updates summaries of actual saved results. Inventory saving, occurrence
-    output, and selection writing are separate operations; these methods do
-    not provide a whole-output rollback.
+    [replace_source()](inventory.py) captures extraction output and saves one source;
+    [selected_sources()](inventory.py) constructs descriptions for a command selection.
+    [save()](inventory.py) submits changes relative to the loaded snapshot with source
+    generation and summary checks. Occurrence writes, database commits, JSON exports,
+    and selection writes are distinct operations. A failure does not roll them all back.
     """
 
-    def __init__(self, build_dir: str | Path) -> None:
-        """Load and validate state for build_dir without writing it.
+    def __init__(self, build_dir: str | Path,
+                 source_names: list[str] | None = None) -> None:
+        """Load source descriptions without creating state or writing exports.
 
-        build_dir is the directory containing extracted projects. The constructor
-        resolves it and validates the inventory path with [_inventory_path()](inventory.py).
-        Missing inventory starts with an empty sources mapping. Existing JSON must
-        have integer schema 1 and source entries accepted by [validate_sources()](inventory.py).
-        An unsupported or malformed format, invalid entries, or an invalid state
-        path raises ValueError. File-reading errors propagate.
+        Args:
+            build_dir (str | Path): Build root containing extracted projects and
+                optional .rst_pipeline state. Relative paths use the caller's cwd.
+            source_names (list[str], optional): Source filenames to load, normalized
+                with [identities.source_path()](identities.py). None loads all current
+                sources; an empty list loads no source payloads. Unknown names are
+                omitted.
+
+        The constructor resolves build_dir, guards the inventory.json location with
+        [_inventory_path()](inventory.py), and opens [Catalog](catalog.py). If a catalog
+        exists, only its requested source payloads and generations are loaded and
+        validated; inventory.json contents are ignored. Without a catalog, any existing
+        inventory.json must have integer schema 1 and entries accepted by
+        [validate_sources()](inventory.py). That legacy file is validated in full before
+        filtering the requested names.
+
+        Missing state yields an empty snapshot. Invalid paths, schema, or entries raise
+        ValueError or its [CatalogError](catalog.py) subclass. Reading and
+        path-resolution errors can propagate. The requested scope determines which
+        sources are loaded and reloaded. Callers can still explicitly add changes for
+        other sources to the sources mapping.
         """
         self.root = Path(build_dir).resolve()
         self.path = _inventory_path(self.root)
-        self.sources: dict[str, Any] = {}
-        if os.path.lexists(self.path):
-            if not self.path.is_file():
-                raise ValueError("Source inventory is not a regular file: " + str(self.path))
+        self.catalog = catalog.Catalog(self.root)
+        self.catalog_path = self.catalog.path
+        self._scope = ([identities.source_path(name) for name in source_names]
+                       if source_names is not None else None)
+        self._legacy_all: dict[str, Any] = {}
+        self._generations: dict[str, int] = {}
+        if self.catalog.exists:
+            self.sources, self._generations = self.catalog.sources(self._scope)
+            validate_sources(self.sources)
+        else:
+            if os.path.lexists(self.path):
+                try:
+                    data = json.loads(self.path.read_text())
+                    if (not isinstance(data, dict) or type(data.get("schema")) is not int or
+                            data["schema"] != 1):
+                        raise ValueError("Unsupported source inventory schema")
+                    self._legacy_all = validate_sources(data.get("sources"))
+                except (TypeError, ValueError, RecursionError) as error:
+                    raise ValueError("Invalid source inventory: " + str(self.path)) from error
+            self.sources = copy.deepcopy({source: entry for source, entry in self._legacy_all.items()
+                                          if self._scope is None or source in self._scope})
+        self._baseline = copy.deepcopy(self.sources)
+
+    def source_names(self) -> list[str]:
+        """Return all known source keys without loading every catalog source payload.
+
+        An existing catalog supplies its current source names, including names outside
+        this object's loaded scope. Without one, the method returns keys from the legacy
+        inventory loaded at construction. It writes nothing; catalog errors propagate.
+        """
+        return self.catalog.source_names() if self.catalog.exists else list(self._legacy_all)
+
+    def _migration(self, excluded: set[str] | None = None) -> tuple[dict[str, Any], dict[str, Any], dict[str, str]]:
+        """Collect initial source entries, raw checking results, and discovery errors.
+
+        excluded is a set of normalized source names whose newly replaced output must
+        not be imported as older output. The method begins with all validated legacy
+        inventory entries. It then scans projects recursively for block_info.json files,
+        skipping paths already recorded as current or retained, known sources, and
+        excluded sources. It captures readable records for unknown sources as incomplete
+        entries with an unknown original-byte digest. If normal capture raises OSError,
+        the method attempts to retain readable metadata and hash extracted source and
+        project files beside it. Individual files that raise OSError when read can be
+        absent from the files digest mapping while the block record is retained. This
+        fallback does not read the original document or make its source entry complete.
+
+        Handled OSError, ValueError, TypeError, and RecursionError while reading unknown
+        records become path-to-message discovery errors. For current records, a result
+        JSON beside metadata is imported only if the metadata digest still matches and
+        [catalog.validate_result()](catalog.py) accepts the payload. Invalid result
+        files produce warnings and are omitted. Missing timestamps are not synthesized.
+
+        The returned tuple contains sources, reference-to-raw-result mappings, and
+        reference-to-error-message mappings. The method creates no catalog and writes no
+        exports. Validation, scanning, and other errors outside its handlers propagate.
+        """
+        sources = copy.deepcopy(self._legacy_all)
+        unknown: dict[str, Any] = {}
+        errors: dict[str, str] = {}
+        known_references = {str((self.root / reference).resolve())
+                            for entry in sources.values()
+                            for reference in {**entry["records"], **entry.get("retained_records", {})}}
+        for path in sorted((self.root / "projects").rglob(constants.BLOCK_INFO_FILENAME)):
+            if str(path.resolve()) in known_references:
+                continue
+            reference = path.relative_to(self.root).as_posix()
             try:
-                data = json.loads(self.path.read_text())
-                if (not isinstance(data, dict) or type(data.get("schema")) is not int or
-                        data["schema"] != 1):
-                    raise ValueError("Unsupported source inventory schema")
-                self.sources = validate_sources(data.get("sources"))
-            except (TypeError, ValueError, RecursionError) as error:
-                raise ValueError("Invalid source inventory: " + str(self.path)) from error
+                block = blocks.CodeBlock.from_json_file(str(path))
+                if (block is None or not isinstance(block.rst_file, str) or not block.project):
+                    raise ValueError("Legacy block has no source or project")
+                source = identities.source_path(str(self.root / block.rst_file))
+                if source in sources or source in (excluded or set()):
+                    continue
+                try:
+                    record = self.record(reference, source)
+                except OSError:
+                    payload = {**vars(block), "rst_file": source}
+                    names = set(block.source_files) | set(block.effective_sources or {})
+                    names.update(item.name for item in path.parent.iterdir()
+                                 if item.is_file() and item.suffix in {".adb", ".ads", ".c", ".h", ".gpr", ".adc"})
+                    files = {}
+                    for name in names:
+                        if Path(name).name != name:
+                            raise ValueError("Invalid legacy source filename: " + name)
+                        try:
+                            files[name] = digest((path.parent / name).read_bytes())
+                        except OSError:
+                            pass
+                    record = {"block": payload, "metadata_sha256": digest(path.read_bytes()),
+                              "text_sha256": digest(block.text.encode("utf-8")), "files": files,
+                              "fingerprint": record_fingerprint(payload, files), "check": None}
+                validate_sources({source: {"sha256": None, "complete": False,
+                                           "records": {reference: record},
+                                           "projects": project_fingerprints({reference: record})}})
+                entry = unknown.setdefault(source, {"sha256": None, "complete": False,
+                                                    "records": {}, "projects": {}})
+                entry["records"][reference] = record
+            except (OSError, ValueError, TypeError, RecursionError) as error:
+                errors[reference] = str(error)
+        for entry in unknown.values():
+            entry["projects"] = project_fingerprints(entry["records"])
+        sources.update(unknown)
+        validate_sources(sources)
+        results: dict[str, Any] = {}
+        for entry in sources.values():
+            for reference, record in entry["records"].items():
+                path = (self.root / reference).resolve()
+                try:
+                    if digest(path.read_bytes()) != record["metadata_sha256"]:
+                        continue
+                    saved = path.parent / constants.BLOCK_CHECKS_FILENAME
+                    if not saved.is_file():
+                        continue
+                    results[reference] = catalog.validate_result(json.loads(saved.read_text()))
+                except (OSError, ValueError, TypeError, RecursionError) as error:
+                    fmt_utils.warning(reference, "Legacy checking evidence was not imported: " + str(error))
+        return sources, results, errors
+
+    def adopt_legacy(self) -> None:
+        """Initialize a missing catalog when legacy discovery finds records or errors.
+
+        An existing catalog makes the method return None without scanning. Otherwise,
+        [_migration()](inventory.py) supplies initial state. The method calls
+        [Catalog.initialize()](catalog.py) only when at least one current record or
+        discovery error exists; cleanup-only rows or an empty record set alone do not
+        create a catalog. Successful initialization reloads this object's source scope
+        and baseline. The method returns None. Initialization or export errors propagate;
+        an export error can occur after the new catalog has committed.
+        """
+        if self.catalog.exists:
+            return
+        sources, results, errors = self._migration()
+        if any(entry["records"] for entry in sources.values()) or errors:
+            self.catalog.initialize(sources, results, errors)
+            self.sources, self._generations = self.catalog.sources(self._scope)
+            self._baseline = copy.deepcopy(self.sources)
 
     def save(self) -> None:
-        """Validate sources and replace the persistent inventory file.
+        """Save changes to source entries relative to this object's loaded baseline.
 
-        The method validates entries and the state path, creates missing parent
-        directories, writes format version 1 to a temporary file in the same
-        directory, then replaces inventory.json with that file. It returns None.
-        Validation, serialization, and file-operation errors propagate. An OSError
-        while removing a leftover temporary file is reported as a warning.
+        The method delegates to [_save()](inventory.py), which validates sources and
+        submits changed or removed entries to [Catalog.apply()](catalog.py). Unrelated
+        source entries remain in the catalog. A concurrent change to a requested source
+        generation or an independently changed summary raises [ConflictError](catalog.py).
+        Successful saves reload this object's source scope and baseline, then return None.
+        An unchanged snapshot with an existing catalog needs no write.
 
-        This save covers only the inventory file. It neither saves occurrence or
-        selection files nor undoes earlier changes to sources when saving fails.
+        A first save can import older records through [_migration()](inventory.py).
+        The catalog transaction commits before inventory.json is exported. Validation,
+        conflict, storage, and export errors propagate; an export error does not undo the
+        commit. The method neither saves occurrence files nor writes a command selection.
+        """
+        self._save()
+
+    def _save(self, reconcile_source: str | None = None,
+              reconcile: Callable[[], None] | None = None) -> None:
+        """Save source changes, with optional guarded cleanup before database commit.
+
+        reconcile_source forces that normalized source key into the requested changes,
+        even when its entry equals the baseline. reconcile is an optional no-argument
+        callback. [Catalog.apply()](catalog.py) runs it after all requested source and
+        summary comparisons succeed, while holding the writer lock and transaction.
+        A callback exception prevents that transaction from committing, but cannot undo
+        filesystem changes the callback already made.
+
+        The method computes deltas against _baseline, including removed keys. A missing
+        catalog is initialized from [_migration()](inventory.py), excluding newly replaced
+        sources. This initial database can remain even if the later requested transaction
+        fails. On success the method reloads the configured source scope and baseline and
+        returns None. Validation, callback, conflict, storage, and export errors propagate.
         """
         validate_sources(self.sources)
-        self.path = _inventory_path(self.root)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary: str | None = None
-        try:
-            with tempfile.NamedTemporaryFile(mode="w", dir=self.path.parent,
-                                             prefix=".inventory-", delete=False) as output:
-                temporary = output.name
-                json.dump({"schema": 1, "sources": self.sources}, output,
-                          sort_keys=True, indent=2)
-            os.replace(temporary, self.path)
-            temporary = None
-        finally:
-            if temporary is not None:
-                try:
-                    Path(temporary).unlink(missing_ok=True)
-                except OSError as error:
-                    fmt_utils.warning(temporary, "Inventory temporary file was not removed: " + str(error))
+        changes = {source: copy.deepcopy(self.sources.get(source))
+                   for source in self.sources.keys() | self._baseline.keys()
+                   if self.sources.get(source) != self._baseline.get(source)}
+        if reconcile_source is not None:
+            changes[reconcile_source] = copy.deepcopy(self.sources.get(reconcile_source))
+        if not changes and self.catalog.exists:
+            return
+        if self.catalog.exists:
+            initial, results, errors = {}, {}, {}
+        else:
+            initial, results, errors = self._migration(set(changes) - set(self._baseline))
+        self.catalog.apply(changes, self._baseline, self._generations,
+                           initial, results, errors, before_commit=reconcile)
+        self.sources, self._generations = self.catalog.sources(self._scope)
+        self._baseline = copy.deepcopy(self.sources)
 
     def record(self, reference: str, source: str) -> dict[str, Any]:
         """Capture one saved block description and the digests of its output files.
@@ -397,17 +556,20 @@ class Inventory:
                 "fingerprint": record_fingerprint(payload, files), "check": None}
 
     def _legacy_records(self, source: str) -> dict[str, Any]:
-        """Find readable older block records associated with source for later cleanup.
+        """Find readable older block records for cleanup when no catalog exists.
 
-        source is the normalized absolute source filename. The method searches
-        projects recursively for block_info.json, matches that source, validates
-        the path and saved project, line range, and occurrence ID, and returns
-        path-to-block rows.
-        It skips records that raise OSError or ValueError; other errors propagate.
-        It neither writes inventory nor captures current file or checking evidence.
-        This source-specific search is not a complete migration of older output.
+        source is the normalized absolute source filename. An existing catalog makes
+        the method return an empty mapping without scanning. Otherwise, it searches
+        projects recursively for block_info.json, matches that source, and validates
+        the path, saved project, line range, and occurrence ID. It returns relative
+        path-to-block rows, skipping records that raise OSError or ValueError. Other
+        errors propagate. The method writes nothing and captures no current file or
+        checking evidence. This source-specific cleanup search differs from the initial
+        catalog discovery performed by [_migration()](inventory.py).
         """
         records = {}
+        if self.catalog.exists:
+            return records
         for path in (self.root / "projects").rglob(constants.BLOCK_INFO_FILENAME):
             try:
                 block = blocks.CodeBlock.from_json_file(str(path))
@@ -430,46 +592,56 @@ class Inventory:
         Args:
             source (str): Source filename, normalized as the entry key.
             source_digest (str): Digest of the original input-file bytes.
-            references (list[str]): Successfully emitted block-info paths relative
-                to root, resolved inside it and deduplicated before capture.
-            complete (bool): Whether the caller completed a successful full
-                extraction. Targeted and failed runs supply False; a successful
-                source without supported blocks supplies True.
-            partial (bool): Leave unselected physical output in place. Defaults
-                to False for full reconciliation.
+            references (list[str]): Successfully emitted block-info paths relative to
+                root, resolved inside it and deduplicated before capture.
+            complete (bool): Whether full extraction succeeded. Targeted and failed runs
+                supply False. The caller also supplies True when full extraction
+                succeeds for a source without supported blocks.
+            partial (bool): Leave unselected physical output in place. Defaults to False
+                for full reconciliation.
             extraction (dict[str, Any], optional): Source-level implementation and
-                configuration information from [source_provenance()](extraction_cache.py).
-                It also describes extraction that emitted no blocks. None omits
-                the field; a supplied value is stored without separate validation.
+                configuration information from
+                [source_provenance()](extraction_cache.py). It also describes extraction
+                that emitted no blocks. None omits the field; a supplied value is stored
+                without separate validation.
 
-        The method uses [record()](inventory.py) to capture emitted records. At the
-        same path, an earlier check summary survives only when both the record
-        fingerprint and block.extraction provenance match. Unrelated source
-        entries remain unchanged.
+        The method uses [record()](inventory.py) to capture emitted records. At the same
+        path, an earlier check summary survives only when both the record fingerprint
+        and block.extraction provenance match. Unrelated source entries remain
+        unchanged.
 
-        A partial update can retain earlier current rows when the original source
-        digest matches and their actual metadata bytes still match the recorded
-        digest. It does not reread those rows' source files. Unreadable or unverified
-        metadata is excluded without deleting that output. Other earlier paths
-        are retained only with source, project, line range, and occurrence ID for later
-        cleanup, and are not promoted to current records by this retention step.
+        A partial update can retain earlier current rows when the original source digest
+        matches and their actual metadata bytes still match the recorded digest. It does
+        not reread those rows' source files. Unreadable or unverified metadata is
+        excluded without deleting that output. Other earlier paths are retained only
+        with source, project, line range, and occurrence ID for later cleanup, and are
+        not promoted to current records by this retention step.
 
-        For a full update, [_prune_records()](inventory.py) checks each obsolete
-        path against its actual saved
-        source, project, and occurrence ID before its directory is removed. An
-        older record without an ID also requires matching line bounds. The
-        method preserves directories whose metadata identifies a different
-        source, project, or occurrence. It also preserves paths resolving to
-        a newly captured record.
-        If an obsolete directory exists but its metadata cannot be loaded, the
+        For a full update, [_prune_records()](inventory.py) checks each obsolete path
+        against its actual saved source, project, and occurrence ID before its directory
+        is removed. An older record without an ID also requires matching line bounds.
+        The method preserves directories whose metadata identifies a different source,
+        project, or occurrence. It also preserves paths resolving to a newly captured
+        record. If an obsolete directory exists but its metadata cannot be loaded, the
         method fails instead of dropping that relationship. Reconciliation includes
         projects removed or renamed in the input. A full replacement omits the
         retained-record mapping.
 
-        The method installs the new in-memory entry and calls [save()](inventory.py),
-        then returns None. Path, metadata, hashing, removal, validation, or save
-        errors propagate. Directories may already have been removed or sources
-        changed in memory before failure; this operation does not roll them back.
+        The method installs the new entry in memory. A partial update calls
+        [save()](inventory.py) without removing older directories. A full update calls
+        [_save()](inventory.py) with cleanup deferred until all requested source and
+        summary comparisons succeed, before database commit. A conflict before the
+        callback leaves those directories untouched. This guard does not cover output
+        already changed by extraction before this method was called.
+
+        If cleanup fails, the callback restores the previous in-memory entry. With no
+        previous entry but older records, it instead retains incomplete cleanup rows. If
+        that failure derives from Exception, the method attempts a separate save of
+        those rows before re-raising; other BaseException failures propagate without
+        that recovery save. Removed directories are not restored. Other validation,
+        capture, conflict, storage, and export errors also propagate; a failed save can
+        leave a changed in-memory snapshot, and an export error can follow a database
+        commit. The method returns None on success.
         """
         source = identities.source_path(source)
         previous = self.sources.get(source)
@@ -500,8 +672,6 @@ class Inventory:
                 except (OSError, ValueError, RuntimeError):
                     continue
             records = {**retained, **records}
-        if not partial:
-            self._prune_records(source, old_records, records)
         entry = {"sha256": source_digest, "complete": complete,
                  "records": records, "projects": project_fingerprints(records)}
         if partial:
@@ -512,8 +682,34 @@ class Inventory:
                 entry["retained_records"] = retained_records
         if extraction is not None:
             entry["extraction"] = extraction
+        legacy_cleanup_failed = False
+
+        def reconcile() -> None:
+            nonlocal legacy_cleanup_failed
+            try:
+                self._prune_records(source, old_records, records)
+            except BaseException:
+                if previous is None:
+                    self.sources.pop(source, None)
+                    if old_records:
+                        self.sources[source] = {
+                            "sha256": None, "complete": False, "records": {},
+                            "projects": {}, "retained_records": _ownership_records(old_records)}
+                        legacy_cleanup_failed = True
+                else:
+                    self.sources[source] = previous
+                raise
+
         self.sources[source] = entry
-        self.save()
+        if partial:
+            self.save()
+        else:
+            try:
+                self._save(source, reconcile)
+            except Exception:
+                if legacy_cleanup_failed:
+                    self.save()
+                raise
 
     def _prune_records(self, source: str, old_records: dict[str, Any],
                        records: dict[str, Any]) -> None:
@@ -561,26 +757,25 @@ class Inventory:
                 shutil.rmtree(path.parent)
 
     def remove_source(self, source: str) -> None:
-        """Remove one source's matching output and save inventory without its entry.
+        """Remove one source's matching output and its catalog entry.
 
-        source is normalized as the source key. The method combines current and
-        retained records, or searches readable older output if no entry exists.
-        With neither an entry nor such output, it returns None without writing.
-        It does not read the original source file or add it to a checking selection.
+        source is normalized as the source key. The method combines its current and
+        retained rows, or finds readable older output when there is no entry and no
+        catalog. With neither an entry nor such output, it returns None without writing.
+        It does not read the original source document or add it to a checking selection.
 
-        [_prune_records()](inventory.py) verifies each earlier directory's actual
-        source and occurrence before removal. The helper preserves directories
-        whose metadata identifies a different source, project, or occurrence.
-        If pruning raises OSError, ValueError, or TypeError, the method attempts
-        [invalidate_source()](inventory.py) and re-raises. That recovery keeps an
-        incomplete cleanup entry; an invalidation error can propagate instead.
-        Other pruning errors propagate without that recovery attempt.
+        The method first removes the in-memory entry, then calls [_save()](inventory.py)
+        with a callback to [_prune_records()](inventory.py). The callback runs only after
+        the requested source passes the catalog's concurrent-change checks. It removes
+        obsolete directories only when their saved source, project, and occurrence match;
+        directories identifying a different block remain in place.
 
-        After pruning, the method removes this source entry, calls [save()](inventory.py),
-        and returns None. Unrelated sources remain unchanged. Lookup and save
-        errors also propagate. Already removed directories are not restored, and
-        a failed save can leave the source absent from memory while older state
-        remains on disk.
+        If pruning raises OSError, ValueError, or TypeError, the method restores an entry
+        in memory, attempts [invalidate_source()](inventory.py) to retain incomplete
+        cleanup relationships, then re-raises. An invalidation error can replace that
+        error. A catalog conflict before pruning does not trigger this recovery. Other
+        errors propagate. On success the method returns None. Unrelated entries remain;
+        removed directories are never restored, and an export error can follow a commit.
         """
         source = identities.source_path(source)
         previous = self.sources.get(source)
@@ -588,13 +783,26 @@ class Inventory:
                  if previous is not None else self._legacy_records(source))
         if previous is None and not owned:
             return
-        try:
-            self._prune_records(source, owned, {})
-        except (OSError, ValueError, TypeError):
-            self.invalidate_source(source)
-            raise
+        cleanup_failed = False
+
+        def reconcile() -> None:
+            nonlocal cleanup_failed
+            try:
+                self._prune_records(source, owned, {})
+            except (OSError, ValueError, TypeError):
+                cleanup_failed = True
+                raise
+
         self.sources.pop(source, None)
-        self.save()
+        try:
+            self._save(source, reconcile)
+        except (OSError, ValueError, TypeError):
+            if cleanup_failed:
+                self.sources[source] = (previous if previous is not None else {
+                    "sha256": None, "complete": False, "records": {},
+                    "projects": {}, "retained_records": _ownership_records(owned)})
+                self.invalidate_source(source)
+            raise
 
     def invalidate_source(self, source: str) -> None:
         """Save an incomplete source entry with unknown identity and no current rows.
@@ -677,7 +885,7 @@ class Inventory:
 
 def record_check(json_file: str, result: checks.BlockCheck,
                  current_fingerprint: str | None, reused: bool = False) -> None:
-    """Record an actual saved checking outcome in a matching inventory row.
+    """Update only the descriptive checking summary for a matching current record.
 
     Args:
         json_file (str): Complete path to the checked block-info file. Relative
@@ -687,36 +895,45 @@ def record_check(json_file: str, result: checks.BlockCheck,
         current_fingerprint (str, optional): Checking input identity supplied
             by the caller, or None when unavailable. result.fingerprint must
             equal this value.
-        reused (bool): Read the saved block_checks.json timestamp to verify
-            the time of a reused result. Defaults to False for a fresh result.
+        reused (bool): Read the stored raw result's timestamp to verify the
+            time of a reused result. The catalog supplies it when present;
+            otherwise block_checks.json does. Defaults to False.
 
-    The function searches ancestors for the nearest existing inventory. It
-    updates only an existing path in a source's current records, not a
-    cleanup-only row. No inventory or no matching current row is a no-op.
+    The function searches ancestor state directories. An existing catalog supplies
+    the current record's source and limits the loaded inventory to that source.
+    Without one, a legacy inventory.json supplies source entries. No inventory or
+    no matching current row makes the function return None without writing; retained
+    cleanup rows are not updated.
     Metadata bytes must match the inventory's metadata_sha256, the supplied
     fingerprints must match, and result.status_ok must be Boolean; a mismatch
     raises ValueError. Inventory loading and saved-file reading errors propagate.
 
     A successful result records its timestamp and fingerprint in
     last_successful. A failed result can keep the preceding success as history.
-    Reuse keeps the original result time. If the saved JSON lacks an accepted
+    Reuse keeps the original result time. If the saved raw result lacks an accepted
     [timestamp](inventory.py), a previous summary is retained only when its
     fingerprint and status match; otherwise the summary is cleared. A loader's
     fallback current time does not become new checking evidence.
 
     Changed summaries are saved; identical summaries avoid writing. The function
-    returns None. Validation or save errors propagate after the caller may
-    already have written block_checks.json. This function describes the actual
-    result and does not independently decide checking-cache compatibility.
+    returns None. Validation or save errors propagate after the caller may already
+    have written a standalone block_checks.json. This helper neither publishes the
+    full raw result to the catalog nor decides reuse compatibility. The checking
+    pipeline instead uses [CheckSession.save()](inventory.py) to commit the full
+    result and summary together.
     """
     path = Path(json_file).resolve()
     for root in path.parents:
         if not os.path.lexists(root / STATE_DIRECTORY):
             continue
-        inventory = Inventory(root)
-        if not os.path.lexists(inventory.path):
-            continue
+        store = catalog.Catalog(root)
         reference = path.relative_to(root).as_posix()
+        token = store.token(reference) if store.exists else None
+        if store.exists and token is None:
+            return
+        inventory = Inventory(root, source_names=[token["source"]] if token is not None else None)
+        if not store.exists and not os.path.lexists(inventory.path):
+            continue
         for entry in inventory.sources.values():
             record = entry["records"].get(reference)
             if record is None:
@@ -726,9 +943,15 @@ def record_check(json_file: str, result: checks.BlockCheck,
             if result.fingerprint != current_fingerprint or type(result.status_ok) is not bool:
                 raise ValueError("Check result does not match current checking identity")
             previous = record.get("check")
+            timestamp = result.timestamp
             if reused:
-                saved = json.loads((path.parent / constants.BLOCK_CHECKS_FILENAME).read_text())
+                saved = (store.result(reference) if store.exists else
+                         json.loads((path.parent / constants.BLOCK_CHECKS_FILENAME).read_text()))
                 timestamp = saved.get("timestamp") if isinstance(saved, dict) else None
+                if (store.exists and isinstance(saved, dict) and
+                        (saved.get("fingerprint") != result.fingerprint or
+                         saved.get("status_ok") != result.status_ok)):
+                    timestamp = None
                 if not _is_timestamp(timestamp):
                     if (previous is not None and previous.get("fingerprint") == result.fingerprint and
                             previous["status_ok"] == result.status_ok):
@@ -739,11 +962,132 @@ def record_check(json_file: str, result: checks.BlockCheck,
                     return
             successful = (previous.get("last_successful") if previous is not None else None)
             if result.status_ok:
-                successful = {"timestamp": result.timestamp, "fingerprint": result.fingerprint}
-            outcome = {"timestamp": result.timestamp, "fingerprint": result.fingerprint,
+                successful = {"timestamp": timestamp, "fingerprint": result.fingerprint}
+            outcome = {"timestamp": timestamp, "fingerprint": result.fingerprint,
                        "status_ok": result.status_ok, "last_successful": successful}
             if record.get("check") != outcome:
                 record["check"] = outcome
                 inventory.save()
             return
         return
+
+
+class CheckSession:
+    """Load and save full checking results for one block-info file.
+
+    [check_code_block.check_block()](check_code_block.py) runs the tools; this object
+    handles saved results. An existing [Catalog](catalog.py) supplies authoritative
+    results. Before checking, the session captures the current record's source name,
+    generation, metadata digest, and fingerprint, then requires that identity to remain
+    current when saving. Generations survive source deletion and recreation, so
+    identical recreated metadata does not make an old session current again.
+
+    Without a catalog, the session can use standalone block_checks.json beside the
+    metadata. A catalog appearing during that check causes saving to fail, requiring a
+    new check against its recorded source relationships.
+    """
+    def __init__(self, json_file: str) -> None:
+        """Capture the current catalog identity for a block-info path.
+
+        json_file is resolved from the caller's working directory. The constructor uses
+        [catalog.locate()](catalog.py) to find the nearest catalog in its ancestors. If
+        one exists, the record must be current and the actual metadata bytes must match
+        its metadata_sha256. Otherwise [ConflictError](catalog.py) is raised. Path,
+        metadata-reading, and catalog errors propagate. The constructor creates no state,
+        runs no tools, and loads no checking result.
+        """
+        self.path = Path(json_file).resolve()
+        self.catalog = catalog.locate(self.path)
+        self.reference = (self.path.relative_to(self.catalog.root).as_posix()
+                          if self.catalog is not None else "")
+        self.token = self.catalog.token(self.reference) if self.catalog is not None else None
+        self._loaded_raw: dict[str, Any] | None = None
+        self._loaded_normalized: str | None = None
+        if self.catalog is not None:
+            if self.token is None:
+                raise catalog.ConflictError("Block is not current in the catalog: " + str(self.path))
+            if digest(self.path.read_bytes()) != self.token["metadata_sha256"]:
+                raise catalog.ConflictError("Block metadata does not match catalog: " + str(self.path))
+
+    def load(self) -> checks.BlockCheck | None:
+        """Return a saved BlockCheck when its overall and recorded phase times are known.
+
+        With a catalog, the method reads [Catalog.result()](catalog.py); it does not
+        fall back to result JSON. Without one, it reads block_checks.json beside the
+        metadata. No saved result, no regular standalone result file, or a timestamp
+        rejected by [catalog.reusable_times()](catalog.py) makes the method return None
+        for fresh checking. JSON, construction, reading, and catalog errors can
+        propagate.
+
+        A catalog load retains the exact raw payload and the serialized fields and types
+        of the constructed [BlockCheck](checks.py), for later conditional reuse. If the
+        raw payload omits completed_checks, the constructed BlockCheck has
+        completed_checks=None; the method does not reconstruct the list of phase names.
+        It does not decide whether inputs, logs, or requested phases remain compatible;
+        [cache.can_reuse()](cache.py) does that.
+        """
+        if self.catalog is None:
+            path = self.path.parent / constants.BLOCK_CHECKS_FILENAME
+            if not path.is_file():
+                return None
+            value = json.loads(path.read_text())
+            if not catalog.reusable_times(value):
+                return None
+            return checks.BlockCheck(**value)
+        value = self.catalog.result(self.reference)
+        if value is None or not catalog.reusable_times(value):
+            return None
+        result = checks.BlockCheck(**value)
+        self._loaded_raw = copy.deepcopy(value)
+        self._loaded_normalized = json.dumps(vars(result), sort_keys=True, default=lambda item: vars(item))
+        return result
+
+    def save(self, result: checks.BlockCheck, current_fingerprint: str | None,
+             reused: bool = False) -> None:
+        """Save an actual checking result, or conditionally retain a loaded result.
+
+        Args:
+            result (checks.BlockCheck): Fresh outcome or unchanged result returned by
+                this session's [load()](inventory.py).
+            current_fingerprint (str, optional): Current checking-input digest from
+                [cache.input_fingerprint()](cache.py), or None when unavailable.
+            reused (bool): True only for a compatible result loaded by this session.
+                Defaults to False for a fresh result.
+
+        With a catalog, a fresh result records sorted completed phase names. Reuse
+        requires a successful load in this session and identical serialized fields and
+        types; otherwise [CatalogError](catalog.py) is raised. The method submits the exact
+        loaded raw payload on reuse, preserving omitted optional keys and original times.
+        [Catalog.publish()](catalog.py) checks both the captured record identity and,
+        for reuse, that the stored raw result has not changed or disappeared. A conflict
+        raises [ConflictError](catalog.py) instead of overwriting newer results.
+
+        Full result and descriptive summary commit together. An unchanged raw payload
+        is not rewritten, though its summary may change. JSON exports follow the commit;
+        an [ExportError](catalog.py) can therefore report failure after the result is saved.
+        The method returns None; serialization, conflict, storage, and export errors
+        propagate. It runs no tools and does not decide compatibility itself.
+
+        Without a catalog, the method rejects a catalog created since construction.
+        Otherwise, it writes a fresh block_checks.json beside the metadata, independently
+        of the caller's cwd, and calls [record_check()](inventory.py) for a matching legacy
+        summary. Reuse leaves that result file unchanged. Standalone result and summary
+        writes are separate and are not rolled back together.
+        """
+        if self.catalog is not None:
+            assert self.token is not None
+            if not reused:
+                result.completed_checks = sorted(result.checks)
+            value = json.loads(json.dumps(vars(result), default=lambda item: vars(item)))
+            if reused:
+                if self._loaded_raw is None or json.dumps(value, sort_keys=True) != self._loaded_normalized:
+                    raise catalog.CatalogError("Reused result must match evidence loaded by this session")
+                value = copy.deepcopy(self._loaded_raw)
+            self.catalog.publish(self.reference, value, self.token, current_fingerprint,
+                                 expected_result=value if reused else None)
+            return
+        if catalog.locate(self.path) is not None:
+            raise catalog.ConflictError("Catalog ownership initialized during checking; rerun: " + str(self.path))
+        if not reused:
+            result.to_json_file(str(self.path.parent / constants.BLOCK_CHECKS_FILENAME))
+        record_check(str(self.path), result, current_fingerprint, reused=reused)
