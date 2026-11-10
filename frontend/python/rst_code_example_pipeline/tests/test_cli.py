@@ -62,12 +62,12 @@ import subprocess
 
 import pytest
 
-from rst_code_example_pipeline import blocks, checks
+from rst_code_example_pipeline import blocks, checks, inventory
 from rst_code_example_pipeline import constants
 from rst_code_example_pipeline import toolchain_info
 
 from .process_helpers import run_process
-from .catalog_helpers import replace_saved_result
+from .catalog_helpers import legacy_store, replace_saved_result
 from .toolchain_fixtures import PROCESS_SUPPORT, configured_tool_environment
 
 WARM_CHECK_MESSAGE = "already checked"
@@ -1130,8 +1130,9 @@ class TestRetainedCheckCache:
     # -----------------------------------------------------------------------
 
     @pytest.mark.parametrize("damage", ["phase", "log", "phase_and_inventory"])
+    @pytest.mark.parametrize("storage", ["canonical", "legacy"])
     def test_missing_run_evidence_rechecks_completed_runnable_example(
-        self, tmp_path, damage
+        self, tmp_path, damage, storage
     ):
         extracted = _extract(tmp_path, "CachedRun", WORKING_ADA_BODY)
 
@@ -1149,10 +1150,12 @@ class TestRetainedCheckCache:
         assert "RUN" in data["checks"]
         assert "RUN" in data["completed_checks"]
 
+        if storage == "legacy":
+            legacy_store(inventory.Inventory(tmp_path / BUILD_DIRECTORY))
+
         if damage == "phase":
             del data["checks"]["RUN"]
             record.write_text(json.dumps(data))
-            replace_saved_result(block_record, data)
         elif damage == "log":
             (block_record.parent / data["checks"]["RUN"]["logfile"]).unlink()
         else:
@@ -1162,6 +1165,9 @@ class TestRetainedCheckCache:
             saved.to_json_file(str(record))
             (block_record.parent / "run.log").unlink()
 
+        if storage == "canonical" and damage != "log":
+            replace_saved_result(block_record, json.loads(record.read_text()))
+
         second = _run("check-block", str(block_record), "--verbose", cwd=tmp_path)
 
         assert second.returncode == 0, second.stdout + second.stderr
@@ -1170,8 +1176,9 @@ class TestRetainedCheckCache:
         assert RUN_OUTPUT in (block_record.parent / "run.log").read_text()
 
     @pytest.mark.parametrize("phase", ["BUILD", "RUN", "PROVE"])
+    @pytest.mark.parametrize("storage", ["canonical", "legacy"])
     def test_public_writer_cannot_hide_missing_tool_log_by_removing_reference(
-        self, tmp_path, phase
+        self, tmp_path, phase, storage
     ):
         if phase == "PROVE":
             body = "procedure Main with SPARK_Mode is\nbegin\n   null;\nend Main;"
@@ -1199,10 +1206,16 @@ class TestRetainedCheckCache:
 
         assert previous.status_ok is True and previous.logfile is not None
 
+        if storage == "legacy":
+            legacy_store(inventory.Inventory(tmp_path / BUILD_DIRECTORY))
+
         (block_record.parent / previous.logfile).unlink()
         timestamp = previous.timestamp
         previous.logfile = None
         saved.to_json_file(str(record))
+
+        if storage == "canonical":
+            replace_saved_result(block_record, json.loads(record.read_text()))
 
         second = _run("check-block", str(block_record), "--verbose", cwd=tmp_path)
 
@@ -1335,8 +1348,9 @@ class TestRetainedCheckCache:
             ("c", WORKING_C_BODY, C_MAIN, "c-expect-compile-error", C_RUN_OUTPUT),
         ],
     )
+    @pytest.mark.parametrize("storage", ["canonical", "legacy"])
     def test_unmet_compile_error_expectation_still_requires_completed_run_evidence(
-        self, tmp_path, language, body, main, expected_class, output
+        self, tmp_path, language, body, main, expected_class, output, storage
     ):
         extracted = _extract(
             tmp_path,
@@ -1375,8 +1389,14 @@ class TestRetainedCheckCache:
         assert WARM_CHECK_MESSAGE in warm.stdout
         assert record.read_bytes() == complete
 
+        if storage == "legacy":
+            legacy_store(inventory.Inventory(tmp_path / BUILD_DIRECTORY))
+
         del saved.checks["RUN"]
         saved.to_json_file(str(record))
+        if storage == "canonical":
+            replace_saved_result(block_record, json.loads(record.read_text()))
+
         (block_record.parent / "run.log").unlink()
         damaged = record.read_bytes()
 
@@ -1407,9 +1427,10 @@ class TestRetainedCheckCache:
 
         data = json.loads(record.read_text())
         old_run_time = data["checks"]["RUN"]["timestamp"]
+        legacy_store(inventory.Inventory(tmp_path / BUILD_DIRECTORY))
+
         del data["checks"]["BUILD"]["returncode"]
         record.write_text(json.dumps(data))
-        replace_saved_result(block_record, data)
 
         second = _run("check-block", str(block_record), "--verbose", cwd=tmp_path)
 
