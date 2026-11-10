@@ -6,6 +6,8 @@ the published source bytes, selected owners, and compiled program's result.
 """
 
 import builtins
+import hashlib
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 import shutil
@@ -21,6 +23,7 @@ REJECTED_NAME = "poison.h"
 CLIENT_NAME = "main.c"
 CLIENT_MESSAGE = "clean source context"
 STAGING_PREFIX = ".extract-"
+EXTRACTION_CACHE_DIRECTORY = Path(".rst_pipeline") / "extraction"
 LATEST_NAME = "latest"
 BUILD_NAME = "build"
 SELECTION_NAME = "selection.json"
@@ -101,6 +104,19 @@ def assert_selected_records(source, build, manifest, published):
     assert selected.records[str(source)] == [
         path.relative_to(build).as_posix() for path, _ in published
     ]
+
+
+def assert_only_successful_contributions_cached(build, published):
+    cached = [
+        json.loads(path.read_text())
+        for path in (build / EXTRACTION_CACHE_DIRECTORY).glob("*.json")
+    ]
+    expected_text_digests = {
+        hashlib.sha256(block.text.encode()).hexdigest() for _, block in published
+    }
+
+    assert len(cached) == len(expected_text_digests) == 2
+    assert {entry["inputs"]["text_sha256"] for entry in cached} == expected_text_digests
 
 
 def assert_client_runs(build, manifest=None):

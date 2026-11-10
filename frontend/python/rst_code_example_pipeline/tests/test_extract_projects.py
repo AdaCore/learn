@@ -682,18 +682,31 @@ Explanatory paragraph.
         rst_file = self._write_rst(work_dir, rst_content)
         ep.analyze_file(rst_file)  # first call: creates the block's info JSON
 
-        block_jsons = list(work_dir.rglob("*.json"))
-        assert len(block_jsons) == 1, \
-            f"Expected exactly 1 block record after the first call; found {len(block_jsons)}"
-        block_jsons[0].unlink()
+        unrelated_json = work_dir / "unrelated.json"
+        unrelated_contents = '{"unrelated": true}\n'
+        unrelated_json.write_text(unrelated_contents)
+        block_jsons = list(work_dir.rglob(_constants.BLOCK_INFO_FILENAME))
+        assert len(block_jsons) == 1
+        record_path = block_jsons[0]
+        record_path.unlink()
+        stale_marker = record_path.parent / "stale-output.txt"
+        stale_marker.write_text("Remove with the stale directory.\n")
+        assert not record_path.exists()
+        assert stale_marker.is_file()
+        capsys.readouterr()
 
-        capsys.readouterr()  # discard first-call output
-        result = ep.analyze_file(rst_file)  # second call: block dir is stale
+        result = ep.analyze_file(rst_file)
+
         assert result is False
-
-        out = capsys.readouterr().out
-        assert "no JSON info file" in out, \
-            "Expected the stale-directory message when the info JSON is missing"
+        assert record_path.is_file()
+        assert not stale_marker.exists()
+        assert unrelated_json.read_text() == unrelated_contents
+        restored = _blocks_mod.CodeBlock.from_json_file(str(record_path))
+        assert restored is not None
+        assert restored.rst_file == rst_file
+        assert restored.source_files == ["main.adb"]
+        assert restored.no_check is True
+        assert "no JSON info file" in capsys.readouterr().out
 
     # A block directory left over from an earlier run in which the record's
     # name is taken by a directory rather than a file.  An interrupted copy
