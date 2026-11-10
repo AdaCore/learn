@@ -331,6 +331,23 @@ class TestSelectedContext(PipelineWorkspace):
         self.assertIs(current["sources"][str(self.source)]["complete"], False)
         self.assertEqual(current, expected)
 
+    def test_selected_check_advances_only_source_generation_and_completeness(self):
+        catalog = self.persistent.catalog
+        previous_sources, previous_generations = catalog.sources()
+        previous_results = catalog.query_results()
+        previous_records = catalog.records()
+        expected_sources = copy.deepcopy(previous_sources)
+        expected_sources[str(self.source)]["complete"] = False
+        expected_generations = dict(previous_generations)
+        expected_generations[str(self.source)] += 1
+
+        partial = self.check_selected_context()
+
+        self.assertEqual(partial.returncode, 0, partial.stdout + partial.stderr)
+        self.assertEqual(catalog.sources(), (expected_sources, expected_generations))
+        self.assertEqual(catalog.query_results(), previous_results)
+        self.assertEqual(catalog.records(), previous_records)
+
 
 if __name__ == "__main__":
     unittest.main()
