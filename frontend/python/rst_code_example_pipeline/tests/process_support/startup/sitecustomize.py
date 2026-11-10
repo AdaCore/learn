@@ -8,3 +8,11 @@ if root is not None:
 
     toolchain_info.init_toolchain_info()
     toolchain_info.TOOLCHAIN_PATH["root"] = root
+
+collision_configuration = os.environ.get("PIPELINE_TEST_PUBLIC_HASHES")
+if collision_configuration is not None:
+    import json
+
+    from collision_hashes import install
+
+    public_hashes = install(json.loads(collision_configuration))
