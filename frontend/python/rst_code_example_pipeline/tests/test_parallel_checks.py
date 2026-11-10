@@ -731,7 +731,8 @@ class TestAvailableMixedToolchains:
         )
         _extract_cli(source, build)
 
-        stdout, _ = _check(build, config, 2, expected=0)
+        # Installed proof and build tools use a longer bounded wait.
+        stdout, _ = _check(build, config, 2, expected=0, timeout=180)
         for command, path in expected.items():
             label = {"gcc": "GCC", "gprbuild": "GPRbuild", "gnatprove": "GNATprove"}[
                 command

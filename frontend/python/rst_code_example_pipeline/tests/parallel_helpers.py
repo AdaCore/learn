@@ -19,6 +19,7 @@ from rst_code_example_pipeline import toolchain_info
 import pytest
 
 from .catalog_process_helpers import child
+from . import process_supervisor
 from .environment_helpers import install_tool
 from .identity_helpers import section
 from .inventory_helpers import extract_cli as _extract_cli
@@ -124,6 +125,7 @@ def _start_check(build, config, jobs, **options):
         jobs,
         json.dumps(options),
     ) as process:
+        process_supervisor.register_process(process)
         yield process
 
 
@@ -132,20 +134,25 @@ def _start_single(metadata, config, attempt):
     with child(
         WORKERS / "single_check.py", metadata, json.dumps(config), attempt
     ) as process:
+        process_supervisor.register_process(process)
         yield process
 
 
-def _finish(process, expected):
-    stdout, stderr = process.communicate(timeout=45)
-
-    assert process.returncode == expected, stdout + stderr
-    assert "Traceback" not in stdout + stderr
-    return stdout, stderr
+def _finish(process, expected, *, timeout: float = process_supervisor.CHECK_TIMEOUT):
+    return process_supervisor.finish(process, expected, timeout=timeout)
 
 
-def _check(build, config, jobs, *, expected, **options):
+def _check(
+    build,
+    config,
+    jobs,
+    *,
+    expected,
+    timeout: float = process_supervisor.CHECK_TIMEOUT,
+    **options
+):
     with _start_check(build, config, jobs, **options) as process:
-        return _finish(process, expected)
+        return _finish(process, expected, timeout=timeout)
 
 
 def _normalized_evidence(value):
