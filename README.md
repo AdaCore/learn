@@ -335,6 +335,16 @@ installation; so does the `pytest` job in
 `.github/workflows/rst-code-example-pipeline-ci.yml`, which provisions one
 and then runs this same target on a GitHub runner.
 
+The repository wrapper has a separate regression suite, covering argument
+forwarding and real incremental checks. From `frontend/`, run:
+
+```sh
+make test_compile_blocks
+```
+
+The package CI job runs both targets. Changes to the wrapper tests, their
+fixtures, the Makefile, or the workflow itself also trigger that job.
+
 For developers working on a machine without an Ada toolchain, a second
 target runs just the subset of tests that need no toolchain:
 

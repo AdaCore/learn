@@ -4,11 +4,17 @@ on:
   push:
     paths:
       - 'frontend/python/rst_code_example_pipeline/**'
+      - 'frontend/tests/**'
+      - 'frontend/Makefile'
+      - '.github/workflows/rst-code-example-pipeline-ci.yml'
   pull_request:
     branches:
       - main
     paths:
       - 'frontend/python/rst_code_example_pipeline/**'
+      - 'frontend/tests/**'
+      - 'frontend/Makefile'
+      - '.github/workflows/rst-code-example-pipeline-ci.yml'
 
 jobs:
   pyright:
@@ -60,3 +66,6 @@ jobs:
     - name: Run rst_code_example_pipeline test suite
       working-directory: frontend
       run: make test_rst_pipeline
+    - name: Run compile_blocks wrapper regressions
+      working-directory: frontend
+      run: make test_compile_blocks
