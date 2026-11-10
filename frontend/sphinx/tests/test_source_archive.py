@@ -12,6 +12,8 @@ from .pipeline_support import copy_fixture, run_command
 ARCHIVE_NAME = "ExampleArchive"
 HEADER_NAME = "values.h"
 HEADER_BYTES = b"#define VALUE 1"
+NESTED_HEADER = Path("support") / "kept.h"
+NESTED_BYTES = b"/* Legitimate nested source. */\n"
 FRONTEND = Path(__file__).resolve().parents[2]
 
 
@@ -48,6 +50,19 @@ class TestSourceArchive(unittest.TestCase):
         source_path = metadata[0].parent / HEADER_NAME
         self.assertEqual(source_path.read_bytes(), HEADER_BYTES)
 
+        checked = run_command(
+            ["check-code", "--build-dir", str(self.build), "--jobs", "2"]
+        )
+
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        private_lock = (
+            metadata[0].parent / extraction_cache.STATE_DIRECTORY / "check.lock"
+        )
+        self.assertTrue(private_lock.is_file())
+        retained_nested = metadata[0].parent / NESTED_HEADER
+        retained_nested.parent.mkdir()
+        retained_nested.write_bytes(NESTED_BYTES)
+
         archived = run_command(
             [
                 "make",
@@ -67,7 +82,7 @@ class TestSourceArchive(unittest.TestCase):
             names = archive.namelist()
             self.assertFalse(
                 any(
-                    name.startswith(extraction_cache.STATE_DIRECTORY + "/")
+                    extraction_cache.STATE_DIRECTORY in Path(name).parts
                     for name in names
                 ),
                 names,
@@ -77,3 +92,7 @@ class TestSourceArchive(unittest.TestCase):
                 HEADER_BYTES,
             )
             self.assertIn(metadata[0].relative_to(self.build).as_posix(), names)
+            self.assertEqual(
+                archive.read(retained_nested.relative_to(self.build).as_posix()),
+                NESTED_BYTES,
+            )
