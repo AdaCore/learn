@@ -28,6 +28,56 @@ def changed_history(seeded_history):
 # ---------------------------------------------------------------------------
 
 class TestWrapperArguments:
+    @pytest.mark.parametrize("option", ["--jobs", "-j"])
+    def test_jobs_reaches_checker_and_preserves_literal_incremental_arguments(
+        self, tmp_path, monkeypatch, option
+    ):
+        source = tmp_path / support.LITERAL_LESSON_NAME
+        build = tmp_path / support.SPACED_BUILD_NAME
+        arguments = [
+            "--build-dir",
+            build,
+            option,
+            "2",
+            source,
+            "--changed-files",
+            source,
+        ]
+
+        status, calls = support.mock_wrapper(monkeypatch, arguments)
+
+        assert status == 0
+        assert len(calls) == 2
+        extract, check = calls
+        assert "--jobs" not in extract
+        assert "-j" not in extract
+        assert check[check.index("--jobs") + 1] == "2"
+        assert extract[-3:] == [str(source), "--changed-files", str(source)]
+        assert support.selection_argument(check) == support.selection_argument(extract)
+
+    @pytest.mark.parametrize("jobs", ["0", "-1", "not-an-integer"])
+    def test_invalid_jobs_preserves_baseline_before_any_child_is_started(
+        self, tmp_path, monkeypatch, jobs
+    ):
+        build = tmp_path / support.BUILD_NAME
+        build.mkdir()
+        sentinel = build / "retained.txt"
+        previous = b"existing source output\n"
+        sentinel.write_bytes(previous)
+        arguments = [
+            "--build-dir",
+            build,
+            "--jobs",
+            jobs,
+            tmp_path / support.LESSON_NAME,
+        ]
+
+        status, calls = support.mock_wrapper(monkeypatch, arguments)
+
+        assert status == 2
+        assert calls == []
+        assert sentinel.read_bytes() == previous
+
     @pytest.mark.parametrize("mode", ["changed", "since"])
     def test_literal_scope_and_existing_options_reach_their_children(
         self, tmp_path, monkeypatch, mode
