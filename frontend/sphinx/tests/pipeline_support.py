@@ -13,9 +13,9 @@ CLEANUP_TIMEOUT = 5
 WRAPPER = Path(__file__).resolve().parents[2] / "tests" / "compile_blocks.py"
 
 
-def copy_fixture(name, destination):
+def copy_fixture(name, destination, group="occurrences"):
     """Copy a readable source fixture into an isolated test workspace."""
-    shutil.copyfile(FIXTURES / "occurrences" / name, destination)
+    shutil.copyfile(FIXTURES / group / name, destination)
     return destination
 
 
