@@ -1,0 +1,19 @@
+{
+    "__SOURCE__": {
+        "sha256": null,
+        "complete": false,
+        "records": {},
+        "projects": {},
+        "retained_records": {
+            "projects/Example/fixture/block_info.json": {
+                "block": {
+                    "rst_file": "__SOURCE__",
+                    "project": "Example",
+                    "line_start": 4,
+                    "line_end": 10,
+                    "occurrence_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+            }
+        }
+    }
+}
