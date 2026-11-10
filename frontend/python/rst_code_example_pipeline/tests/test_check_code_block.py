@@ -29,7 +29,7 @@ Covers:
   and has neither a build nor a run recorded for it
 - the maximum-columns setting reaches the Ada syntax check, and the limit applied
   is the one that was asked for
-- a toolchain binary missing from PATH falls back to an unknown-version marker instead of aborting the check
+- each failed concrete version probe falls back independently without aborting
 - each of the three clean-up commands an Ada compile and run reaches is reported
   separately when it fails, the gnatprove --clean one naming the command it ran,
   and none of the failures affects the result
@@ -2646,35 +2646,70 @@ class TestCheckCodeBlockJsonInactive:
 
 
 # ---------------------------------------------------------------------------
-# Missing-toolchain path
-# Covers the version-lookup fallback when a toolchain binary is missing from
-# PATH, in place of monkeypatching the subprocess call.
+# Concrete tool version failures
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.toolchain
-class TestCheckBlockMissingToolchain:
-    def test_missing_toolchain_binary_falls_back_to_unknown_version(self, tmp_path, monkeypatch):
-        """When none of the toolchain binaries can be found on PATH, the
-        version lookup must not abort the check: it silently falls back to an
-        unknown-version marker instead, and check_block() still completes and
-        returns False. The recorded check result is read back from the raw
-        written file rather than through the round-trip API to confirm the fallback value was actually
-        recorded, rather than only asserting the absence of a crash."""
+class TestCheckBlockVersionProbeFailures:
+    PROBE_DETAIL = "ignored second line"
+    VERSION_BY_TOOL = {
+        "gcc": "fixture C compiler",
+        "gnat": "fixture Ada compiler",
+        "gnatprove": "fixture prover",
+        "gprbuild": "fixture builder",
+    }
+    DISPLAY_BY_TOOL = {
+        "gcc": "GCC",
+        "gnat": "GNAT",
+        "gnatprove": "GNATprove",
+        "gprbuild": "GPRbuild",
+    }
+
+    @pytest.mark.parametrize(
+        "failed", [None, "gcc", "gnat", "gnatprove", "gprbuild", "all"]
+    )
+    def test_failed_probe_does_not_change_other_tools_versions(
+        self, tmp_path, monkeypatch, capsys, failed
+    ):
         block = _make_block(buttons=["no"])
         json_file = str(tmp_path / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
+        probes = []
+        failed_tools = set(self.VERSION_BY_TOOL) if failed == "all" else {failed}
 
-        monkeypatch.setenv("PATH", str(tmp_path))
+        def probe(command, *args, **kwargs):
+            assert tuple(command[1:]) == ("--version",), "unexpected actual work"
+            assert os.path.isabs(command[0]), "probe must resolve configured tool"
+            assert os.path.isfile(command[0]), "configured probe target must exist"
+            name = os.path.basename(command[0])
+            probes.append(name)
 
-        result = ccb.check_block(block, json_file)
+            if name in failed_tools:
+                raise FileNotFoundError("version probe unavailable")
 
-        assert result is False, \
-            "A missing toolchain must not crash the check, only skip real checks"
+            return (self.VERSION_BY_TOOL[name] + "\n" + self.PROBE_DETAIL).encode()
+
+        monkeypatch.setattr(ccb.S, "check_output", probe)
+
+        result = ccb.check_block(block, json_file, verbose=True)
+
+        assert result is False
+        assert sorted(probes) == sorted(self.VERSION_BY_TOOL)
+        output = capsys.readouterr().out
+        output_lines = output.splitlines()
+
+        assert self.PROBE_DETAIL not in output
+
+        for name, version in self.VERSION_BY_TOOL.items():
+            expected = "<unknown>" if name in failed_tools else version
+            assert f"{self.DISPLAY_BY_TOOL[name]} version {expected}" in output_lines
 
         written = json.loads(_check_record(tmp_path, json_file).read_text())
-
-        assert written["checks"]["SYNTAX"]["version"] == "<unknown>", \
-            "The version lookup must have failed and recorded the fallback marker"
+        expected_compiler = (
+            "<unknown>" if "gcc" in failed_tools else self.VERSION_BY_TOOL["gcc"]
+        )
+        assert written["checks"]["SYNTAX"]["version"] == expected_compiler
 
 
 # ---------------------------------------------------------------------------
@@ -2685,10 +2720,10 @@ class TestCheckBlockMissingToolchain:
 # command (the real compile and run) is left untouched.
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.toolchain
 class TestCheckBlockCleanupFailures:
-    """A real Ada compile and run that both succeed, while every clean-up
-    command invoked along the way is made to fail."""
+    """A real Ada build and run succeed while selected cleanup sites fail."""
 
     def _setup_project(self, work_dir):
         """Write an Ada source file and a .gpr project file into work_dir."""
@@ -2701,39 +2736,48 @@ class TestCheckBlockCleanupFailures:
         )
         return project_filename
 
-    def test_gprclean_and_gnatprove_clean_failures_do_not_affect_result(
-            self, work_dir, monkeypatch, capsys):
-        """Each of the three clean-up commands an Ada block reaches is
-        reported when it fails, and none of the failures aborts the check or
-        changes its result.
-
-        The three are a gprclean before the build, and a gprclean and a
-        gnatprove --clean during the end-of-check clean-up.  All three are
-        made to fail here, so all three have to be reported: a real compile
-        and run that succeed still make the check pass, but they do so
-        loudly.
-
-        The counts are exact rather than bounded from below, so that dropping
-        any one of the three reddens this test.  The two gprclean sites print
-        the same text, so only their number tells that both are still there;
-        the gnatprove --clean site names the command it ran, so it is
-        asserted by that name and by being the last of the three to report.
-        """
-        import subprocess as S
-
+    @pytest.mark.parametrize(
+        "failure", ["before_build", "after_build", "prover", "all"]
+    )
+    def test_each_cleanup_failure_is_reported_without_affecting_result(
+        self, work_dir, monkeypatch, capsys, failure
+    ):
         project_filename = self._setup_project(work_dir)
+        original = ccb.S.check_output
+        cleanups = []
+        events = []
+        failed = []
+        gprclean_calls = 0
 
-        real_check_output = S.check_output
-        failed_cleanups = []
+        def observe(command, *args, **kwargs):
+            nonlocal gprclean_calls
+            name = os.path.basename(command[0])
+            site = None
 
-        def fake_check_output(cmd, *args, **kwargs):
-            if cmd[0] == "gprclean" or (cmd[0] == "gnatprove" and "--clean" in cmd):
-                failed_cleanups.append(cmd[0])
-                raise S.CalledProcessError(1, cmd, output=b"simulated cleanup failure")
-            return real_check_output(cmd, *args, **kwargs)
+            if name == "gprbuild" and "-P" in command:
+                events.append("build")
+            elif name == "main":
+                events.append("run")
 
-        monkeypatch.setattr(S, "check_output", fake_check_output)
+            if name == "gprclean":
+                gprclean_calls += 1
+                site = "before_build" if gprclean_calls == 1 else "after_build"
+            elif name == "gnatprove" and "--clean" in command:
+                site = "prover"
 
+            if site is not None:
+                cleanups.append(site)
+                events.append(site)
+
+                if failure in {site, "all"}:
+                    failed.append(site)
+                    raise ccb.S.CalledProcessError(
+                        1, command, output=f"cleanup failed at {site}".encode()
+                    )
+
+            return original(command, *args, **kwargs)
+
+        monkeypatch.setattr(ccb.S, "check_output", observe)
         block = _make_block(
             buttons=["run"],
             syntax_only=False,
@@ -2744,43 +2788,27 @@ class TestCheckBlockCleanupFailures:
         )
         block.project_filename = project_filename
         block.project_main_file = "main.adb"
-
         json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
-        assert result is False, \
-            "clean-up failures must not affect the outcome of a successful compile and run"
 
-        # Both clean-up commands must have been reached and must have failed,
-        # otherwise the test proves nothing about how their failure is handled.
-        assert "gprclean" in failed_cleanups
-        assert "gnatprove" in failed_cleanups
+        assert result is False
+        assert cleanups == ["before_build", "after_build", "prover"]
+        assert events == ["before_build", "build", "run", "after_build", "prover"]
+        expected_failed = cleanups if failure == "all" else [failure]
+        assert failed == expected_failed
+        output = capsys.readouterr().out
+        message = "Failed to clean-up example"
+        prover_message = message + " (gnatprove --clean)"
+        assert output.count(message) == len(expected_failed)
+        assert output.count(prover_message) == int("prover" in expected_failed)
 
-        out = capsys.readouterr().out
-        shared_message = "Failed to clean-up example"
-        gnatprove_message = shared_message + " (gnatprove --clean)"
+        for site in expected_failed:
+            assert output.count(f"cleanup failed at {site}") == 1
 
-        assert out.count(gnatprove_message) == 1, \
-            "the gnatprove --clean failure must be reported once, under a " \
-            "message that names the command that failed -- three reports " \
-            "spelled the same way would say that a clean-up failed and " \
-            "never which one: {}".format(out)
-
-        assert out.count(shared_message) - out.count(gnatprove_message) == 2, \
-            "both gprclean failures -- the one before the build and the one " \
-            "in the end-of-check clean-up -- must be reported, and the two " \
-            "print the same text, so only their number tells that neither " \
-            "has gone: {}".format(out)
-
-        assert out.rindex(shared_message) == out.index(gnatprove_message), \
-            "the gnatprove --clean report belongs to the end-of-check " \
-            "clean-up and must therefore come after both gprclean reports: " \
-            "{}".format(out)
-
-        assert out.count("simulated cleanup failure") == 3, \
-            "each report must carry the output of the command it is about, " \
-            "which is the part that says why the clean-up failed: {}".format(out)
+        if failure == "all":
+            assert output.rindex(message) == output.index(prover_message)
 
 
 @pytest.mark.toolchain
@@ -2790,18 +2818,26 @@ class TestCheckBlockCCleanupFailure:
 
     VALID_C_SOURCE = "int main(void) { return 0; }\n"
 
-    def test_rm_cleanup_failure_does_not_affect_result(self, work_dir, monkeypatch, capsys):
+    def test_rm_cleanup_failure_does_not_affect_result(
+        self, work_dir, monkeypatch, capsys
+    ):
         """An rm -f clean-up failure after a successful C compile and run is
         logged, but it does not abort the check or change its result."""
         import subprocess as S
+        import shutil
 
         src = work_dir / "main.c"
         src.write_text(self.VALID_C_SOURCE)
 
         real_check_output = S.check_output
+        reached = []
+        ambient_rm = shutil.which("rm")
+        assert ambient_rm is not None
+        expected_rm = os.path.realpath(ambient_rm)
 
         def fake_check_output(cmd, *args, **kwargs):
-            if cmd[0] == "rm":
+            if cmd[0] == expected_rm and cmd[1] == "-f":
+                reached.append(tuple(cmd))
                 raise S.CalledProcessError(1, cmd, output=b"simulated rm failure")
             return real_check_output(cmd, *args, **kwargs)
 
@@ -2824,6 +2860,7 @@ class TestCheckBlockCCleanupFailure:
         assert result is False, \
             "an rm -f clean-up failure must not affect the outcome of a successful compile and run"
 
+        assert len(reached) == 1
         assert "Failed to clean-up example" in capsys.readouterr().out
 
 
@@ -2932,13 +2969,13 @@ int main(void)
         if language == "ada":
             block = self._ada_block(work_dir, [])
             self._remove_after(
-                monkeypatch, lambda cmd: cmd[0] == "gprbuild" and "-P" in cmd, "main"
+                monkeypatch, lambda cmd: os.path.basename(cmd[0]) == "gprbuild" and "-P" in cmd, "main"
             )
         else:
             block = self._c_block(work_dir, [])
             self._remove_after(
                 monkeypatch,
-                lambda cmd: cmd[0] == "gcc" and "-o" in cmd, "main")
+                lambda cmd: os.path.basename(cmd[0]) == "gcc" and "-o" in cmd, "main")
 
         json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
@@ -2980,13 +3017,13 @@ int main(void)
         if language == "ada":
             block = self._ada_block(work_dir, [expect_failure_class])
             self._remove_after(
-                monkeypatch, lambda cmd: cmd[0] == "gprbuild" and "-P" in cmd, "main"
+                monkeypatch, lambda cmd: os.path.basename(cmd[0]) == "gprbuild" and "-P" in cmd, "main"
             )
         else:
             block = self._c_block(work_dir, [expect_failure_class])
             self._remove_after(
                 monkeypatch,
-                lambda cmd: cmd[0] == "gcc" and "-o" in cmd, "main")
+                lambda cmd: os.path.basename(cmd[0]) == "gcc" and "-o" in cmd, "main")
 
         json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)

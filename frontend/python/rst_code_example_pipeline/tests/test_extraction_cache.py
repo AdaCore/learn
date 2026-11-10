@@ -4,7 +4,6 @@ import copy
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 from types import SimpleNamespace
 
@@ -37,7 +36,7 @@ from .extraction_cache_fixtures import (
 )
 from .identity_helpers import legacy_record
 from .json_fixtures import DELETE, replace_field
-from .toolchain_fixtures import PROCESS_SUPPORT, configured_tool_environment
+from .toolchain_fixtures import delegating_chopper as _delegating_chopper
 
 BUILD_DIRECTORY = "build"
 LESSON_NAME = "lesson.rst"
@@ -861,31 +860,6 @@ class TestExtractionReuse:
         assert diagnostic in capsys.readouterr().out
         assert not _records(build)
         assert {p: p.read_bytes() for p in entries} == entries
-
-
-def _delegating_chopper(directory):
-    toolchain_info.init_toolchain_info()
-    real = (
-        Path(toolchain_info.TOOLCHAIN_PATH["root"])
-        / "gnat"
-        / toolchain_info.DEFAULT_VERSION["gnat"]
-        / "bin"
-        / "gnatchop"
-    )
-
-    assert real.is_file()
-
-    counter = directory / "chop-calls.jsonl"
-    wrapper = directory / "gnatchop"
-    shutil.copyfile(PROCESS_SUPPORT / "chopper_proxy.py", wrapper)
-    wrapper.chmod(0o755)
-    environment = configured_tool_environment(directory, {"gnatchop": wrapper})
-    environment.update(
-        PIPELINE_TEST_REAL_CHOPPER=str(real),
-        PIPELINE_TEST_CHOPPER_CALLS=str(counter),
-    )
-
-    return environment, counter
 
 
 # ---------------------------------------------------------------------------

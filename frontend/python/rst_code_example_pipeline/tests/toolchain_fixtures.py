@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import shutil
 
 from rst_code_example_pipeline import toolchain_info
 
@@ -58,3 +59,28 @@ def configured_tool_environment(directory, gnat_overrides):
         PIPELINE_TEST_TOOLCHAIN_ROOT=str(root),
         PYTHONPATH=pythonpath,
     )
+
+
+def delegating_chopper(directory):
+    toolchain_info.init_toolchain_info()
+    real = (
+        Path(toolchain_info.TOOLCHAIN_PATH["root"])
+        / "gnat"
+        / toolchain_info.DEFAULT_VERSION["gnat"]
+        / "bin"
+        / "gnatchop"
+    )
+
+    assert real.is_file()
+
+    counter = directory / "chop-calls.jsonl"
+    wrapper = directory / "gnatchop"
+    shutil.copyfile(PROCESS_SUPPORT / "chopper_proxy.py", wrapper)
+    wrapper.chmod(0o755)
+    environment = configured_tool_environment(directory, {"gnatchop": wrapper})
+    environment.update(
+        PIPELINE_TEST_REAL_CHOPPER=str(real),
+        PIPELINE_TEST_CHOPPER_CALLS=str(counter),
+    )
+
+    return environment, counter
