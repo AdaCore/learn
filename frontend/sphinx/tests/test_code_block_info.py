@@ -229,6 +229,42 @@ class TestDirectiveSourceOccurrence(PipelineWorkspace):
 # ---------------------------------------------------------------------------
 
 class TestSelectedWrapper(PipelineWorkspace):
+    def test_extraction_failure_survives_successful_checking_and_can_be_repaired(self):
+        copy_fixture("extraction-failure.rst", self.source)
+
+        failed = run_wrapper(self.build, self.source)
+
+        self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+        self.assertIn("Wrong language selected for prove button", failed.stdout)
+        self.assertNotIn("Traceback", failed.stdout + failed.stderr)
+        records = [
+            (path, self.read_block(path))
+            for path in self.build.rglob(constants.BLOCK_INFO_FILENAME)
+        ]
+        self.assertEqual(len(records), 2)
+        self.assertFalse(any(block.prove_it for _, block in records))
+        client_path, _ = next((path, block) for path, block in records if block.run_it)
+        self.assertIn("later client ran", (client_path.parent / RUN_LOG).read_text())
+        checked = json.loads(
+            (client_path.parent / constants.BLOCK_CHECKS_FILENAME).read_text()
+        )
+        self.assertTrue(checked["status_ok"])
+        self.assertEqual(
+            (client_path.parent / "values.h").read_text(), "#define VALUE 1"
+        )
+
+        copy_fixture("extraction-repaired.rst", self.source)
+
+        repaired = run_wrapper(self.build, self.source)
+
+        self.assertEqual(repaired.returncode, 0, repaired.stdout + repaired.stderr)
+        current = [
+            self.read_block(path)
+            for path in self.build.rglob(constants.BLOCK_INFO_FILENAME)
+        ]
+        self.assertEqual(len(current), 2)
+        self.assertEqual(sum(block.run_it for block in current), 1)
+
     def test_retained_unselected_failure_does_not_fail_selected_context(self):
         copy_fixture("selected.rst", self.source)
 
