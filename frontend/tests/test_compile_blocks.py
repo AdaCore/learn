@@ -1,0 +1,312 @@
+"""The wrapper preserves incremental state and passes literal child arguments."""
+
+import datetime
+import json
+import os
+from pathlib import Path
+import shutil
+
+import pytest
+
+from rst_code_example_pipeline import constants, inventory
+
+import wrapper_support as support
+
+
+@pytest.fixture
+def seeded_history(tmp_path):
+    return support.seeded_history(tmp_path)
+
+
+@pytest.fixture
+def changed_history(seeded_history):
+    return support.change_selected_source(seeded_history)
+
+
+# ---------------------------------------------------------------------------
+# Compilation wrapper arguments and option forwarding
+# ---------------------------------------------------------------------------
+
+class TestWrapperArguments:
+    @pytest.mark.parametrize("mode", ["changed", "since"])
+    def test_literal_scope_and_existing_options_reach_their_children(
+        self, tmp_path, monkeypatch, mode
+    ):
+        monkeypatch.chdir(tmp_path)
+        source = tmp_path / support.LITERAL_LESSON_NAME
+        source.write_text(support.program())
+        build = tmp_path / support.SPACED_BUILD_NAME
+        build.mkdir()
+        sentinel = build / "retained.txt"
+        sentinel.write_text("prior baseline")
+        options = [
+            "--build-dir",
+            build,
+            "--verbose",
+            "--all-diagnostics",
+            "--max-columns",
+            "80",
+            "--force-extraction",
+            source,
+        ]
+        selectors = (
+            ["--changed-files", source]
+            if mode == "changed"
+            else ["--since-commit", "HEAD"]
+        )
+
+        status, calls = support.mock_wrapper(monkeypatch, [*options, *selectors])
+
+        assert status == 0
+        assert len(calls) == 2
+        assert sentinel.read_text() == "prior baseline"
+        extract, check = calls
+        assert extract[:3] == ["extract-code", "--build-dir", str(build)]
+        assert extract[-3:] == [str(source), *map(str, selectors)]
+        assert extract.count(str(source)) == (2 if mode == "changed" else 1)
+        assert "--force-extraction" in extract
+        assert "--force-extraction" not in check
+
+        for command in calls:
+            assert "--verbose" in command
+            assert "--all-diagnostics" in command
+            assert command[command.index("--max-columns") + 1] == "80"
+
+        assert support.selection_argument(check) == support.selection_argument(extract)
+        assert not (tmp_path / "marker").exists()
+
+    def test_fixed_clock_still_produces_distinct_selection_files(
+        self, tmp_path, monkeypatch
+    ):
+        fixed_time = datetime.datetime(2026, 1, 2, 3, 4, 5)
+
+        class FixedClock:
+            @classmethod
+            def now(cls):
+                return fixed_time
+
+        monkeypatch.setattr(datetime, "datetime", FixedClock)
+        build = tmp_path / support.BUILD_NAME
+        options = [
+            "--build-dir",
+            build,
+            tmp_path / support.LESSON_NAME,
+            "--since-commit",
+            "HEAD",
+        ]
+        status, first_calls = support.mock_wrapper(monkeypatch, options)
+        assert status == 0
+        old = support.selection_argument(first_calls[0])
+        before = old.read_bytes()
+
+        status, second_calls = support.mock_wrapper(monkeypatch, options)
+
+        new = support.selection_argument(second_calls[0])
+        assert status == 0
+        assert old != new
+        expected_prefix = "extracted_projects_20260102_030405_"
+        assert old.name.startswith(expected_prefix)
+        assert new.name.startswith(expected_prefix)
+        assert old.read_bytes() == before
+        assert new.is_file()
+
+    @pytest.mark.parametrize(
+        "outcome, expected_children, missing_name",
+        [
+            pytest.param({"extraction": 1, "publish": False}, 1, None, id="preflight"),
+            pytest.param({"extraction": 1}, 2, None, id="partial-extraction"),
+            pytest.param(
+                {"extraction": FileNotFoundError("extract-code unavailable")},
+                1,
+                "extract-code",
+                id="missing-extractor",
+            ),
+            pytest.param(
+                {"checking": FileNotFoundError("check-code unavailable")},
+                2,
+                "check-code",
+                id="missing-checker",
+            ),
+            pytest.param({"checking": 1}, 2, None, id="failed-check"),
+        ],
+    )
+    def test_failed_children_never_reuse_an_earlier_selection(
+        self, tmp_path, monkeypatch, capsys, outcome, expected_children, missing_name
+    ):
+        build = tmp_path / support.BUILD_NAME
+        build.mkdir()
+        old = build / "extracted_projects_earlier.json"
+        old_contents = "old failed selection must not be checked"
+        old.write_text(old_contents)
+        options = [
+            "--build-dir",
+            build,
+            tmp_path / support.LESSON_NAME,
+            "--since-commit",
+            "HEAD",
+        ]
+
+        status, calls = support.mock_wrapper(monkeypatch, options, **outcome)
+
+        assert status == 1
+        assert old.read_text() == old_contents
+        assert len(calls) == expected_children
+        fresh = support.selection_argument(calls[0])
+        assert fresh != old
+
+        if expected_children == 2:
+            assert calls[1][0] == "check-code"
+            assert support.selection_argument(calls[1]) == fresh
+            assert fresh.is_file()
+
+        if missing_name is not None:
+            output = capsys.readouterr().out
+            assert missing_name in output
+            assert "unavailable" in output
+
+    @pytest.mark.parametrize("keep", [False, True], ids=["clean-up", "retain"])
+    def test_full_run_respects_explicit_retention(self, tmp_path, monkeypatch, keep):
+        build = tmp_path / support.BUILD_NAME
+        options = ["--build-dir", build, tmp_path / support.LESSON_NAME]
+
+        if keep:
+            options.insert(0, "--keep_files")
+
+        status, calls = support.mock_wrapper(monkeypatch, options)
+
+        assert status == 0
+        assert len(calls) == 2
+        assert build.exists() is keep
+
+
+# ---------------------------------------------------------------------------
+# Incremental extraction and checking through the wrapper
+# ---------------------------------------------------------------------------
+
+class TestInstalledIncrementalWrapper:
+    def test_changed_scope_retains_baseline_and_ignores_unselected_failure(
+        self, changed_history
+    ):
+        history = changed_history
+
+        assert history.build.is_dir()
+        assert not (history.repository / "marker").exists()
+        retained = inventory.Inventory(history.build).sources[
+            str(history.unrelated_source)
+        ]
+        assert retained == history.unrelated_entry
+        support.assert_existing_evidence_unchanged(history.unrelated_evidence)
+        assert {
+            path: path.read_bytes() for path in history.historical_selections
+        } == history.historical_selections
+
+    def test_noop_preserves_bytes_and_mtimes_and_publishes_an_empty_selection(
+        self, changed_history
+    ):
+        history = changed_history
+        support.commit(history.repository, "Update fixture body")
+        before = support.evidence(history.build)
+
+        noop = support.run_wrapper(
+            ["--build-dir", history.build, history.source, "--since-commit", "HEAD"],
+            history.repository,
+        )
+
+        assert noop.returncode == 0, noop.stdout + noop.stderr
+        assert history.build.is_dir()
+        support.assert_existing_evidence_unchanged(before)
+        selections = set(history.build.glob(support.SELECTION_PATTERN))
+        new_selections = selections - set(before)
+        assert len(selections) == 3
+        assert len(new_selections) == 1
+        newest = new_selections.pop()
+        assert json.loads(newest.read_text())["records"] == {}
+        assert {
+            path: path.read_bytes() for path in history.historical_selections
+        } == history.historical_selections
+        support.assert_existing_evidence_unchanged(history.unrelated_evidence)
+
+    def test_invalid_revision_preserves_baseline_and_never_checks_old_selection(
+        self, tmp_path
+    ):
+        source = tmp_path / support.LESSON_NAME
+        build = tmp_path / support.BUILD_NAME
+        support.initialize_repository(tmp_path)
+        source.write_text(support.program(result=1))
+        support.commit(tmp_path, "Record failing fixture source")
+        seed = support.run_wrapper(
+            ["--keep_files", "--build-dir", build, source], tmp_path
+        )
+        assert seed.returncode == 1
+        before = support.evidence(build)
+
+        failed = support.run_wrapper(
+            [
+                "--build-dir",
+                build,
+                source,
+                "--since-commit",
+                "not-a-revision",
+                "--verbose",
+            ],
+            tmp_path,
+        )
+
+        assert failed.returncode == 1
+        assert "Git selection failed" in failed.stdout
+        assert "Checking project" not in failed.stdout
+        assert support.evidence(build) == before
+
+    def test_partial_extraction_checks_fresh_valid_records_and_reports_failure(
+        self, tmp_path
+    ):
+        source = tmp_path / support.LESSON_NAME
+        build = tmp_path / support.BUILD_NAME
+        invalid = (support.FIXTURES / "invalid-proof.rst").read_text()
+        source.write_text(invalid + "\n" + support.program("Valid"))
+
+        failed = support.run_wrapper(
+            ["--build-dir", build, source, "--changed-files", source], tmp_path
+        )
+
+        assert failed.returncode == 1
+        assert "Wrong language selected for prove button" in failed.stdout
+        entry = inventory.Inventory(build).sources[str(source)]
+        assert entry["complete"] is False
+        assert set(entry["projects"]) == {"Valid"}
+        support.assert_actual_check(
+            support.only_record(build, source),
+            succeeded=True,
+            output=support.DEFAULT_OUTPUT,
+        )
+
+    @pytest.mark.parametrize("missing", ["extract-code", "check-code"])
+    def test_missing_actual_child_executable_is_named(self, tmp_path, missing):
+        source = tmp_path / support.LESSON_NAME
+        build = tmp_path / support.BUILD_NAME
+        binaries = tmp_path / "bin"
+        source.write_text(support.program())
+        binaries.mkdir()
+
+        if missing == "check-code":
+            installed = shutil.which("extract-code")
+            assert installed is not None
+            shutil.copy2(installed, binaries / "extract-code")
+
+        environment = dict(os.environ, PATH=str(binaries))
+
+        failed = support.run_wrapper(
+            ["--build-dir", build, source, "--changed-files", source],
+            tmp_path,
+            environment,
+        )
+
+        assert failed.returncode == 1
+        assert missing in failed.stdout
+        assert "Traceback" not in failed.stdout + failed.stderr
+
+        if missing == "extract-code":
+            assert not list(build.rglob(constants.BLOCK_INFO_FILENAME))
+        else:
+            assert len(list(build.rglob(constants.BLOCK_INFO_FILENAME))) == 1
+            assert not list(build.rglob(constants.BLOCK_CHECKS_FILENAME))
