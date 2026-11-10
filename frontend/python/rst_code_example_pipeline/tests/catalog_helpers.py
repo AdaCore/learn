@@ -1,4 +1,4 @@
-"""Write deliberately damaged raw result fixtures without normalizing them."""
+"""Write deliberate raw evidence without repairing omitted or invalid fields."""
 
 import json
 import os
@@ -17,20 +17,22 @@ def replace_saved_result(block_record, value):
     assert store is not None, "the extracted fixture must have a catalog"
     reference = block_record.relative_to(store.root).as_posix()
 
-    with sqlite3.connect(store.path) as connection:
-        cursor = connection.execute(
-            "UPDATE results SET payload=? WHERE reference=?",
-            (json.dumps(value), os.fsencode(reference)),
-        )
-        assert cursor.rowcount == 1
+    replace_result_payload(store, reference, value)
 
 
 def replace_result_payload(store, reference, value):
-    """Change a named raw canonical result without repairing invalid evidence."""
+    """Change canonical raw fields while preserving the storage's stable key order.
+
+    Canonical byte comparisons must not fail merely because a fixture inserted
+    equivalent JSON using a different key order. Field omission remains exact.
+    """
     with sqlite3.connect(store.path) as connection:
         cursor = connection.execute(
             "UPDATE results SET payload=? WHERE reference=?",
-            (json.dumps(value), os.fsencode(reference)),
+            (
+                json.dumps(value, sort_keys=True, ensure_ascii=True),
+                os.fsencode(reference),
+            ),
         )
         assert cursor.rowcount == 1
 
