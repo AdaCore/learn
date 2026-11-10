@@ -5,7 +5,7 @@ import tempfile
 import unittest
 import zipfile
 
-from rst_code_example_pipeline import constants, extraction_cache
+from rst_code_example_pipeline import constants, extraction_cache, inventory
 
 from .pipeline_support import copy_fixture, run_command
 
@@ -40,6 +40,7 @@ class TestSourceArchive(unittest.TestCase):
             extraction_cache.SourceCache(self.build).directory.glob("*.json")
         )
         self.assertEqual(len(entries), 1)
+        self.assertTrue(inventory.Inventory(self.build).path.is_file())
         metadata = list(self.build.rglob(constants.BLOCK_INFO_FILENAME))
         self.assertEqual(len(metadata), 1)
         source_path = metadata[0].parent / HEADER_NAME

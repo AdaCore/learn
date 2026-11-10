@@ -265,27 +265,44 @@ class TestSelectedWrapper(PipelineWorkspace):
         self.assertEqual(len(current), 2)
         self.assertEqual(sum(block.run_it for block in current), 1)
 
-    def test_retained_unselected_failure_does_not_fail_selected_context(self):
+
+# ---------------------------------------------------------------------------
+# Retaining the selected occurrence's source context
+# ---------------------------------------------------------------------------
+
+class TestSelectedContext(PipelineWorkspace):
+    def setUp(self):
+        super().setUp()
         copy_fixture("selected.rst", self.source)
-
         full = run_wrapper(self.build, self.source)
-
         self.assertEqual(full.returncode, 1, full.stdout + full.stderr)
+
         clients = []
         for path in self.build.rglob(constants.BLOCK_INFO_FILENAME):
             block = self.read_block(path)
-            if block is not None and block.run_it:
+            if block.run_it:
                 clients.append((block, path))
 
         clients.sort(key=lambda pair: pair[0].line_start)
         self.assertEqual(len(clients), 2)
-        first, selected = clients
+        self.first, self.selected = clients
         failed = json.loads(
-            (first[1].parent / constants.BLOCK_CHECKS_FILENAME).read_text()
+            (self.first[1].parent / constants.BLOCK_CHECKS_FILENAME).read_text()
         )
         self.assertFalse(failed["status_ok"])
-        persistent = inventory.Inventory(self.build)
-        mutable_state = {persistent.path, persistent.catalog_path}
+        self.persistent = inventory.Inventory(self.build)
+
+    def check_selected_context(self):
+        return run_wrapper(
+            self.build,
+            "--code-block-at",
+            self.selected[0].line_start + 1,
+            "--verbose",
+            self.source,
+        )
+
+    def test_retained_unselected_failure_does_not_fail_selected_context(self):
+        mutable_state = {self.persistent.path, self.persistent.catalog_path}
         retained = {
             path: content
             for path, content in file_snapshot(self.build).items()
@@ -294,18 +311,25 @@ class TestSelectedWrapper(PipelineWorkspace):
             and not path.name.startswith("extracted_projects_")
         }
 
-        partial = run_wrapper(
-            self.build,
-            "--code-block-at",
-            selected[0].line_start + 1,
-            "--verbose",
-            self.source,
-        )
+        partial = self.check_selected_context()
 
         self.assertEqual(partial.returncode, 0, partial.stdout + partial.stderr)
         self.assertEqual(partial.stdout.count("already checked"), 1, partial.stdout)
         for path, content in retained.items():
             self.assertEqual(path.read_bytes(), content, str(path))
+
+    def test_selected_extraction_changes_only_inventory_source_completeness(self):
+        previous = json.loads(self.persistent.path.read_text())
+        self.assertIs(previous["sources"][str(self.source)]["complete"], True)
+        expected = copy.deepcopy(previous)
+        expected["sources"][str(self.source)]["complete"] = False
+
+        partial = self.check_selected_context()
+
+        self.assertEqual(partial.returncode, 0, partial.stdout + partial.stderr)
+        current = json.loads(self.persistent.path.read_text())
+        self.assertIs(current["sources"][str(self.source)]["complete"], False)
+        self.assertEqual(current, expected)
 
 
 if __name__ == "__main__":
