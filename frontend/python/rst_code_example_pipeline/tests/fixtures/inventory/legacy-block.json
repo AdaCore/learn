@@ -1,0 +1,18 @@
+{
+    "rst_file": "__SOURCE__",
+    "line_start": 4,
+    "line_end": 10,
+    "text": "!main.c\nint main(void) { return 0; }\n",
+    "language": "c",
+    "project": "Example",
+    "main_file": "main.c",
+    "gnat_version": [],
+    "gnatprove_version": [],
+    "gprbuild_version": [],
+    "compiler_switches": [],
+    "classes": [],
+    "manual_chop": true,
+    "buttons": [
+        "run"
+    ]
+}

@@ -1,0 +1,41 @@
+{
+    "text_hash": "__TEXT_HASH__",
+    "text_hash_short": "__SHORT_HASH__",
+    "fingerprint": "__FINGERPRINT__",
+    "status_ok": true,
+    "timestamp": 123.5,
+    "checks": {
+        "SYNTAX": {
+            "status_ok": true,
+            "timestamp": 123.5,
+            "version": null,
+            "cmdline": null,
+            "logfile": null,
+            "returncode": null
+        },
+        "BUILD": {
+            "status_ok": true,
+            "timestamp": 123.6,
+            "version": null,
+            "logfile": "build.log",
+            "returncode": 0
+        },
+        "RUN": {
+            "status_ok": true,
+            "timestamp": 123.7,
+            "version": null,
+            "cmdline": "['./main']",
+            "logfile": "run.log",
+            "returncode": null
+        },
+        "BUTTONS": {
+            "status_ok": true,
+            "timestamp": 123.8,
+            "version": null,
+            "cmdline": null,
+            "logfile": null,
+            "returncode": null
+        }
+    },
+    "completed_checks": ["BUILD", "BUTTONS", "RUN", "SYNTAX"]
+}

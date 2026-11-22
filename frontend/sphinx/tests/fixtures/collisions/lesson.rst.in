@@ -1,0 +1,16 @@
+Collision rendering
+===================
+
+.. code:: c project=Rendered main=main.c no_button
+   :class: c-run
+
+   !main.c
+   #include <stdio.h>
+   /* café */
+   int main(void)
+   {
+       printf("%s-%s\n", "@MARKER@", "panel");
+       return @STATUS@;
+   }
+
+Explanation.

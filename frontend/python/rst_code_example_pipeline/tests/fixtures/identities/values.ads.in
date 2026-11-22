@@ -1,0 +1,3 @@
+package Values is
+   Value : constant Integer := @VALUE@;
+end Values;

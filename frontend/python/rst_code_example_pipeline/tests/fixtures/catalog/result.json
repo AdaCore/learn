@@ -1,0 +1,56 @@
+{
+    "text_hash": "fixture full hash",
+    "text_hash_short": "fixture short hash",
+    "status_ok": true,
+    "timestamp": 123.5,
+    "fingerprint": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "checks": {
+        "SYNTAX": {
+            "status_ok": true,
+            "timestamp": 123.5,
+            "version": "fixture SYNTAX",
+            "cmdline": "tool --argument='literal value'\nnext argument",
+            "logfile": null,
+            "returncode": null
+        },
+        "BUILD": {
+            "status_ok": true,
+            "timestamp": 123.6,
+            "version": "fixture compiler 'é",
+            "cmdline": "tool --argument='literal value'\nnext argument",
+            "logfile": "build.log",
+            "returncode": 0
+        },
+        "RUN": {
+            "status_ok": true,
+            "timestamp": 123.7,
+            "version": "fixture RUN",
+            "cmdline": "tool --argument='literal value'\nnext argument",
+            "logfile": "run.log",
+            "returncode": 0
+        },
+        "PROVE": {
+            "status_ok": true,
+            "timestamp": 123.8,
+            "version": "fixture PROVE",
+            "cmdline": "tool --argument='literal value'\nnext argument",
+            "logfile": "prove.log",
+            "returncode": null
+        },
+        "BUTTONS": {
+            "status_ok": true,
+            "timestamp": 123.9,
+            "version": "fixture BUTTONS",
+            "cmdline": "tool --argument='literal value'\nnext argument",
+            "logfile": null,
+            "returncode": null
+        }
+    },
+    "completed_checks": [
+        "SYNTAX",
+        "BUILD",
+        "RUN",
+        "PROVE",
+        "BUTTONS"
+    ]
+}

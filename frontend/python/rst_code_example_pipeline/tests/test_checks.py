@@ -10,13 +10,46 @@ Covers:
 - BlockCheck.from_json_file() with explicit filename
 - Adversarial: overwrite, empty JSON {}, TypeError on bad args
 """
+
 import json
-import os
+from pathlib import Path
 import time
 
 import pytest
 
 from rst_code_example_pipeline.checks import BlockCheck, CodeCheck
+
+FULL_TEXT_HASH = "example-text-digest"
+SHORT_TEXT_HASH = "example-short-digest"
+SYNTAX_PHASE = "SYNTAX"
+BUILD_PHASE = "BUILD"
+RUN_PHASE = "RUN"
+RESULT_FILENAME = "saved-checks.json"
+DEFAULT_RESULT_FILENAME = "block_checks.json"
+RECORD_FIXTURE = Path(__file__).parent / "fixtures" / "checks" / "saved-result.json"
+
+
+@pytest.fixture
+def serialized_result():
+    """Use fixed public data so the reader and writer cannot agree on a bug."""
+    return json.loads(RECORD_FIXTURE.read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def result_with_phases(serialized_result):
+    result = BlockCheck(
+        text_hash=serialized_result["text_hash"],
+        text_hash_short=serialized_result["text_hash_short"],
+        timestamp=serialized_result["timestamp"],
+        status_ok=serialized_result["status_ok"],
+        fingerprint=serialized_result["fingerprint"],
+    )
+
+    # Insert phases out of order: the saved completed-phase list is sorted.
+    for phase in (SYNTAX_PHASE, BUILD_PHASE):
+        result.add_check(phase, CodeCheck(**serialized_result["checks"][phase]))
+
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -25,40 +58,41 @@ from rst_code_example_pipeline.checks import BlockCheck, CodeCheck
 
 class TestCodeCheckDefaults:
     def test_default_version_is_none(self):
-        c = CodeCheck()
-        assert c.version is None
+        assert CodeCheck().version is None
 
     def test_default_status_ok_is_none(self):
-        c = CodeCheck()
-        assert c.status_ok is None
+        assert CodeCheck().status_ok is None
 
     def test_default_logfile_is_none(self):
-        c = CodeCheck()
-        assert c.logfile is None
+        assert CodeCheck().logfile is None
 
     def test_default_cmdline_is_none(self):
-        c = CodeCheck()
-        assert c.cmdline is None
+        assert CodeCheck().cmdline is None
+
+    def test_default_returncode_is_none(self):
+        assert CodeCheck().returncode is None
 
     def test_default_timestamp_is_recent_float(self):
         before = time.time()
-        c = CodeCheck()
+        check = CodeCheck()
         after = time.time()
-        assert isinstance(c.timestamp, float)
-        assert before <= c.timestamp <= after
+
+        assert isinstance(check.timestamp, float)
+        assert before <= check.timestamp <= after
 
     def test_explicit_timestamp(self):
-        c = CodeCheck(timestamp=1234567890.0)
-        assert c.timestamp == 1234567890.0
+        recorded_at = 1234567890.0
 
-    def test_all_fields_set(self):
-        c = CodeCheck(timestamp=1.0, version="v1.2", status_ok=True,
-                      logfile="out.log", cmdline="gcc main.c")
-        assert c.timestamp == 1.0
-        assert c.version == "v1.2"
-        assert c.status_ok is True
-        assert c.logfile == "out.log"
-        assert c.cmdline == "gcc main.c"
+        check = CodeCheck(timestamp=recorded_at)
+
+        assert check.timestamp == recorded_at
+
+    def test_all_fields_set(self, serialized_result):
+        expected = serialized_result["checks"][BUILD_PHASE]
+
+        check = CodeCheck(**expected)
+
+        assert vars(check) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -67,34 +101,52 @@ class TestCodeCheckDefaults:
 
 class TestBlockCheckInit:
     def test_stores_text_hash(self):
-        bc = BlockCheck(text_hash="abc", text_hash_short="a")
-        assert bc.text_hash == "abc"
+        result = BlockCheck(text_hash=FULL_TEXT_HASH, text_hash_short=SHORT_TEXT_HASH)
+
+        assert result.text_hash == FULL_TEXT_HASH
 
     def test_stores_text_hash_short(self):
-        bc = BlockCheck(text_hash="abc", text_hash_short="a")
-        assert bc.text_hash_short == "a"
+        result = BlockCheck(text_hash=FULL_TEXT_HASH, text_hash_short=SHORT_TEXT_HASH)
+
+        assert result.text_hash_short == SHORT_TEXT_HASH
 
     def test_checks_initially_empty(self):
-        bc = BlockCheck(text_hash="h", text_hash_short="s")
-        assert bc.checks == {}
+        result = BlockCheck(text_hash=FULL_TEXT_HASH, text_hash_short=SHORT_TEXT_HASH)
+
+        assert result.checks == {}
 
     def test_checks_empty_even_when_none_passed(self):
-        bc = BlockCheck(text_hash="h", text_hash_short="s", checks=None)
-        assert bc.checks == {}
+        result = BlockCheck(
+            text_hash=FULL_TEXT_HASH,
+            text_hash_short=SHORT_TEXT_HASH,
+            checks=None,
+        )
+
+        assert result.checks == {}
 
     def test_status_ok_default_none(self):
-        bc = BlockCheck(text_hash="h", text_hash_short="s")
-        assert bc.status_ok is None
+        result = BlockCheck(text_hash=FULL_TEXT_HASH, text_hash_short=SHORT_TEXT_HASH)
+
+        assert result.status_ok is None
 
     def test_timestamp_recent(self):
         before = time.time()
-        bc = BlockCheck(text_hash="h", text_hash_short="s")
+        result = BlockCheck(text_hash=FULL_TEXT_HASH, text_hash_short=SHORT_TEXT_HASH)
         after = time.time()
-        assert before <= bc.timestamp <= after
+
+        assert isinstance(result.timestamp, float)
+        assert before <= result.timestamp <= after
 
     def test_explicit_timestamp(self):
-        bc = BlockCheck(text_hash="h", text_hash_short="s", timestamp=999.0)
-        assert bc.timestamp == 999.0
+        recorded_at = 999.0
+
+        result = BlockCheck(
+            text_hash=FULL_TEXT_HASH,
+            text_hash_short=SHORT_TEXT_HASH,
+            timestamp=recorded_at,
+        )
+
+        assert result.timestamp == recorded_at
 
 
 # ---------------------------------------------------------------------------
@@ -103,27 +155,34 @@ class TestBlockCheckInit:
 
 class TestBlockCheckAddCheck:
     def test_add_single_check(self):
-        bc = BlockCheck(text_hash="h", text_hash_short="s")
-        cc = CodeCheck(status_ok=True)
-        bc.add_check("syntax", cc)
-        assert "syntax" in bc.checks
-        assert bc.checks["syntax"] is cc
+        result = BlockCheck(text_hash=FULL_TEXT_HASH, text_hash_short=SHORT_TEXT_HASH)
+        check = CodeCheck(status_ok=True)
+
+        result.add_check(SYNTAX_PHASE, check)
+
+        assert result.checks == {SYNTAX_PHASE: check}
+        assert result.checks[SYNTAX_PHASE] is check
 
     def test_add_multiple_checks(self):
-        bc = BlockCheck(text_hash="h", text_hash_short="s")
-        bc.add_check("syntax", CodeCheck(status_ok=True))
-        bc.add_check("compile", CodeCheck(status_ok=False))
-        assert len(bc.checks) == 2
-        assert "syntax" in bc.checks
-        assert "compile" in bc.checks
+        result = BlockCheck(text_hash=FULL_TEXT_HASH, text_hash_short=SHORT_TEXT_HASH)
+        syntax = CodeCheck(status_ok=True)
+        build = CodeCheck(status_ok=False)
+
+        result.add_check(SYNTAX_PHASE, syntax)
+        result.add_check(BUILD_PHASE, build)
+
+        assert result.checks == {SYNTAX_PHASE: syntax, BUILD_PHASE: build}
 
     def test_overwrite_check(self):
-        bc = BlockCheck(text_hash="h", text_hash_short="s")
-        cc1 = CodeCheck(status_ok=True)
-        cc2 = CodeCheck(status_ok=False)
-        bc.add_check("run", cc1)
-        bc.add_check("run", cc2)
-        assert bc.checks["run"] is cc2
+        result = BlockCheck(text_hash=FULL_TEXT_HASH, text_hash_short=SHORT_TEXT_HASH)
+        original = CodeCheck(status_ok=True)
+        replacement = CodeCheck(status_ok=False)
+        result.add_check(RUN_PHASE, original)
+
+        result.add_check(RUN_PHASE, replacement)
+
+        assert result.checks == {RUN_PHASE: replacement}
+        assert result.checks[RUN_PHASE] is replacement
 
 
 # ---------------------------------------------------------------------------
@@ -131,109 +190,94 @@ class TestBlockCheckAddCheck:
 # ---------------------------------------------------------------------------
 
 class TestBlockCheckJsonRoundTrip:
-    def test_round_trip_top_level_fields(self, tmp_path):
-        bc = BlockCheck(
-            text_hash="deadbeef",
-            text_hash_short="dead",
-            timestamp=1000.0,
-            status_ok=True,
-        )
-        f = str(tmp_path / "block_checks.json")
-        bc.to_json_file(f)
-        bc2 = BlockCheck.from_json_file(f)
-        assert bc2 is not None
-        assert bc2.text_hash == "deadbeef"
-        assert bc2.text_hash_short == "dead"
-        assert bc2.timestamp == 1000.0
-        assert bc2.status_ok is True
+    def test_round_trip_top_level_fields(
+        self, tmp_path, result_with_phases, serialized_result
+    ):
+        path = str(tmp_path / RESULT_FILENAME)
+        result_with_phases.to_json_file(path)
 
-    def test_to_json_file_writes_the_per_phase_checks(self, tmp_path):
+        restored = BlockCheck.from_json_file(path)
+
+        assert restored is not None
+        assert restored.text_hash == serialized_result["text_hash"]
+        assert restored.text_hash_short == serialized_result["text_hash_short"]
+        assert restored.timestamp == serialized_result["timestamp"]
+        assert restored.status_ok is True
+        assert restored.fingerprint == serialized_result["fingerprint"]
+        assert restored.completed_checks == [BUILD_PHASE, SYNTAX_PHASE]
+
+    def test_to_json_file_writes_the_per_phase_checks(
+        self, tmp_path, result_with_phases, serialized_result
+    ):
         """A saved BlockCheck must carry its per-phase checks into the JSON.
 
-        Reloading them is covered by the companion ``xfail`` test below; the
-        two are kept apart so that losing the written detail fails the suite
-        on its own."""
-        bc = BlockCheck(text_hash="h", text_hash_short="s")
-        cc = CodeCheck(timestamp=1.0, version="v1", status_ok=True,
-                       logfile="x.log", cmdline="cmd")
-        bc.add_check("syntax", cc)
-        assert "syntax" in bc.checks
+        Reloading them is covered separately so that losing the written detail
+        fails the suite on its own."""
+        path = tmp_path / RESULT_FILENAME
 
-        f = str(tmp_path / "bc.json")
-        bc.to_json_file(f)
+        result_with_phases.to_json_file(str(path))
 
-        with open(f) as json_file:
-            written = json.load(json_file)
-        assert "syntax" in written["checks"], \
-            "Expected the saved JSON to record the per-phase check"
+        assert json.loads(path.read_text(encoding="utf-8")) == serialized_result
 
-        fields = written["checks"]["syntax"]
-        assert fields["timestamp"] == 1.0
-        assert fields["version"] == "v1"
-        assert fields["status_ok"] is True
-        assert fields["logfile"] == "x.log"
-        assert fields["cmdline"] == "cmd"
+    def test_loads_independently_authored_json(self, tmp_path, serialized_result):
+        path = tmp_path / RESULT_FILENAME
+        path.write_text(RECORD_FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="BlockCheck.__init__ discards the checks argument, so a JSON "
-               "round-trip loses every per-phase CodeCheck entry",
-    )
-    def test_round_trip_preserves_the_per_phase_checks(self, tmp_path):
-        """A saved BlockCheck must come back carrying its per-phase checks.
+        restored = BlockCheck.from_json_file(str(path))
 
-        What ``to_json_file()`` writes out is covered by the companion test
-        above; this one covers only what comes back.
+        assert restored is not None
+        assert restored.text_hash == serialized_result["text_hash"]
+        assert restored.text_hash_short == serialized_result["text_hash_short"]
+        assert restored.timestamp == serialized_result["timestamp"]
+        assert restored.status_ok is True
+        assert restored.fingerprint == serialized_result["fingerprint"]
+        assert restored.completed_checks == [BUILD_PHASE, SYNTAX_PHASE]
+        assert set(restored.checks) == {BUILD_PHASE, SYNTAX_PHASE}
 
-        Tracking note — this currently fails. ``BlockCheck.__init__`` accepts a
-        ``checks`` argument but then unconditionally assigns
-        ``self.checks = dict()``, so ``from_json_file()`` (which reconstructs
-        the object with ``BlockCheck(**json_data)``) silently drops every
-        ``CodeCheck`` entry that ``to_json_file()`` had written out. Nothing
-        warns: a reloaded block simply looks like one that was never checked,
-        which defeats the point of persisting the checks at all. A fix would
-        make ``__init__`` honor the argument and rebuild the ``CodeCheck``
-        values from their serialized form; this test then passes and the
-        ``xfail`` marker must be removed."""
-        bc = BlockCheck(text_hash="h", text_hash_short="s")
-        cc = CodeCheck(timestamp=1.0, version="v1", status_ok=True,
-                       logfile="x.log", cmdline="cmd")
-        bc.add_check("syntax", cc)
+        for phase, expected in serialized_result["checks"].items():
+            assert isinstance(restored.checks[phase], CodeCheck)
+            assert vars(restored.checks[phase]) == expected
 
-        f = str(tmp_path / "bc.json")
-        bc.to_json_file(f)
+    def test_round_trip_preserves_the_per_phase_checks(
+        self, tmp_path, result_with_phases, serialized_result
+    ):
+        """Saved checks reload as typed records with every field preserved."""
+        path = str(tmp_path / RESULT_FILENAME)
+        result_with_phases.to_json_file(path)
 
-        bc2 = BlockCheck.from_json_file(f)
-        assert bc2 is not None
-        assert "syntax" in bc2.checks
+        restored = BlockCheck.from_json_file(path)
 
-        # Accept either a rebuilt CodeCheck or its plain-dict form: the point
-        # is that the recorded detail survived, not how it is represented.
-        reloaded = bc2.checks["syntax"]
-        fields = reloaded if isinstance(reloaded, dict) else vars(reloaded)
-        assert fields["timestamp"] == 1.0
-        assert fields["version"] == "v1"
-        assert fields["status_ok"] is True
-        assert fields["logfile"] == "x.log"
-        assert fields["cmdline"] == "cmd"
+        assert restored is not None
+        assert set(restored.checks) == {BUILD_PHASE, SYNTAX_PHASE}
+
+        for phase, expected in serialized_result["checks"].items():
+            reloaded = restored.checks[phase]
+            assert isinstance(reloaded, CodeCheck)
+            assert reloaded is not result_with_phases.checks[phase]
+            assert vars(reloaded) == expected
 
     def test_explicit_filename(self, tmp_path):
-        bc = BlockCheck(text_hash="abc", text_hash_short="a")
-        f = str(tmp_path / "custom.json")
-        bc.to_json_file(f)
-        bc2 = BlockCheck.from_json_file(f)
-        assert bc2 is not None
-        assert bc2.text_hash == "abc"
+        result = BlockCheck(text_hash=FULL_TEXT_HASH, text_hash_short=SHORT_TEXT_HASH)
+        path = str(tmp_path / RESULT_FILENAME)
+        result.to_json_file(path)
+
+        restored = BlockCheck.from_json_file(path)
+
+        assert restored is not None
+        assert restored.text_hash == FULL_TEXT_HASH
 
     def test_default_filename(self, tmp_path, monkeypatch):
         """to_json_file() and from_json_file() with default filename work when
         cwd is set to tmp_path."""
         monkeypatch.chdir(tmp_path)
-        bc = BlockCheck(text_hash="xyz", text_hash_short="x")
-        bc.to_json_file()
-        bc2 = BlockCheck.from_json_file()
-        assert bc2 is not None
-        assert bc2.text_hash == "xyz"
+        result = BlockCheck(text_hash=FULL_TEXT_HASH, text_hash_short=SHORT_TEXT_HASH)
+
+        result.to_json_file()
+        restored = BlockCheck.from_json_file()
+
+        assert (tmp_path / DEFAULT_RESULT_FILENAME).is_file()
+        assert restored is not None
+        assert restored.text_hash == FULL_TEXT_HASH
 
 
 # ---------------------------------------------------------------------------
@@ -242,11 +286,13 @@ class TestBlockCheckJsonRoundTrip:
 
 class TestBlockCheckFromJsonMissing:
     def test_nonexistent_file_returns_none(self, tmp_path):
-        f = str(tmp_path / "does_not_exist.json")
-        assert BlockCheck.from_json_file(f) is None
+        path = tmp_path / RESULT_FILENAME
+
+        assert BlockCheck.from_json_file(str(path)) is None
 
     def test_nonexistent_default_returns_none(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
+
         assert BlockCheck.from_json_file() is None
 
 
@@ -256,24 +302,115 @@ class TestBlockCheckFromJsonMissing:
 
 class TestBlockCheckAdversarial:
     def test_overwrite_existing_file(self, tmp_path):
-        f = str(tmp_path / "bc.json")
-        bc1 = BlockCheck(text_hash="first", text_hash_short="f")
-        bc1.to_json_file(f)
-        bc2 = BlockCheck(text_hash="second", text_hash_short="s")
-        bc2.to_json_file(f)
-        bc_loaded = BlockCheck.from_json_file(f)
-        assert bc_loaded is not None
-        assert bc_loaded.text_hash == "second"
+        path = str(tmp_path / RESULT_FILENAME)
+        original_hash = "earlier-result"
+        original = BlockCheck(text_hash=original_hash, text_hash_short=SHORT_TEXT_HASH)
+        original.to_json_file(path)
+        replacement = BlockCheck(
+            text_hash=FULL_TEXT_HASH, text_hash_short=SHORT_TEXT_HASH
+        )
+
+        replacement.to_json_file(path)
+        restored = BlockCheck.from_json_file(path)
+
+        assert restored is not None
+        assert restored.text_hash == FULL_TEXT_HASH
+        assert restored.text_hash != original_hash
 
     def test_empty_json_raises_type_error(self, tmp_path):
         """from_json_file() with '{}' should raise TypeError because __init__
         requires text_hash and text_hash_short."""
-        f = tmp_path / "empty.json"
-        f.write_text("{}")
+        path = tmp_path / RESULT_FILENAME
+        path.write_text("{}", encoding="utf-8")
+
         with pytest.raises(TypeError):
-            BlockCheck.from_json_file(str(f))
+            BlockCheck.from_json_file(str(path))
 
     def test_from_json_file_none_argument_uses_default(self, tmp_path, monkeypatch):
         """Passing None explicitly is equivalent to omitting the argument."""
         monkeypatch.chdir(tmp_path)
+
         assert BlockCheck.from_json_file(None) is None
+
+
+# ---------------------------------------------------------------------------
+# Restoring saved check records
+# ---------------------------------------------------------------------------
+
+class TestBlockCheckRestoredMetadata:
+    def test_fingerprint_round_trip(
+        self, tmp_path, result_with_phases, serialized_result
+    ):
+        path = str(tmp_path / RESULT_FILENAME)
+        result_with_phases.to_json_file(path)
+
+        restored = BlockCheck.from_json_file(path)
+
+        assert restored is not None
+        assert restored.fingerprint == serialized_result["fingerprint"]
+
+    def test_constructor_preserves_typed_and_serialized_checks(self, serialized_result):
+        typed = CodeCheck(**serialized_result["checks"][SYNTAX_PHASE])
+        serialized = serialized_result["checks"][BUILD_PHASE]
+
+        result = BlockCheck(
+            text_hash=FULL_TEXT_HASH,
+            text_hash_short=SHORT_TEXT_HASH,
+            checks={SYNTAX_PHASE: typed, BUILD_PHASE: serialized},
+        )
+
+        assert set(result.checks) == {SYNTAX_PHASE, BUILD_PHASE}
+        assert result.checks[SYNTAX_PHASE] is typed
+        assert isinstance(result.checks[BUILD_PHASE], CodeCheck)
+        assert vars(result.checks[BUILD_PHASE]) == serialized
+
+    @pytest.mark.parametrize(
+        "checks",
+        [
+            pytest.param([True], id="phase-collection-is-not-a-mapping"),
+            pytest.param({SYNTAX_PHASE: None}, id="phase-is-not-a-record"),
+            pytest.param({SYNTAX_PHASE: {"unknown": True}}, id="unknown-phase-field"),
+        ],
+    )
+    def test_invalid_nested_check_is_not_silently_dropped(self, checks):
+        with pytest.raises((TypeError, AttributeError)):
+            BlockCheck(
+                text_hash=FULL_TEXT_HASH, text_hash_short=SHORT_TEXT_HASH, checks=checks
+            )
+
+    def test_raw_build_outcome_round_trip(self, tmp_path, result_with_phases):
+        """An expected compiler failure can still meet the phase expectation."""
+        path = str(tmp_path / RESULT_FILENAME)
+        result_with_phases.to_json_file(path)
+
+        restored = BlockCheck.from_json_file(path)
+
+        assert restored is not None
+        assert restored.checks[BUILD_PHASE].returncode == 23
+        assert restored.checks[BUILD_PHASE].status_ok is True
+
+    def test_legacy_phase_without_raw_outcome_still_loads(self, tmp_path):
+        path = tmp_path / RESULT_FILENAME
+        legacy_version = "legacy-compiler"
+        path.write_text(
+            json.dumps(
+                {
+                    "text_hash": FULL_TEXT_HASH,
+                    "text_hash_short": SHORT_TEXT_HASH,
+                    "status_ok": True,
+                    "checks": {
+                        BUILD_PHASE: {"status_ok": True, "version": legacy_version}
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        restored = BlockCheck.from_json_file(str(path))
+
+        assert restored is not None
+        assert isinstance(restored.checks[BUILD_PHASE], CodeCheck)
+        assert restored.checks[BUILD_PHASE].returncode is None
+        assert restored.checks[BUILD_PHASE].version == legacy_version
+        assert restored.fingerprint is None
+        assert restored.completed_checks is None

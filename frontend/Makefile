@@ -220,6 +220,9 @@ test_parser:                                                                   #
 test_rst_pipeline:                                                             ## Test the rst_code_example_pipeline package (epub VM).
 	@cd python/rst_code_example_pipeline && pytest
 
+test_compile_blocks:                                                          ## Test the example-checking wrapper with real tools.
+	@python -m pytest tests/test_compile_blocks.py
+
 test_rst_pipeline_smoke:                                                       ## Toolchain-free smoke test; does NOT validate the package.
 	@cd python/rst_code_example_pipeline && pytest -m "not toolchain" --no-cov
 
