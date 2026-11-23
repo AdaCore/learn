@@ -200,6 +200,10 @@ class Block(object):
         return blocks
 
     def to_json_file(self, json_filename: str | None = None) -> None:
+        """Write block fields as JSON to json_filename, or block_info.json.
+
+        Opening and serialization errors propagate to the caller.
+        """
         block_info = vars(self)
 
         if json_filename is None:
@@ -216,23 +220,16 @@ class CodeBlock(Block):
     expectations.
 
     When text_hash is omitted, the constructor calculates a hexadecimal
-    [SHA-512
-    digest](https://docs.python.org/3/library/hashlib.html#hash-algorithms) of
-    str(text).encode("utf-8"). It calculates the full hexadecimal [MD5
-    digest](https://docs.python.org/3/library/hashlib.html#hash-algorithms) of
-    those same bytes for a missing text_hash_short, despite that field's name.
-    Supplied values are retained when loading and serializing older records.
-    The text_hash_short value supplies a directory-name prefix. Repeated
-    blocks, or blocks whose public hashes collide, can share a prefix while
-    having different text or accumulated sources. Extraction and checking
-    identify actual text and source-file bytes separately from these public
-    fields.
+    [SHA-512 digest](https://docs.python.org/3/library/hashlib.html#hash-algorithms)
+    of str(text).encode("utf-8"). A missing text_hash_short initially receives
+    the full hexadecimal MD5 digest of those bytes. During extraction,
+    [example_bytes()](identities.py) supplies the complete accumulated files,
+    generated configuration, and settings used to replace text_hash_short with
+    the public MD5 reference. That saved value names the example directory.
+    A renderer reads the saved value rather than hashing the displayed body.
+    Supplied hashes are retained when loading saved records.
 
     Attributes:
-        occurrence_id (str, optional): Digest identifying the normalized source
-            filename, project, and position assigned before active-block
-            selection. [identities.occurrence_id()](identities.py) computes it
-            during extraction. It does not include the block text.
         effective_sources (dict[str, str], optional): Names of all source files
             accumulated through this block, mapped to digests of their byte
             contents. Extraction records this using
@@ -246,13 +243,11 @@ class CodeBlock(Block):
             This field is excluded from the checking-input fingerprint. A known
             key does not guarantee that a cache record was written.
 
-    Both occurrence attributes default to None so older saved records can still
-    load. A source location distinguishes occurrences. For result reuse,
+    The optional source and extraction fields default to None. For result reuse,
     [cache.input_fingerprint()](cache.py) describes the checking inputs and
-    [cache.can_reuse()](cache.py) compares that identity and validates the
-    saved phase records. The optional source-checkout [source-context
-    explanation](../../ARCHITECTURE.md#keeping-the-sources-for-each-occurrence)
-    describes how the extractor separates repeated examples.
+    [cache.can_reuse()](cache.py) compares that identity and validates saved
+    phase records. The public MD5 is a reader's reference within a project;
+    checking reuse still requires the independently validated inputs and results.
     """
 
     @staticmethod
@@ -350,7 +345,6 @@ class CodeBlock(Block):
                  project_main_file: str | None = None,
                  text_hash: str | None = None,
                  text_hash_short: str | None = None,
-                 occurrence_id: str | None = None,
                  effective_sources: dict[str, str] | None = None,
                  extraction: dict[str, Any] | None = None) -> None:
         """Create a block from parsed declarations or a previously saved record.
@@ -361,9 +355,6 @@ class CodeBlock(Block):
         from text. This constructor does not read or accumulate source files.
 
         Args:
-            occurrence_id (str, optional): Identity computed during extraction
-                from the source path, project, and original parsed position.
-                None means no occurrence identity has been recorded.
             effective_sources (dict[str, str], optional): Recorded names and
                 byte digests of the accumulated sources. None means no source
                 snapshot has been recorded. source_files instead names only
@@ -435,7 +426,6 @@ class CodeBlock(Block):
         self.project_filename = project_filename
         self.spark_project_filename = spark_project_filename
         self.project_main_file = project_main_file
-        self.occurrence_id = occurrence_id
         self.effective_sources = effective_sources
         self.extraction = extraction
 

@@ -1,10 +1,11 @@
-"""Identify source occurrences, describe their files, and locate their records.
+"""Describe complete examples and locate their saved records.
 
-The [extract_projects.analyze_file() function](extract_projects.py) uses these
-helpers to keep separate source combinations for repeated code blocks. Consumers can locate
-a saved block by its original document, project, line range, and text digest.
-For a source-checkout explanation of these relationships, see
-[source occurrences](../../ARCHITECTURE.md#keeping-the-sources-for-each-occurrence).
+[extract_projects.analyze_file()](extract_projects.py) uses
+[example_bytes()](identities.py) to calculate a public MD5 reference from the
+accumulated source files, generated configuration, and requested operations.
+Consumers locate saved output by document, project, source position, and an
+optional digest of the displayed body, then read that public reference from
+[CodeBlock.text_hash_short](blocks.py).
 """
 
 from __future__ import annotations
@@ -27,30 +28,6 @@ def source_path(filename: str) -> str:
     validation, and record lookup use this form when comparing source names.
     """
     return str(Path(filename).resolve())
-
-
-def occurrence_id(block: blocks.CodeBlock, ordinal: int) -> str:
-    """Identify a block by its source filename, project, and original position.
-
-    Args:
-        block (blocks.CodeBlock): The [block description](blocks.py), whose
-            source filename is normalized by [source_path()](identities.py)
-            and combined with its project name.
-        ordinal (int): Zero-based position assigned before selecting active
-            blocks. The caller must keep that original position when checking
-            only part of a parsed document.
-
-    Returns:
-        str: A hexadecimal digest of source path, project, and ordinal.
-        Block text is not included. Full and targeted extraction of the same
-        parsed input therefore agree, while inserting earlier blocks can
-        change the identity.
-
-    Note:
-        Path-resolution and serialization errors propagate to the caller.
-    """
-    identity = [source_path(block.rst_file), block.project, ordinal]
-    return hashlib.sha256(json.dumps(identity).encode("utf-8")).hexdigest()
 
 
 def source_snapshot(directory: str | Path,
@@ -77,18 +54,73 @@ def source_snapshot(directory: str | Path,
             for name in sorted(set(filenames))}
 
 
+def example_settings(block: blocks.CodeBlock) -> dict:
+    """Return the declarations included in [example_bytes()](identities.py).
+
+    Unordered classes and buttons are sorted and deduplicated. Compiler
+    switches and requested version lists keep their order. Project location,
+    document position, and extraction and checking state are excluded.
+    """
+    settings = {name: getattr(block, name) for name in (
+        "language", "main_file", "gnat_version", "gnatprove_version",
+        "gprbuild_version", "compiler_switches", "classes", "manual_chop",
+        "buttons", "no_check", "syntax_only", "run_it", "compile_it", "prove_it",
+        "project_filename", "spark_project_filename", "project_main_file")}
+    for name in ("classes", "buttons"):
+        settings[name] = sorted(set(settings[name]))
+    return settings
+
+
+def example_bytes(directory: str | Path, block: blocks.CodeBlock,
+                  filenames: Iterable[str]) -> bytes:
+    """Encode a complete example independently of its checkout and source location.
+
+    The input contains a version marker, sorted-key JSON describing the requested
+    operations, and each distinct relative filename followed by its exact bytes.
+    Names are sorted, use forward slashes, and cannot escape directory. Each
+    variable-length value starts with its unsigned eight-byte big-endian byte
+    length. This framing distinguishes file boundaries even for binary contents.
+
+    The caller supplies all accumulated sources and generated project files.
+    Source locations, extraction provenance, results, and stored hashes are
+    excluded. Reading and encoding errors propagate; invalid names raise ValueError.
+    [extract_projects.analyze_file()](extract_projects.py) hashes these bytes with
+    MD5 for the public directory name and compares the bytes when detecting a
+    collision. This value is a lookup reference, not a security credential.
+    """
+    settings = example_settings(block)
+    encoded = bytearray(b"rst-code-example\x00v1\x00")
+
+    def append(value: bytes) -> None:
+        encoded.extend(len(value).to_bytes(8, "big"))
+        encoded.extend(value)
+
+    append(json.dumps(settings, sort_keys=True, ensure_ascii=True,
+                      separators=(",", ":")).encode("utf-8"))
+    root = Path(directory).resolve()
+    for name in sorted(set(filenames)):
+        path = Path(name)
+        if (path.is_absolute() or path.as_posix() != name or
+                ".." in path.parts or not path.parts or
+                not (root / path).resolve().is_relative_to(root)):
+            raise ValueError("Example filename must be relative: " + name)
+        append(name.encode("utf-8"))
+        append((root / path).read_bytes())
+    return bytes(encoded)
+
+
 def find_block_directory(build_dir: str | Path, project: str,
                          rst_file: str, line_number: int,
-                         text_hash_short: str,
+                         text_hash_short: str | None,
                          base_project_dir: str = "projects",
                          text_sha256: str | None = None) -> Path | None:
     """Return the unique directory whose stored block matches a source location.
 
-    The function searches the project's text-hash directory and its suffixed
-    variants, then reads their block information. An optional text_sha256 adds
-    a comparison with the actual saved block text. The function does not
-    compare occurrence_id, inspect extracted source files, or establish that
-    checks are up to date.
+    The function reads saved block information in the project directory.
+    Supply None for text_hash_short when the public reference is unknown; the
+    returned record supplies it. An optional text_sha256 adds a comparison with
+    the actual saved block text. The function does not inspect accumulated
+    files or establish that checks are up to date.
 
     Args:
         build_dir (str | Path): Root containing the extracted project tree.
@@ -98,9 +130,10 @@ def find_block_directory(build_dir: str | Path, project: str,
             paths in older stored blocks are instead based on build_dir.
         line_number (int): Zero-based line index in the original source
             document. A match requires line_start <= line_number < line_end.
-        text_hash_short (str): Public block-text lookup value to match in the saved
-            record and directory-name prefix. [CodeBlock](blocks.py) normally
-            computes the complete hexadecimal MD5 digest for this field.
+        text_hash_short (str, optional): Known public MD5 reference to match,
+            or None to search by source location and optional current body.
+            Extraction sets [CodeBlock.text_hash_short](blocks.py) from the
+            complete example, so hashing the displayed body cannot supply it.
         base_project_dir (str): Project subtree below build_dir; defaults to
             ``projects``. Dots in project become path separators.
         text_sha256 (str, optional): Lowercase hexadecimal
@@ -111,13 +144,12 @@ def find_block_directory(build_dir: str | Path, project: str,
             its SHA-256 digest for comparison with text_sha256. It applies no line-ending
             or whitespace normalization and uses no stored digest field for this
             comparison.
-            None retains source, project, line-range, and public-hash matching
-            without this additional text comparison.
+            None omits this additional text comparison.
 
     Returns:
         Path, optional: The resolved directory if exactly one readable record
-        matches project, normalized source path, line range, public lookup value,
-        and any supplied text digest.
+        matches project, normalized source path, line range, and any supplied
+        public reference and text digest.
         The function returns None if no record matches, including when body
         digests differ, or when several records match. It also returns None if
         searching the project root raises OSError or ValueError. Candidate records
@@ -129,8 +161,6 @@ def find_block_directory(build_dir: str | Path, project: str,
         actual text matches. A matching body does not validate preceding sources,
         current tools, or checking results; rerun extraction and checking after
         changing those inputs. Other loader or path-resolution errors can propagate.
-        For an optional source-checkout explanation, see
-        [record lookup](../../ARCHITECTURE.md#finding-a-record-for-a-source-location).
     """
     root = Path(build_dir) / base_project_dir / project.replace(".", "/")
     matches: list[Path] = []
@@ -139,15 +169,16 @@ def find_block_directory(build_dir: str | Path, project: str,
             return None
         requested_source = source_path(rst_file)
         for directory in sorted(root.iterdir()):
-            if not directory.is_dir() or not (
-                    directory.name == text_hash_short or
-                    directory.name.startswith(text_hash_short + "-")):
+            if not directory.is_dir() or directory.name == "latest" or (
+                    text_hash_short is not None and
+                    directory.name != text_hash_short):
                 continue
             try:
                 block = blocks.CodeBlock.from_json_file(
                     str(directory / constants.BLOCK_INFO_FILENAME))
                 if (block is not None and block.project == project and
-                        block.text_hash_short == text_hash_short and
+                        block.text_hash_short == directory.name and
+                        (text_hash_short is None or block.text_hash_short == text_hash_short) and
                         isinstance(block.rst_file, str) and
                         type(block.line_start) is int and
                         type(block.line_end) is int and

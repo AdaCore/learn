@@ -248,13 +248,10 @@ class WidgetCodeDirective(Directive):
             if self.options:
                 widget.parseOpts(self.options)
 
-            # Build the lookup digests by joining body lines, appending a newline,
-            # and encoding as UTF-8. Keep MD5 for the public lookup value; SHA-256
-            # lets CodeBlockInfo also compare this body with the block text stored
-            # in the metadata's text field.
+            # Locate the saved example by source position and current body. Its
+            # public MD5 includes accumulated files unavailable to this renderer.
             str_content = ('\n'.join(self.content) + "\n").encode("utf-8")
             text_sha256 = hashlib.sha256(str_content).hexdigest()
-            text_hash_short = hashlib.md5(str_content).hexdigest()
 
             # chop contents into files
             widget.parseContent(self.content)
@@ -274,7 +271,7 @@ class WidgetCodeDirective(Directive):
                     code_block_info = CodeBlockInfo(project_name=widget.name,
                                                     filename=self.content.items[0][0],
                                                     line_number=self.content.items[0][1] - 1,
-                                                    text_hash_short=text_hash_short,
+                                                    text_hash_short=None,
                                                     text_sha256=text_sha256)
                     widget.parseCodeBlockInfo(self.get_code_block_info(code_block_info))
 
@@ -287,7 +284,7 @@ class WidgetCodeDirective(Directive):
                 code_block_info = CodeBlockInfo(project_name=widget.name,
                                                 filename=self.content.items[0][0],
                                                 line_number=self.content.items[0][1] - 1,
-                                                text_hash_short=text_hash_short,
+                                                text_hash_short=None,
                                                 text_sha256=text_sha256)
                 if (self.state.state_machine.document.settings.env.app.tags.eval_condition('builder_latex')):
                     nodes_latex = self.create_static_node(widget, code_block_info, 'latex')

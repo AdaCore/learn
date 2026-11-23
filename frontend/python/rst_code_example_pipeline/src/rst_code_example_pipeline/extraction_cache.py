@@ -90,7 +90,8 @@ def revision() -> dict[str, str]:
     package = Path(__file__).parent
     return {name: hashlib.sha256((package / name).read_bytes()).hexdigest()
             for name in ("blocks.py", "chop.py", "resource.py", "constants.py",
-                         "identities.py", "extract_projects.py", "extraction_cache.py",
+                         "identities.py", "extract_projects.py", "execution.py",
+                         "extraction_cache.py",
                          "incremental.py", "toolchain_setup.py", "toolchain_info.py",
                          "inventory.py", "catalog.py", "data/toolchain.ini")}
 

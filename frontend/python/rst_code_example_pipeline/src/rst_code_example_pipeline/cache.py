@@ -30,7 +30,7 @@ def input_fingerprint(block: blocks.CodeBlock, max_columns: int,
     checking and toolchain modules, the occurrence-lock implementation, and
     bundled configuration. It also includes source and project files
     accumulated from earlier blocks in the same project. The original document
-    path, source line numbers, occurrence identity, active state, and
+    path, source line numbers, active state, and
     [CodeBlock.extraction](blocks.py) information do not affect it. Recorded
     source digests in [CodeBlock.effective_sources](blocks.py) do affect it.
     This function does not confirm that extraction is up to date.
@@ -78,7 +78,7 @@ def input_fingerprint(block: blocks.CodeBlock, max_columns: int,
     declarations = {
         key: value for key, value in vars(block).items()
         if key not in {"rst_file", "line_start", "line_end", "active",
-                       "occurrence_id", "extraction"}
+                       "extraction"}
     }
     try:
         # Include accumulated sources as well as this block's own files.
