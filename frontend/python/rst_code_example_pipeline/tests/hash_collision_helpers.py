@@ -41,7 +41,7 @@ HISTORY = (("alpha", True), ("bravo", False), ("cello", True))
 
 class ContextIdentity(NamedTuple):
     path: Path
-    occurrence: str | None
+    public_reference: str
     body: str
     contribution_key: str
     effective_sources: dict | None
@@ -51,7 +51,7 @@ class ContextIdentity(NamedTuple):
 
 class ChoppedIdentity(NamedTuple):
     path: Path
-    occurrence: str | None
+    public_reference: str
     contribution_key: str
 
 
@@ -90,7 +90,7 @@ def block(source, text, **changes):
 
 def write_record(root, current, suffix="", subtree="projects"):
     directory = (
-        root / subtree / current.project.replace(".", "/") / (SHORT_HASH + suffix)
+        root / subtree / current.project.replace(".", "/") / (current.text_hash_short + suffix)
     )
     directory.mkdir(parents=True, exist_ok=True)
     current.to_json_file(str(directory / constants.BLOCK_INFO_FILENAME))

@@ -639,13 +639,10 @@ class TestIncrementalInstalledHistory:
         unrelated = inputs.source_records(build, other)[0][0]
         unrelated_bytes = all_bytes(unrelated.parent)
         unrelated_entry = copy.deepcopy(inventory.Inventory(build).sources[str(other)])
-        original_ids = {
-            block.occurrence_id for _, block in inputs.source_records(build, source)
-        }
         inputs.commit(repo)
         versions = [
             (inputs.context_lesson((0, 1), repaired=True), (0, 1), (1, 0)),
-            (inputs.context_lesson((1, 1), repaired=True), (1, 1), (0, 0)),
+            (inputs.context_lesson((2, 1), repaired=True), (2, 1), (1, 0)),
             (inputs.context_lesson((1,), repaired=True), (1,), (0,)),
             ("No supported blocks remain.\n", (), ()),
         ]
@@ -680,7 +677,7 @@ class TestIncrementalInstalledHistory:
             assert (
                 incremental_check.returncode
                 == fresh_check.returncode
-                == (1 if index == 0 else 0)
+                == (1 if index < 2 else 0)
             )
             inputs.assert_context_results(
                 build, source, expected_values, expected_codes
@@ -689,11 +686,10 @@ class TestIncrementalInstalledHistory:
             assert inputs.semantic_state(build, source) == inputs.semantic_state(
                 fresh, source
             )
-            if index < 2:
-                assert {
-                    block.occurrence_id
-                    for _, block in inputs.source_records(build, source)
-                } == original_ids
+            assert all(
+                "source_index" not in row and "occurrence_id" not in row["block"]
+                for row in inventory.Inventory(build).sources[str(source)]["records"].values()
+            )
 
             assert all_bytes(unrelated.parent) == unrelated_bytes
             assert inventory.Inventory(build).sources[str(other)] == unrelated_entry

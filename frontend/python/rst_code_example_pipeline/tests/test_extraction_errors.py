@@ -264,15 +264,17 @@ class TestErrorContinuation:
         assert ep.analyze_file(str(lesson)) is True
         assert Path.cwd() == targeted
         full_client = [(path, block) for path, block in records(full) if block.run_it]
-        selected = records(targeted)
-        assert len(full_client) == len(selected) == 1
-        assert full_client[0][0].relative_to(full) == selected[0][0].relative_to(
-            targeted
-        )
-        assert full_client[0][1].effective_sources == selected[0][1].effective_sources
-        assert all_bytes(full_client[0][0].parent) == all_bytes(selected[0][0].parent)
-        inputs.assert_clean_context(selected[0][0].parent)
-        inputs.assert_client_runs(targeted)
+        assert len(full_client) == 1
+        inputs.assert_clean_context(full_client[0][0].parent)
+        inputs.assert_client_runs(full)
+        assert records(targeted) == []
+
+        # An unsuccessful complete-project preflight must also preserve a
+        # previous successful contribution and its real checking evidence.
+        preserved = all_bytes(full / "projects")
+        monkeypatch.chdir(full)
+        assert ep.analyze_file(str(lesson)) is True
+        assert all_bytes(full / "projects") == preserved
 
     @pytest.mark.parametrize("classes", ["c-nocheck", constants.CLASS_ADA_SYNTAX_ONLY])
     @pytest.mark.parametrize("button", ["prove_button", ""])
@@ -375,8 +377,7 @@ class TestOccurrenceRemovalOwnership:
         other.write_text(lesson.read_text())
         failed = inputs.parsed_blocks(lesson)[0]
         foreign = inputs.parsed_blocks(other)[0]
-        shared_identifier = "shared-occurrence"
-        failed.occurrence_id = foreign.occurrence_id = shared_identifier
+        assert failed.text_hash_short == foreign.text_hash_short
         project = tmp_path / "projects" / PROJECT_NAME
         owned_directory = project / "owned"
         foreign_directory = project / "foreign"
@@ -390,7 +391,14 @@ class TestOccurrenceRemovalOwnership:
 
         retained = all_bytes(foreign_directory)
 
-        ep._remove_occurrence(project, failed, str(tmp_path))
+        from rst_code_example_pipeline.inventory import Inventory, digest
+        store = Inventory(tmp_path)
+        store.replace_source(
+            str(lesson), digest(lesson.read_bytes()),
+            [(owned_directory / constants.BLOCK_INFO_FILENAME).relative_to(tmp_path).as_posix()],
+            complete=True,
+        )
+        store.remove_source(str(lesson))
 
         assert not owned_directory.exists()
         assert all_bytes(foreign_directory) == retained
@@ -427,7 +435,7 @@ class TestRetainedFailedOccurrences:
     @pytest.mark.parametrize(
         "changed_text", [False, True], ids=["same-text", "new-text"]
     )
-    def test_partial_failure_removes_only_its_owned_previous_record(
+    def test_partial_failure_preserves_all_prior_owned_and_foreign_output(
         self, lesson, tmp_path, monkeypatch, legacy, changed_text
     ):
         first = inputs.unchecked_section(inputs.source_file("retained.h"))
@@ -463,11 +471,7 @@ class TestRetainedFailedOccurrences:
         if legacy:
             failed_path.write_text(json.dumps(relocated_legacy_record(input_block)))
 
-        retained = {
-            path: all_bytes(path.parent)
-            for path, block in published
-            if not block.run_it
-        }
+        retained = {path: all_bytes(path.parent) for path, block in published}
         replacement = (
             original.replace("return 0", "return 1") if changed_text else original
         )
@@ -479,10 +483,9 @@ class TestRetainedFailedOccurrences:
 
         assert failed is True
         assert Path.cwd() == build
-        assert not failed_path.parent.exists()
-        assert all(
-            not block.prove_it and not block.run_it for _, block in records(build)
-        )
+        assert failed_path.parent.exists()
+        assert len(records(build)) == len(published)
+        assert all(not block.prove_it for _, block in records(build))
 
         for path, contents in retained.items():
             assert all_bytes(path.parent) == contents
@@ -495,7 +498,7 @@ class TestRetainedFailedOccurrences:
                 old_block.line_start + 1,
                 old_block.text_hash_short,
             )
-            is None
+            == (None if legacy else failed_path.parent)
         )
         selection = ep.ProjectsList.from_json_file(str(manifest))
         assert selection is not None

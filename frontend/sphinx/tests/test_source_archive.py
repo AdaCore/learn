@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import tempfile
+import json
 import unittest
 import zipfile
 
@@ -91,7 +92,13 @@ class TestSourceArchive(unittest.TestCase):
                 archive.read(source_path.relative_to(self.build).as_posix()),
                 HEADER_BYTES,
             )
-            self.assertIn(metadata[0].relative_to(self.build).as_posix(), names)
+            metadata_name = metadata[0].relative_to(self.build).as_posix()
+            self.assertIn(metadata_name, names)
+            saved = json.loads(archive.read(metadata_name))
+            self.assertEqual(Path(metadata_name).parent.name, saved["text_hash_short"])
+            self.assertEqual(len(saved["text_hash_short"]), 32)
+            self.assertNotIn("occurrence_id", saved)
+            self.assertNotIn("source_index", saved)
             self.assertEqual(
                 archive.read(retained_nested.relative_to(self.build).as_posix()),
                 NESTED_BYTES,

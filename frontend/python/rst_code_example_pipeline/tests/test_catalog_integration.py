@@ -447,6 +447,9 @@ class TestLateInstalledChecking:
         before_unrelated = copy.deepcopy(inventory.Inventory(build).sources[str(other)])
         unrelated_bytes = _bytes(unrelated.parent)
         reference = metadata.relative_to(build).as_posix()
+        replacement = metadata
+        replacement_reference = reference
+        replacement_bytes = {}
 
         with processes.paused_checker(metadata, cwd=tmp_path) as delayed:
             delayed.wait_for_tools()
@@ -459,14 +462,15 @@ class TestLateInstalledChecking:
                 source.write_text(processes.generation_lesson(1))
                 _extract_cli(source, build)
 
-                assert (
-                    next(
-                        path
-                        for path, block in _records(build, source)
-                        if "run" in block.buttons
-                    )
-                    == metadata
+                replacement = next(
+                    path
+                    for path, block in _records(build, source)
+                    if "run" in block.buttons
                 )
+                assert replacement != metadata
+                assert not metadata.parent.exists()
+                replacement_reference = replacement.relative_to(build).as_posix()
+                replacement_bytes = _bytes(replacement.parent)
             elif change == "invalidate":
                 inventory.Inventory(build).invalidate_source(str(source))
             else:
@@ -485,14 +489,16 @@ class TestLateInstalledChecking:
             assert inventory.Inventory(build).sources[str(other)] == before_unrelated
             assert _bytes(unrelated.parent) == unrelated_bytes
             if change == "replace":
-                checked = _run("check-block", metadata, cwd=tmp_path)
+                assert _bytes(replacement.parent) == replacement_bytes
+                assert catalog.Catalog(build).result(replacement_reference) is None
+                checked = _run("check-block", replacement, cwd=tmp_path)
 
                 assert checked.returncode == 1
                 assert (
                     "generation=1"
-                    in metadata.with_name(processes.RUN_LOG_NAME).read_text()
+                    in replacement.with_name(processes.RUN_LOG_NAME).read_text()
                 )
-                actual = catalog.Catalog(build).result(reference)
+                actual = catalog.Catalog(build).result(replacement_reference)
 
                 assert actual is not None
                 assert actual["status_ok"] is False

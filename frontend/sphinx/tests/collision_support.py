@@ -63,7 +63,7 @@ def block(source, text):
 
 
 def write_record(build, current, suffix=""):
-    directory = build / "projects" / current.project / (SHORT_HASH + suffix)
+    directory = build / "projects" / current.project / (current.text_hash_short + suffix)
     directory.mkdir(parents=True, exist_ok=True)
     current.to_json_file(str(directory / constants.BLOCK_INFO_FILENAME))
     return directory

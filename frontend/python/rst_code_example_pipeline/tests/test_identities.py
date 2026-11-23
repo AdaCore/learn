@@ -24,9 +24,7 @@ from .identity_helpers import (
     clients as _clients,
     context_source as _context_source,
     extract as _extract,
-    legacy_prefix_export as _legacy_prefix_export,
     legacy_record as _legacy_record,
-    relocated_legacy_record as _relocated_legacy_record,
     printed_program as _printed_program,
     records as _records,
     extract_command as _extract_command,
@@ -42,8 +40,6 @@ PROJECTS_DIRECTORY = "projects"
 FIRST_SOURCE_NAME = "one.rst"
 SECOND_SOURCE_NAME = "two.rst"
 OTHER_SOURCE_NAME = "other.rst"
-REPEATED_LEGACY_OUTPUT = "legacy repeated"
-UNIQUE_LEGACY_OUTPUT = "legacy unique"
 CONTEXT_HEADER_NAME = "values.h"
 MAIN_SOURCE_NAME = "main.c"
 
@@ -53,33 +49,14 @@ MAIN_SOURCE_NAME = "main.c"
 # ---------------------------------------------------------------------------
 
 class TestSourceIdentity:
-    def test_normalized_source_paths_and_identity_ignore_prose_and_text(self, tmp_path):
+    def test_normalized_source_paths_ignore_redundant_components(self, tmp_path):
         source = tmp_path / LESSON_NAME
-        block = _block(source)
-        original = identities.occurrence_id(block, 3)
-        moved = copy.deepcopy(block)
-        moved.rst_file = str(tmp_path / "subdir" / ".." / LESSON_NAME)
-        moved.line_start += 20
-        moved.line_end += 20
-        moved.text = "different body"
-        moved.active = False
+        assert identities.source_path(str(tmp_path / "subdir" / ".." / LESSON_NAME)) == str(source)
 
-        assert identities.source_path(moved.rst_file) == str(source)
-        assert identities.occurrence_id(moved, 3) == original
-        assert len(original) == 64 and int(original, 16) >= 0
-
-    @pytest.mark.parametrize("change", ["filename", "project", "ordinal"])
-    def test_distinct_occurrences_have_distinct_identity(self, tmp_path, change):
-        block = _block(tmp_path / "one" / LESSON_NAME)
-        original = identities.occurrence_id(block, 0)
-        if change == "filename":
-            block.rst_file = str(tmp_path / "two" / LESSON_NAME)
-        elif change == "project":
-            block.project = "Other"
-
-        assert (
-            identities.occurrence_id(block, 1 if change == "ordinal" else 0) != original
-        )
+    @pytest.mark.parametrize("field", ["occurrence_id", "source_index"])
+    def test_removed_identity_constructor_fields_are_rejected(self, tmp_path, field):
+        with pytest.raises(TypeError):
+            _block(tmp_path / LESSON_NAME, **{field: "obsolete"})
 
     def test_snapshot_hashes_exact_bytes_and_deduplicates_names(self, tmp_path):
         (tmp_path / "a.h").write_bytes(b"first\r\n")
@@ -105,15 +82,16 @@ class TestSourceIdentity:
         block = _block(tmp_path / LESSON_NAME)
         original = (block.text_hash, block.text_hash_short)
 
-        assert block.occurrence_id is None and block.effective_sources is None
+        assert block.effective_sources is None
+        assert "occurrence_id" not in vars(block)
+        assert "source_index" not in vars(block)
 
-        block.occurrence_id = "source occurrence"
         block.effective_sources = {MAIN_SOURCE_NAME: "byte digest"}
         path = _write_record(tmp_path / "record", block)
         restored = blocks.CodeBlock.from_json_file(str(path))
 
         assert restored is not None
-        assert restored.occurrence_id == block.occurrence_id
+        assert "occurrence_id" not in vars(restored)
         assert restored.effective_sources == block.effective_sources
         assert (restored.text_hash, restored.text_hash_short) == original
 
@@ -125,7 +103,7 @@ class TestSourceIdentity:
         restored = blocks.CodeBlock.from_json_file(str(path))
 
         assert restored is not None
-        assert restored.occurrence_id is None
+        assert "occurrence_id" not in vars(restored)
         assert restored.effective_sources is None
         assert restored.text_hash == data["text_hash"]
         assert restored.text_hash_short == data["text_hash_short"]
@@ -145,11 +123,12 @@ class TestOccurrenceLookup:
         _write_record(directory, block)
         return root, source, block, directory
 
-    def test_legacy_and_secondary_records_match_their_own_source_range(self, sample):
+    def test_distinct_complete_references_match_their_own_source_range(self, sample):
         root, source, block, directory = sample
         second = copy.deepcopy(block)
         second.line_start, second.line_end = 20, 25
-        secondary = directory.with_name(directory.name + "-another-occurrence")
+        second.text_hash_short = "b" * 32
+        secondary = directory.with_name(second.text_hash_short)
         _write_record(secondary, second)
 
         assert (
@@ -160,16 +139,31 @@ class TestOccurrenceLookup:
         )
         assert (
             identities.find_block_directory(
-                root, PROJECT_NAME, str(source), 24, block.text_hash_short
+                root, PROJECT_NAME, str(source), 24, second.text_hash_short
             )
             == secondary
         )
         assert (
             identities.find_block_directory(
-                root, PROJECT_NAME, str(source), 25, block.text_hash_short
+                root, PROJECT_NAME, str(source), 25, second.text_hash_short
             )
             is None
         )
+
+    @pytest.mark.parametrize("name", ["suffix", "different-md5"])
+    @pytest.mark.parametrize("known_reference", [False, True])
+    def test_directory_name_must_equal_its_stored_complete_reference(
+        self, sample, name, known_reference
+    ):
+        root, source, block, directory = sample
+        destination = directory.with_name(
+            directory.name + "-suffix" if name == "suffix" else "b" * 32
+        )
+        directory.rename(destination)
+        assert identities.find_block_directory(
+            root, PROJECT_NAME, str(source), 5,
+            block.text_hash_short if known_reference else None,
+        ) is None
 
     @pytest.mark.parametrize(
         "mismatch", ["source", "basename", "project", "hash", "line"]
@@ -198,11 +192,13 @@ class TestOccurrenceLookup:
 
     def test_ambiguous_records_are_rejected(self, sample):
         root, source, block, directory = sample
-        _write_record(directory.with_name(directory.name + "-duplicate"), block)
+        other = copy.deepcopy(block)
+        other.text_hash_short = "b" * 32
+        _write_record(directory.with_name(other.text_hash_short), other)
 
         assert (
             identities.find_block_directory(
-                root, PROJECT_NAME, str(source), 5, block.text_hash_short
+                root, PROJECT_NAME, str(source), 5, None
             )
             is None
         )
@@ -325,10 +321,10 @@ class TestAccumulatedOccurrences:
         first, second = clients
 
         assert first[1].text == second[1].text
-        assert first[1].text_hash_short == second[1].text_hash_short
+        assert first[1].text_hash_short != second[1].text_hash_short
         assert first[0].parent.name == first[1].text_hash_short
         assert first[0].parent != second[0].parent
-        assert first[1].occurrence_id != second[1].occurrence_id
+        assert second[0].parent.name == second[1].text_hash_short
         assert first[1].effective_sources != second[1].effective_sources
 
         dependency = "values.ads" if language == "ada" else CONTEXT_HEADER_NAME
@@ -358,21 +354,23 @@ class TestAccumulatedOccurrences:
 
         assert source.read_text() == _context_source(language)
 
-    def test_equal_context_repeats_keep_both_source_occurrences(
-        self, tmp_path, monkeypatch
+    def test_equal_complete_examples_report_both_locations(
+        self, tmp_path, monkeypatch, capsys
     ):
         source = tmp_path / LESSON_NAME
         source.write_text(_context_source(values=(1, 1)))
         build = tmp_path / BUILD_DIRECTORY
+        build.mkdir()
+        monkeypatch.chdir(build)
 
-        _extract(source, build, monkeypatch)
+        assert extract_projects.analyze_file(str(source)) is True
         clients = _clients(build)
-
-        assert len(clients) == 2
-        assert clients[0][1].effective_sources == clients[1][1].effective_sources
-        assert clients[0][1].line_start != clients[1][1].line_start
-        assert clients[0][1].occurrence_id != clients[1][1].occurrence_id
-        assert clients[0][0].parent != clients[1][0].parent
+        assert len(clients) == 1
+        message = capsys.readouterr().out
+        assert "Duplicate complete example" in message
+        parsed = [b for b in blocks.Block.get_blocks_from_rst(str(source), source.read_text())
+                  if isinstance(b, blocks.CodeBlock) and b.run_it]
+        assert all(f"{source}:{b.line_start}" in message for b in parsed)
 
     @pytest.fixture
     def checked_context(self, tmp_path, monkeypatch, language):
@@ -399,7 +397,7 @@ class TestAccumulatedOccurrences:
         moved_path, moved = _clients(build)[0]
 
         assert moved_path == path
-        assert moved.occurrence_id == block.occurrence_id
+        assert moved.text_hash_short == block.text_hash_short
         assert moved.line_start > block.line_start
         assert check_path.read_bytes() == saved
 
@@ -420,7 +418,9 @@ class TestAccumulatedOccurrences:
         _extract(source, build, monkeypatch)
         refreshed_path, refreshed = _clients(build)[0]
 
-        assert refreshed_path == path
+        assert refreshed_path != path
+        assert refreshed.text_hash_short != block.text_hash_short
+        assert not path.parent.exists()
         assert not check_path.exists()
         assert refreshed.effective_sources != block.effective_sources
         assert check_code_block.check_block(refreshed, str(refreshed_path)) is True
@@ -477,339 +477,10 @@ class TestAccumulatedOccurrences:
             assert (outside / RUN_LOG_NAME).read_text() == "stale output"
 
     # -----------------------------------------------------------------------
-    # Importing legacy occurrence records
-    # -----------------------------------------------------------------------
-
-    def test_legacy_occurrence_metadata_is_adopted_in_the_first_directory(
-        self, tmp_path, monkeypatch
-    ):
-        source = tmp_path / LESSON_NAME
-        source.write_text(_context_source(values=(1,)))
-        build = tmp_path / BUILD_DIRECTORY
-
-        _extract(source, build, monkeypatch)
-        path, block = _clients(build)[0]
-        legacy = _relocated_legacy_record(block)
-        path.write_text(json.dumps(legacy))
-
-        _extract(source, build, monkeypatch)
-        (current,) = _clients(build)
-
-        assert current[0] == path and path.parent.name == block.text_hash_short
-        assert current[1].occurrence_id == block.occurrence_id
-        assert current[1].effective_sources == block.effective_sources
-
-    @pytest.mark.parametrize(
-        "selected_index", [0, 1], ids=["earlier-repeat", "saved-later-repeat"]
-    )
-    def test_partial_migration_of_repeated_legacy_body_preserves_the_saved_occurrence(
-        self, tmp_path, selected_index
-    ):
-        source = tmp_path / LESSON_NAME
-        body = _printed_program(REPEATED_LEGACY_OUTPUT)
-        section = _section(body)
-        source.write_text(section + section)
-        build = tmp_path / BUILD_DIRECTORY
-        legacy_path, legacy, parsed = _legacy_prefix_export(source, build, 1)
-
-        assert legacy.line_start == parsed[1].line_start
-        assert legacy.line_end == parsed[1].line_end
-        assert legacy_path.parent.name == legacy.text_hash_short
-        assert REPEATED_LEGACY_OUTPUT in (legacy_path.parent / RUN_LOG_NAME).read_text()
-
-        retained = _all_bytes(legacy_path.parent)
-        manifest = build / SELECTION_NAME
-        extracted = _extract_command(
-            source,
-            build,
-            manifest=manifest,
-            line=parsed[selected_index].line_start + 1,
-            cwd=tmp_path,
-        )
-
-        assert extracted.returncode == 0, extracted.stdout + extracted.stderr
-
-        if selected_index == 0:
-            assert _all_bytes(legacy_path.parent) == retained
-        occurrences = _clients(build)
-        expected_ranges = {parsed[index].line_start for index in (selected_index, 1)}
-
-        assert {block.line_start for _, block in occurrences} == expected_ranges
-        assert len(occurrences) == len(expected_ranges)
-
-        for index in (selected_index, 1):
-            directory = identities.find_block_directory(
-                build,
-                PROJECT_NAME,
-                str(source),
-                parsed[index].line_start + 1,
-                parsed[index].text_hash_short,
-            )
-
-            assert directory is not None
-
-            if index == 1:
-                assert directory == legacy_path.parent
-        selected_path, selected = next(
-            entry
-            for entry in occurrences
-            if entry[1].line_start == parsed[selected_index].line_start
-        )
-
-        assert selected.occurrence_id is not None
-
-        selection = extract_projects.ProjectsList.from_json_file(str(manifest))
-
-        assert selection is not None and selection.records == {
-            str(source): [selected_path.relative_to(build).as_posix()]
-        }
-
-        checked = _check_command(manifest=manifest, cwd=tmp_path)
-
-        assert checked.returncode == 0, checked.stdout + checked.stderr
-        assert (
-            REPEATED_LEGACY_OUTPUT in (selected_path.parent / RUN_LOG_NAME).read_text()
-        )
-
-        selected_check = selected_path.parent / constants.BLOCK_CHECKS_FILENAME
-
-        assert selected_check.is_file()
-
-        if selected_index == 0:
-            assert _all_bytes(legacy_path.parent) == retained
-
-    @pytest.mark.parametrize(
-        "selected_index", [0, 1], ids=["earlier-repeat", "saved-later-repeat"]
-    )
-    def test_full_migration_after_a_partial_migration_preserves_both_warm_results(
-        self, tmp_path, selected_index
-    ):
-        source = tmp_path / LESSON_NAME
-        repeated = _section(_printed_program(REPEATED_LEGACY_OUTPUT))
-        source.write_text(repeated + repeated)
-        build = tmp_path / BUILD_DIRECTORY
-        legacy_path, _, parsed = _legacy_prefix_export(source, build, 1)
-        manifest = build / SELECTION_NAME
-
-        partial = _extract_command(
-            source,
-            build,
-            manifest=manifest,
-            line=parsed[selected_index].line_start + 1,
-            cwd=tmp_path,
-        )
-
-        assert partial.returncode == 0, partial.stdout + partial.stderr
-
-        checked = _check_command(manifest=manifest, cwd=tmp_path)
-
-        assert checked.returncode == 0, checked.stdout + checked.stderr
-
-        (selected_path,) = (
-            path
-            for path, block in _clients(build)
-            if block.line_start == parsed[selected_index].line_start
-        )
-        selected_check = selected_path.parent / constants.BLOCK_CHECKS_FILENAME
-        modern_check = selected_check.read_bytes()
-
-        full = _extract_command(source, build, manifest=manifest, cwd=tmp_path)
-
-        assert full.returncode == 0, full.stdout + full.stderr
-
-        complete = _clients(build)
-
-        assert len(complete) == 2
-        assert {block.line_start for _, block in complete} == {
-            block.line_start for block in parsed
-        }
-        assert all(block.occurrence_id is not None for _, block in complete)
-        assert selected_check.read_bytes() == modern_check
-        assert (
-            next(
-                path
-                for path, block in complete
-                if block.line_start == parsed[1].line_start
-            )
-            == legacy_path
-        )
-
-        for path, block in complete:
-            assert (
-                identities.find_block_directory(
-                    build,
-                    PROJECT_NAME,
-                    str(source),
-                    block.line_start + 1,
-                    block.text_hash_short,
-                )
-                == path.parent
-            )
-        full_check = _check_command(manifest=manifest, verbose=True, cwd=tmp_path)
-
-        assert full_check.returncode == 0, full_check.stdout + full_check.stderr
-        assert selected_check.read_bytes() == modern_check
-        assert full_check.stdout.count(WARM_CHECK_MESSAGE) == 1
-
-        evidence = {path: _all_bytes(path.parent) for path, _ in complete}
-        rerun = _extract_command(source, build, manifest=manifest, cwd=tmp_path)
-
-        assert rerun.returncode == 0, rerun.stdout + rerun.stderr
-
-        warm = _check_command(manifest=manifest, verbose=True, cwd=tmp_path)
-
-        assert warm.returncode == 0, warm.stdout + warm.stderr
-        assert warm.stdout.count(WARM_CHECK_MESSAGE) == 2
-
-        for path, before in evidence.items():
-            assert _all_bytes(path.parent) == before
-
-    def test_unique_legacy_occurrence_keeps_its_prefix_after_prose_shifts(
-        self, tmp_path
-    ):
-        source = tmp_path / LESSON_NAME
-        body = _printed_program(UNIQUE_LEGACY_OUTPUT)
-        source.write_text(_section(body))
-        build = tmp_path / BUILD_DIRECTORY
-        legacy_path, legacy, _ = _legacy_prefix_export(source, build, 0)
-        source.write_text(INTRODUCTION * 12 + source.read_text())
-        manifest = build / SELECTION_NAME
-        extracted = _extract_command(source, build, manifest=manifest, cwd=tmp_path)
-
-        assert extracted.returncode == 0, extracted.stdout + extracted.stderr
-
-        path, current = _clients(build)[0]
-
-        assert len(_clients(build)) == 1 and path == legacy_path
-        assert current.occurrence_id is not None
-        assert current.line_start > legacy.line_end
-        assert (
-            identities.find_block_directory(
-                build,
-                PROJECT_NAME,
-                str(source),
-                current.line_start + 1,
-                current.text_hash_short,
-            )
-            == path.parent
-        )
-        assert (
-            identities.find_block_directory(
-                build,
-                PROJECT_NAME,
-                str(source),
-                legacy.line_start + 1,
-                legacy.text_hash_short,
-            )
-            is None
-        )
-
-        checked = _check_command(manifest=manifest, cwd=tmp_path)
-
-        assert checked.returncode == 0, checked.stdout + checked.stderr
-        assert UNIQUE_LEGACY_OUTPUT in (path.parent / RUN_LOG_NAME).read_text()
-
-        modern = _all_bytes(path.parent)
-        repeated = _extract_command(source, build, manifest=manifest, cwd=tmp_path)
-
-        assert repeated.returncode == 0, repeated.stdout + repeated.stderr
-
-        warm = _check_command(manifest=manifest, verbose=True, cwd=tmp_path)
-
-        assert warm.returncode == 0, warm.stdout + warm.stderr
-        assert warm.stdout.count(WARM_CHECK_MESSAGE) == 1
-        assert _all_bytes(path.parent) == modern
-
-    def test_targeted_alias_project_does_not_adopt_another_projects_legacy_record(
-        self, tmp_path
-    ):
-        source = tmp_path / LESSON_NAME
-        body = _simple_program()
-        source.write_text(
-            _section(body, project="A.B", button="no_button", classes="c-nocheck")
-            + _section(body, project="A/B", button="no_button", classes="c-nocheck")
-        )
-        parsed = [
-            block
-            for block in blocks.Block.get_blocks_from_rst(
-                str(source), source.read_text()
-            )
-            if isinstance(block, blocks.CodeBlock)
-        ]
-
-        assert [block.project for block in parsed] == ["A.B", "A/B"]
-        assert extract_projects.get_project_dir(
-            "A.B"
-        ) == extract_projects.get_project_dir("A/B")
-
-        build, manifest = (
-            tmp_path / BUILD_DIRECTORY,
-            tmp_path / BUILD_DIRECTORY / SELECTION_NAME,
-        )
-        first = _extract_command(
-            source,
-            build,
-            manifest=manifest,
-            line=parsed[0].line_start + 1,
-            cwd=tmp_path,
-        )
-
-        assert first.returncode == 0, first.stdout + first.stderr
-
-        path, legacy = _records(build)[0]
-
-        assert legacy.project == "A.B" and path.parent.name == legacy.text_hash_short
-
-        legacy_data = _relocated_legacy_record(parsed[0], no_check=True)
-        path.write_text(json.dumps(legacy_data))
-        BlockCheck(
-            legacy.text_hash, legacy.text_hash_short, status_ok=False
-        ).to_json_file(str(path.parent / constants.BLOCK_CHECKS_FILENAME))
-        (path.parent / RUN_LOG_NAME).write_text("retained legacy A.B evidence")
-        before = _all_bytes(path.parent)
-        selected = _extract_command(
-            source,
-            build,
-            manifest=manifest,
-            line=parsed[1].line_start + 1,
-            cwd=tmp_path,
-        )
-
-        assert selected.returncode == 0, selected.stdout + selected.stderr
-        assert _all_bytes(path.parent) == before
-
-        records = {block.project: (record, block) for record, block in _records(build)}
-
-        assert set(records) == {"A.B", "A/B"}
-        assert records["A/B"][0].parent != path.parent
-
-        for project, (record, block) in records.items():
-            assert (
-                identities.find_block_directory(
-                    build,
-                    project,
-                    str(source),
-                    block.line_start + 1,
-                    block.text_hash_short,
-                )
-                == record.parent
-            )
-        selection = extract_projects.ProjectsList.from_json_file(str(manifest))
-
-        assert selection is not None and selection.records == {
-            str(source): [records["A/B"][0].relative_to(build).as_posix()]
-        }
-
-        checked = _check_command(manifest=manifest, cwd=tmp_path)
-
-        assert checked.returncode == 0, checked.stdout + checked.stderr
-        assert _all_bytes(path.parent) == before
-
-    # -----------------------------------------------------------------------
     # Source ownership and cleanup
     # -----------------------------------------------------------------------
 
-    def test_foreign_secondary_occurrence_is_rejected_without_overwriting_its_evidence(
+    def test_foreign_source_record_is_rejected_without_overwriting_its_evidence(
         self, tmp_path, monkeypatch, capsys
     ):
         source = tmp_path / LESSON_NAME
@@ -818,8 +489,8 @@ class TestAccumulatedOccurrences:
 
         _extract(source, build, monkeypatch)
         path, block = _clients(build)[1]
-        wanted_occurrence = block.occurrence_id
-        block.occurrence_id = "another-source-occurrence"
+        foreign_source = str(tmp_path / OTHER_SOURCE_NAME)
+        block.rst_file = foreign_source
         block.to_json_file(str(path))
         (path.parent / RUN_LOG_NAME).write_text("foreign evidence")
         before = _all_bytes(path.parent)
@@ -829,12 +500,12 @@ class TestAccumulatedOccurrences:
 
         assert failed is True
         assert (
-            "Occurrence directory belongs to another record" in capsys.readouterr().out
+            "Duplicate complete example" in capsys.readouterr().out
         )
         assert _all_bytes(path.parent) == before
-        assert all(
-            current.occurrence_id != wanted_occurrence for _, current in _records(build)
-        )
+        restored = blocks.CodeBlock.from_json_file(str(path))
+        assert restored is not None
+        assert restored.rst_file == foreign_source
 
     def test_full_cleanup_preserves_unreadable_records_and_unlinks_owned_symlinks_only(
         self, tmp_path, monkeypatch
@@ -846,10 +517,14 @@ class TestAccumulatedOccurrences:
         _extract(source, build, monkeypatch)
         path, block = _clients(build)[0]
         outside = tmp_path / "outside"
-        _write_record(outside, block)
+        obsolete = copy.deepcopy(block)
+        obsolete.text_hash_short = "a" * 32
+        _write_record(outside, obsolete)
         (outside / "sentinel").write_text("keep external bytes")
-        linked = path.parent.parent / "obsolete-owned-link"
+        linked = path.parent.parent / obsolete.text_hash_short
         linked.symlink_to(outside, target_is_directory=True)
+        foreign_alias = path.parent.parent / "arbitrary-alias"
+        foreign_alias.symlink_to(outside, target_is_directory=True)
         damaged = path.parent.parent / "unreadable-old-record"
         damaged.mkdir()
         bad_record = damaged / constants.BLOCK_INFO_FILENAME
@@ -859,6 +534,7 @@ class TestAccumulatedOccurrences:
 
         assert extract_projects.analyze_file(str(source)) is False
         assert not linked.is_symlink() and not linked.exists()
+        assert foreign_alias.is_symlink()
         assert _all_bytes(outside) == outside_before
         assert bad_record.read_text() == "{"
         assert path.is_file()
@@ -982,7 +658,7 @@ class TestAccumulatedOccurrences:
         (selected,) = _records(partial)
         selected_path, selected_block = selected
 
-        assert selected_block.occurrence_id == full_block.occurrence_id
+        assert selected_block.text_hash_short == full_block.text_hash_short
         assert selected_path.relative_to(partial) == full_path.relative_to(full)
         assert _source_bytes(*selected) == _source_bytes(full_path, full_block)
         assert selected_block.effective_sources == full_block.effective_sources
@@ -1056,17 +732,22 @@ class TestAccumulatedOccurrences:
         ][1]
         retained = {
             path: _all_bytes(path.parent)
-            for path, _ in _records(build)
-            if path != selected_path
+            for path, block in _records(build)
+            if path != selected_path and "VALUE 1" not in block.text
         }
         source.write_text(source.read_text().replace("VALUE 1", "VALUE 2"))
 
         _extract(source, build, monkeypatch, selection=selected.line_start + 1)
-        current = blocks.CodeBlock.from_json_file(str(selected_path))
+        current_path, current = next(
+            (path, block) for path, block in _clients(build)
+            if block.rst_file == str(source) and block.line_start == selected.line_start
+        )
 
-        assert current is not None and current.occurrence_id == selected.occurrence_id
+        assert current_path != selected_path
+        assert not selected_path.parent.exists()
+        assert current.text_hash_short != selected.text_hash_short
         assert current.effective_sources != selected.effective_sources
-        assert b"VALUE 2" in (selected_path.parent / CONTEXT_HEADER_NAME).read_bytes()
+        assert b"VALUE 2" in (current_path.parent / CONTEXT_HEADER_NAME).read_bytes()
 
         for path, before in retained.items():
             assert _all_bytes(path.parent) == before

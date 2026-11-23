@@ -173,7 +173,6 @@ def test_each_checking_declaration_changes_identity(inputs, field, value):
         ("line_start", 100),
         ("line_end", 120),
         ("active", False),
-        ("occurrence_id", "another occurrence"),
         ("extraction", {"key": "new extraction provenance"}),
     ],
 )

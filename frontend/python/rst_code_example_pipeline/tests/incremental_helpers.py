@@ -284,7 +284,7 @@ def semantic_state(build, source):
             str(path.parent / constants.BLOCK_CHECKS_FILENAME)
         )
         run_log = path.parent / RUN_LOG_NAME
-        result["records"][row["block"]["occurrence_id"]] = {
+        result["records"][reference] = {
             "block": row["block"],
             "fingerprint": row["fingerprint"],
             "files": {name: (path.parent / name).read_bytes() for name in row["files"]},

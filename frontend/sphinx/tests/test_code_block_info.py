@@ -91,14 +91,15 @@ class TestCodeBlockInfo(PipelineWorkspace):
             PROJECT,
             str(filename or self.source),
             line,
-            self.block.text_hash_short,
+            None,
         ).get_info()
 
     def test_each_occurrence_uses_its_own_logs_without_modifying_records(self):
         self.write_record(self.block, output=FIRST_OUTPUT)
         other = copy.deepcopy(self.block)
         other.line_start, other.line_end = 20, 25
-        self.write_record(other, "-secondary", SECOND_OUTPUT)
+        other.text_hash_short = "b" * 32
+        self.write_record(other, output=SECOND_OUTPUT)
         before = file_snapshot(self.root)
 
         first = self.lookup()
@@ -122,7 +123,9 @@ class TestCodeBlockInfo(PipelineWorkspace):
 
     def test_ambiguous_occurrence_has_no_metadata(self):
         self.write_record(self.block)
-        self.write_record(self.block, "-duplicate")
+        other = copy.deepcopy(self.block)
+        other.text_hash_short = "b" * 32
+        self.write_record(other)
 
         self.assertEqual(self.lookup(), MISSING_METADATA)
 
@@ -162,7 +165,10 @@ class TestDirectiveSourceOccurrence(PipelineWorkspace):
             (self.read_block(path), path)
             for path in self.build.rglob(constants.BLOCK_INFO_FILENAME)
         ]
+        self.assertEqual(len(records), 4)
+        records = [(block, path) for block, path in records if not block.no_check]
         self.assertEqual(len(records), 2)
+        self.assertNotEqual(records[0][0].text_hash_short, records[1][0].text_hash_short)
         records.sort(key=lambda pair: pair[0].line_start)
 
         for (_, path), output in zip(records, (FIRST_OUTPUT, SECOND_OUTPUT)):

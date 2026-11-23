@@ -11,7 +11,7 @@
                     "project": "Example",
                     "line_start": 4,
                     "line_end": 10,
-                    "occurrence_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    "text_hash_short": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 }
             }
         }

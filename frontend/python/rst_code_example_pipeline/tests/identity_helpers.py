@@ -260,7 +260,7 @@ def legacy_prefix_export(source, build, selected_index):
     legacy = blocks.CodeBlock.from_json_file(str(path))
 
     assert legacy is not None
-    assert legacy.occurrence_id is None
+    assert "occurrence_id" not in vars(legacy)
     assert legacy.effective_sources is None
     assert (prefix / RUN_LOG_NAME).is_file()
     return path, legacy, parsed

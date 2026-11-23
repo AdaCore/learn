@@ -485,21 +485,24 @@ class TestCheckingASingleBlock:
         A course author writes an example, checks it, and it passes.  Later
         they change only its ``:class:`` line -- the source text of the
         example is not touched -- and check again without deleting anything.
-        The per-block directory is named after a hash of the example's text,
-        so the same directory is reused, and the record of the earlier
-        successful check is still sitting in it.
-
-        Without --force, that record is what the second run would otherwise
-        hand back.  The example is now tagged with the other language's run
-        class, so it asks for no run and therefore for no build, and a run
+        The complete-example hash includes its classes, so extraction selects
+        a new directory and removes the old one. The example is now tagged
+        with the other language's run class, so it asks for no run and
+        therefore for no build, and a run
         reporting success over it would be reporting success over an example
-        nothing compiled.  This is the shape the continuous-integration run
-        is protected from only by deleting the build directory first, and the
-        shape the documented local loop meets, because the local driver keeps
-        that directory between runs on purpose.
+        nothing compiled. The test retains the build directory throughout,
+        as the documented local checking loop does, so success cannot depend
+        on deleting every earlier result before checking again.
 
         The example carries no run button, so nothing else can ask for the
         build the class stopped asking for.
+
+        After checking the ordinary edit, place the old successful evidence
+        and all its phase logs into the new directory and catalog record,
+        giving it the current public MD5. Its checking-input fingerprint
+        still describes the old classes. Another
+        unforced check must reject that evidence too; a changed public name
+        alone must not substitute for validating the saved checking inputs.
         """
         assert _extract(tmp_path, "CliStaleRecord", WORKING_C_BODY,
                         "c-run", language="c", main=C_MAIN,
@@ -510,14 +513,25 @@ class TestCheckingASingleBlock:
             "{}".format(first.stdout)
 
         extracted = _the_extracted_blocks(tmp_path)
+        original_result = json.loads(
+            extracted[0].with_name(constants.BLOCK_CHECKS_FILENAME).read_text()
+        )
+        original_logs = {
+            check["logfile"]: (extracted[0].parent / check["logfile"]).read_bytes()
+            for check in original_result["checks"].values()
+            if check["logfile"] is not None
+        }
+        assert {"build.log", "run.log"}.issubset(original_logs)
         assert _extract(tmp_path, "CliStaleRecord", WORKING_C_BODY,
                         "ada-run", language="c", main=C_MAIN,
                         button="no_button").returncode == 0, \
             "the extraction step must accept the edited example, or the " \
             "failure below is not the check's"
-        assert _the_extracted_blocks(tmp_path) == extracted, \
-            "the edit must land in the same block directory, or the stale " \
-            "record this test is about was never reached"
+        edited = _the_extracted_blocks(tmp_path)
+        assert edited != extracted, \
+            "the complete-example reference must change with its classes"
+        assert not extracted[0].parent.exists(), \
+            "the obsolete example directory must be removed after the edit"
 
         checked = _run("check-code", "--build-dir", BUILD_DIRECTORY, cwd=tmp_path)
         assert checked.returncode == 1, \
@@ -528,6 +542,17 @@ class TestCheckingASingleBlock:
             in checked.stdout, \
             "the failure must name the class the author has to fix: " \
             "{}".format(checked.stdout)
+
+        current = json.loads(edited[0].read_text())
+        original_result["text_hash_short"] = current["text_hash_short"]
+        for name, contents in original_logs.items():
+            (edited[0].parent / name).write_bytes(contents)
+        replace_saved_result(edited[0], original_result)
+        stale = _run("check-code", "--verbose", "--build-dir", BUILD_DIRECTORY,
+                     cwd=tmp_path)
+        assert stale.returncode == 1, stale.stdout
+        assert "Wrong language selected for run class 'ada-run'" in stale.stdout
+        assert WARM_CHECK_MESSAGE not in stale.stdout
 
     def test_an_unchanged_example_keeps_its_recorded_result(self, tmp_path):
         """The control for the test above.

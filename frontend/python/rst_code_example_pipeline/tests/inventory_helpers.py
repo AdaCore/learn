@@ -51,9 +51,6 @@ def write_record(root, source, project=PROJECT_NAME, ordinal=0, legacy=False):
         effective_sources={SOURCE_NAME: sha(source_text.encode())},
         extraction={"key": "a" * 64, "inputs": {"example": "provenance"}},
     )
-    if not legacy:
-        block.occurrence_id = f"{ordinal + 1:064x}"
-
     directory = root / extract_projects.get_project_dir(project) / f"fixture-{ordinal}"
     directory.mkdir(parents=True, exist_ok=True)
 

@@ -25,7 +25,7 @@
                         "buttons": [
                             "run"
                         ],
-                        "occurrence_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                        "text_hash_short": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                     },
                     "files": {
                         "main.c": "2ad75d95660563887d8d3f1d0ae1dcf18c2379cbd83a5c72f5ab276351ee6949",
@@ -37,7 +37,7 @@
                 }
             },
             "projects": {
-                "Example": "937df9da6a7d924a97d3bc73e07ac1024542e3067ff6c32fca2bb75f3cc45fd7"
+                "Example": "a08524edca9c12ee6eeb3372fba5e062e0aed4e202188dcfa1c908e5b4896c96"
             }
         }
     }

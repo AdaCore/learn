@@ -82,7 +82,6 @@ class TestInventoryIdentity:
             ("line_start", 100),
             ("line_end", 120),
             ("active", False),
-            ("occurrence_id", "b" * 64),
             ("text_hash", "forced public hash"),
             ("text_hash_short", "forced short hash"),
             ("extraction", {"key": "changed provenance"}),
@@ -148,16 +147,14 @@ class TestInventoryIdentity:
     def test_same_occurrence_changed_content_changes_project_identity(self, tmp_path):
         store, source, reference, path, block = _stored(tmp_path)
         original = copy.deepcopy(store.sources[str(source)])
-        occurrence = block.occurrence_id
-
-        assert occurrence is not None
+        public_md5 = block.text_hash_short
 
         (path.parent / SOURCE_NAME).write_text("int main(void) { return 1; }\n")
         store.replace_source(str(source), _sha(source.read_bytes()), [reference], True)
 
         current = store.sources[str(source)]
 
-        assert current["records"][reference]["block"]["occurrence_id"] == occurrence
+        assert current["records"][reference]["block"]["text_hash_short"] == public_md5
         assert (
             current["records"][reference]["fingerprint"]
             != original["records"][reference]["fingerprint"]
@@ -206,8 +203,8 @@ class TestInventorySchema:
             ),
             pytest.param(
                 ("__SOURCE__", "records", SCHEMA_REFERENCE, "block", "occurrence_id"),
-                "invalid",
-                id="occurrence",
+                "a" * 64,
+                id="removed-identity",
             ),
             pytest.param(
                 ("__SOURCE__", "records", SCHEMA_REFERENCE, "metadata_sha256"),
@@ -499,7 +496,7 @@ class TestInventoryOwnership:
         assert {p: p.read_bytes() for p in before} == before
 
     @pytest.mark.parametrize(
-        "foreign", ["source", "project", "occurrence", "legacy_range"]
+        "foreign", ["source", "project", "public_hash"]
     )
     def test_cleanup_never_deletes_reassigned_foreign_owner(self, tmp_path, foreign):
         store, source, _, path, block = _stored(
@@ -509,8 +506,8 @@ class TestInventoryOwnership:
             block.rst_file = str(tmp_path / "foreign.rst")
         elif foreign == "project":
             block.project = "Foreign"
-        elif foreign == "occurrence":
-            block.occurrence_id = "b" * 64
+        elif foreign == "public_hash":
+            block.text_hash_short = "b" * 32
         else:
             block.line_start += 1
 
@@ -519,6 +516,19 @@ class TestInventoryOwnership:
         store.replace_source(str(source), _sha(source.read_bytes()), [], True)
 
         assert {p: p.read_bytes() for p in before} == before
+
+    @pytest.mark.parametrize("retained", [False, True])
+    def test_shifted_diagnostic_lines_do_not_protect_an_absent_public_md5(
+        self, tmp_path, retained
+    ):
+        store, source, _, path, block = _stored(tmp_path)
+        if retained:
+            store.invalidate_source(str(source))
+        block.line_start += 20
+        block.line_end += 20
+        block.to_json_file(str(path))
+        store.replace_source(str(source), _sha(b"No current example"), [], True)
+        assert not path.parent.exists()
 
     def test_partial_same_bytes_retains_rows_but_changed_bytes_retain_only_physical_outputs(
         self, tmp_path
@@ -975,7 +985,7 @@ class TestRetainedOwnership:
                 "project": PROJECT_NAME,
                 "line_start": 4,
                 "line_end": 10,
-                "occurrence_id": block.occurrence_id,
+                "text_hash_short": block.text_hash_short,
             }
         }
         evidence = {p: p.read_bytes() for p in path.parent.iterdir() if p.is_file()}
@@ -1044,8 +1054,8 @@ class TestRetainedOwnership:
             ),
             pytest.param(
                 ("retained_records", SCHEMA_REFERENCE, "block", "occurrence_id"),
-                "not a digest",
-                id="occurrence",
+                "a" * 64,
+                id="removed-identity",
             ),
         ],
     )
@@ -1101,7 +1111,7 @@ class TestRetainedOwnership:
             inventory.validate_sources(sources)
 
     @pytest.mark.parametrize(
-        "foreign", ["source", "project", "occurrence", "legacy_range"]
+        "foreign", ["source", "project", "public_hash"]
     )
     def test_retained_ownership_cannot_delete_a_reassigned_foreign_record(
         self, tmp_path, foreign
@@ -1114,8 +1124,8 @@ class TestRetainedOwnership:
             block.rst_file = str(tmp_path / "foreign.rst")
         elif foreign == "project":
             block.project = "Foreign"
-        elif foreign == "occurrence":
-            block.occurrence_id = "b" * 64
+        elif foreign == "public_hash":
+            block.text_hash_short = "b" * 32
         else:
             block.line_start += 1
 
@@ -1148,7 +1158,7 @@ class TestRetainedOwnership:
             "project",
             "line_start",
             "line_end",
-            "occurrence_id",
+            "text_hash_short",
         }
         assert set(selected_sources[str(source)]["records"]) == {selected}
         assert "retained_records" not in selected_sources[str(source)]
