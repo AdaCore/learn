@@ -147,7 +147,11 @@ def _time(value: Any) -> bool:
 def validate_result(value: Any) -> dict[str, Any]:
     """Validate raw overall/per-phase result fields and return the same mapping.
 
-    value must be a dictionary with string text_hash and text_hash_short fields.
+    value must be a dictionary with string text_hash and text_hash_short fields,
+    describing the block's own text. Optional accumulated_text_hash and
+    accumulated_text_hash_short fields describe the complete example and must
+    be strings or None. Missing accumulated digests are not inferred from the
+    local digests. [BlockCheck](checks.py) explains both pairs.
     Optional overall fields are timestamp, Boolean status_ok, string fingerprint,
     checks (phase names mapped to dictionaries), and completed_checks (a list of
     strings). Missing or None legacy values remain unknown where accepted.
@@ -165,6 +169,8 @@ def validate_result(value: Any) -> dict[str, Any]:
     if (not isinstance(value, dict) or
             not isinstance(value.get("text_hash"), str) or
             not isinstance(value.get("text_hash_short"), str) or
+            any(value.get(name) is not None and not isinstance(value[name], str)
+                for name in ("accumulated_text_hash", "accumulated_text_hash_short")) or
             value.get("status_ok") is not None and type(value["status_ok"]) is not bool or
             value.get("timestamp") is not None and not _time(value["timestamp"]) or
             value.get("fingerprint") is not None and not isinstance(value["fingerprint"], str) or
@@ -182,7 +188,9 @@ def validate_result(value: Any) -> dict[str, Any]:
                     for field in ("version", "cmdline", "logfile")) or
                 set(phase) - {"timestamp", "status_ok", "returncode", "version", "cmdline", "logfile"}):
             raise CatalogError("Invalid catalog phase evidence: " + str(name))
-    if set(value) - {"text_hash", "text_hash_short", "timestamp", "status_ok", "fingerprint",
+    if set(value) - {"text_hash", "text_hash_short",
+                     "accumulated_text_hash", "accumulated_text_hash_short",
+                     "timestamp", "status_ok", "fingerprint",
                      "checks", "completed_checks"}:
         raise CatalogError("Unknown catalog checking evidence fields")
     return value

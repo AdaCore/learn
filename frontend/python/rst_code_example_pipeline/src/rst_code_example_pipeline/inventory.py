@@ -87,14 +87,14 @@ def record_fingerprint(block: dict[str, Any], files: dict[str, str]) -> str:
 
     The function returns [fingerprint()](inventory.py) of the declarations and
     file mapping, excluding source path, source line range, active state,
-    public text hashes, and derived extraction provenance.
+    the four derived local and accumulated digests, and extraction provenance.
     It reads no files and does not include current tool versions or authorize
     checking-result reuse. Serialization errors propagate.
     """
     declarations = {key: value for key, value in block.items()
                     if key not in {"rst_file", "line_start", "line_end", "active",
-                                   "extraction", "text_hash",
-                                   "text_hash_short"}}
+                                   "extraction", "text_hash", "text_hash_short",
+                                   "accumulated_text_hash", "accumulated_text_hash_short"}}
     return fingerprint({"declarations": declarations, "files": files})
 
 
@@ -125,8 +125,11 @@ def _validate_owned_record(source: str, reference: Any, record: Any) -> None:
     and no trailing slash. record must supply a block mapping
     with the matching normalized rst_file, a nonempty project matching the
     path's project directory, integer diagnostic line bounds with end greater
-    than start, and a full public MD5 in text_hash_short. Only declared
-    [CodeBlock fields](blocks.py) and the documented record fields are accepted.
+    than start, a 32-character lowercase hexadecimal MD5 in
+    accumulated_text_hash_short, and its 128-character lowercase hexadecimal
+    SHA-512 counterpart in accumulated_text_hash. Only
+    declared [CodeBlock fields](blocks.py) and the documented record fields
+    are accepted. The local text_hash_short is not an ownership reference.
 
     Invalid fields raise ValueError. This function reads no saved metadata or
     output files and checks neither text nor checking summaries. Errors while
@@ -151,9 +154,12 @@ def _validate_owned_record(source: str, reference: Any, record: Any) -> None:
             owner["line_end"] <= owner["line_start"] or
             Path(reference).parent.parent !=
             Path("projects/" + owner["project"].replace(".", "/")) or
-            not isinstance(owner.get("text_hash_short"), str) or
-            len(owner["text_hash_short"]) != 32 or
-            any(c not in "0123456789abcdef" for c in owner["text_hash_short"])):
+            not isinstance(owner.get("accumulated_text_hash_short"), str) or
+            len(owner["accumulated_text_hash_short"]) != 32 or
+            any(c not in "0123456789abcdef" for c in owner["accumulated_text_hash_short"]) or
+            not isinstance(owner.get("accumulated_text_hash"), str) or
+            len(owner["accumulated_text_hash"]) != 128 or
+            any(c not in "0123456789abcdef" for c in owner["accumulated_text_hash"])):
         raise ValueError("Invalid inventoried block identity: " + reference)
 
 
@@ -161,15 +167,17 @@ def _ownership_records(records: dict[str, Any]) -> dict[str, Any]:
     """Copy only the fields needed to recognize earlier output during cleanup.
 
     records maps saved block-info paths to rows with a block mapping. The
-    returned rows retain rst_file, project, the public MD5 in text_hash_short,
-    and the diagnostic line bounds, using None for missing block fields.
-    The rows contain no text, file digests, extraction provenance, or checking
+    returned rows retain rst_file, project, both accumulated digests, and the
+    diagnostic line bounds, using None for missing block fields. The MD5 names
+    the path; the SHA-512 is compared when verifying its recorded ownership.
+    The rows contain no text, per-file digests, extraction provenance, or checking
     summary. The function neither validates these values nor reads files;
     malformed input can raise errors.
     """
     return {reference: {"block": {name: record["block"].get(name)
                                  for name in ("rst_file", "project", "line_start",
-                                              "line_end", "text_hash_short")}}
+                                              "line_end", "accumulated_text_hash",
+                                              "accumulated_text_hash_short")}}
             for reference, record in records.items()}
 
 
@@ -190,7 +198,7 @@ def validate_sources(sources: Any) -> dict[str, Any]:
     forms. These fields describe saved outcomes, not checking-cache validity.
 
     Optional retained_records defaults to an empty mapping. Its rows contain
-    the source, project, public MD5, and diagnostic line range checked by
+    the source, project, accumulated digest pair, and diagnostic line range checked by
     [_validate_owned_record()](inventory.py), without current text or checking
     evidence. Nonempty retained records require an incomplete source and paths
     disjoint from current records.
@@ -567,7 +575,8 @@ class Inventory:
         source is the normalized absolute source filename. An existing catalog makes
         the method return an empty mapping without scanning. Otherwise, it searches
         projects recursively for block_info.json, matches that source, and validates
-        the path, saved project, public MD5, and diagnostic line range. It returns relative
+        the path, saved project, accumulated digest pair, and diagnostic line
+        range. It returns relative
         path-to-block rows, skipping records that raise OSError or ValueError. Other
         errors propagate. The method writes nothing and captures no current file or
         checking evidence. This source-specific cleanup search differs from the initial
@@ -633,14 +642,14 @@ class Inventory:
         not reread those rows' source files. Unreadable or unverified metadata is
         excluded without deleting that output. Earlier paths protected by
         current_references or preserved remain available with source, project,
-        public MD5, and diagnostic lines for later cleanup. This does not promote
+        accumulated digests, and diagnostic lines for later cleanup. This does not promote
         their rows to current records.
 
         For a full update, [_prune_records()](inventory.py) checks each obsolete path
-        against its actual saved source, project, and public MD5 before its directory
+        against its actual saved source, project, and accumulated digests before its directory
         is removed. Diagnostic line numbers do not determine which output is removed.
         The method preserves directories whose metadata identifies a different source,
-        project, or public MD5. It also preserves paths resolving to a newly captured
+        project, or accumulated digest. It also preserves paths resolving to a newly captured
         record. If an obsolete directory exists but its metadata cannot be loaded, the
         method fails instead of dropping that relationship. Reconciliation includes
         projects removed or renamed in the input. A full replacement omits the
@@ -738,21 +747,24 @@ class Inventory:
 
     def _prune_records(self, source: str, old_records: dict[str, Any],
                        records: dict[str, Any]) -> None:
-        """Remove obsolete directories with the recorded source, project, and MD5.
+        """Remove obsolete directories with the recorded source and accumulated digests.
 
         Args:
             source (str): Expected normalized absolute source filename.
             old_records (dict[str, Any]): Earlier current and retained records,
                 mapped by relative block-info path. Their block fields describe
-                the source, project, and public MD5 to verify.
+                the source, project, public MD5, and full accumulated SHA-512.
             records (dict[str, Any]): Current record paths to preserve, including
                 resolved aliases of those paths.
 
         For each obsolete path, the helper resolves it inside root and loads the
-        actual metadata. Source, project, and public MD5 must match the earlier
-        row. Diagnostic line ranges do not participate in this comparison. The
+        actual metadata. Source, project, and both accumulated digests must match
+        the earlier row. The MD5 identifies its public path; the SHA-512 verifies
+        the recorded complete-example ownership. This does not reread obsolete
+        source files: damaged files can still belong to the earlier output.
+        Diagnostic line ranges do not participate in this comparison. The
         helper preserves directories whose metadata identifies a different
-        source, project, or MD5. It skips paths whose directories are
+        source, project, or accumulated digest. It skips paths whose directories are
         already absent. An existing directory with unavailable metadata raises
         ValueError.
 
@@ -775,7 +787,8 @@ class Inventory:
             if (current is not None and isinstance(current.rst_file, str) and
                     identities.source_path(str(self.root / current.rst_file)) == source and
                     current.project == old["project"] and
-                    current.text_hash_short == old.get("text_hash_short")):
+                    current.accumulated_text_hash == old.get("accumulated_text_hash") and
+                    current.accumulated_text_hash_short == old.get("accumulated_text_hash_short")):
                 shutil.rmtree(path.parent)
 
     def remove_source(self, source: str) -> None:
@@ -789,7 +802,8 @@ class Inventory:
         The method first removes the in-memory entry, then calls [_save()](inventory.py)
         with a callback to [_prune_records()](inventory.py). The callback runs only after
         the requested source passes the catalog's concurrent-change checks. It removes
-        obsolete directories only when their saved source, project, and public MD5 match;
+        obsolete directories only when their saved source, project, and both
+        accumulated digests match;
         directories identifying a different block remain in place.
 
         If pruning raises OSError, ValueError, or TypeError, the method restores an entry

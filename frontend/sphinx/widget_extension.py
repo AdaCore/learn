@@ -165,7 +165,7 @@ class WidgetCodeDirective(Directive):
                     block_info[info_type]['project'])
                 output_info += '\n'
                 output_info += ("MD5: " +
-                    block_info[info_type]['text_hash_short'])
+                    block_info[info_type]['accumulated_text_hash_short'])
                 # output_info += '\n'
                 # output_info += str(block_info[info_type])
 
@@ -271,7 +271,7 @@ class WidgetCodeDirective(Directive):
                     code_block_info = CodeBlockInfo(project_name=widget.name,
                                                     filename=self.content.items[0][0],
                                                     line_number=self.content.items[0][1] - 1,
-                                                    text_hash_short=None,
+                                                    accumulated_text_hash_short=None,
                                                     text_sha256=text_sha256)
                     widget.parseCodeBlockInfo(self.get_code_block_info(code_block_info))
 
@@ -284,7 +284,7 @@ class WidgetCodeDirective(Directive):
                 code_block_info = CodeBlockInfo(project_name=widget.name,
                                                 filename=self.content.items[0][0],
                                                 line_number=self.content.items[0][1] - 1,
-                                                text_hash_short=None,
+                                                accumulated_text_hash_short=None,
                                                 text_sha256=text_sha256)
                 if (self.state.state_machine.document.settings.env.app.tags.eval_condition('builder_latex')):
                     nodes_latex = self.create_static_node(widget, code_block_info, 'latex')

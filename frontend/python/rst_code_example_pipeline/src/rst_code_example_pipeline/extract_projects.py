@@ -547,7 +547,8 @@ def _complete_example(block: blocks.CodeBlock, project_dir: Path,
     Use this context manager inside an existing project_dir. It validates the
     requested operations, accumulates sources through [_source_transaction()](extract_projects.py),
     and generates the requested project/configuration files in a temporary
-    candidate directory. It sets block's file descriptions and public MD5.
+    candidate directory. It sets block's file descriptions and accumulated
+    SHA-512 and MD5 digests. The block's local text digests stay unchanged.
     current_sources names preceding successful contributions and is not changed.
     source_cache supplies split contents; publish_cache=False suppresses cache writes.
 
@@ -591,7 +592,8 @@ def _complete_example(block: blocks.CodeBlock, project_dir: Path,
                             spark_mode=True)
                 names = {p.name for p in candidate.iterdir() if p.is_file()}
                 encoded = identities.example_bytes(candidate, block, names)
-                block.text_hash_short = hashlib.md5(encoded).hexdigest()
+                block.accumulated_text_hash = hashlib.sha512(encoded).hexdigest()
+                block.accumulated_text_hash_short = hashlib.md5(encoded).hexdigest()
                 yield source_files, candidate, names, encoded
                 os.chdir(caller_directory)
     finally:
@@ -626,15 +628,16 @@ def _current_examples(project_blocks: list[tuple[int, blocks.CodeBlock]],
                                        source_cache, publish_cache=False) as expanded:
                     source_files, _, _, encoded = expanded
                 current_sources.update(source.basename for source in source_files)
-                earlier = examples.get(block.text_hash_short)
+                assert block.accumulated_text_hash_short is not None
+                earlier = examples.get(block.accumulated_text_hash_short)
                 if earlier is not None:
                     previous, other_bytes = earlier
                     kind = "Duplicate complete example" if other_bytes == encoded else "MD5 collision"
                     errors.append(f"{kind} in project {block.project}: "
                                   f"{previous.rst_file}:{previous.line_start} and "
-                                  f"{block.rst_file}:{block.line_start} ({block.text_hash_short})")
+                                  f"{block.rst_file}:{block.line_start} ({block.accumulated_text_hash_short})")
                 else:
-                    examples[block.text_hash_short] = (block, encoded)
+                    examples[block.accumulated_text_hash_short] = (block, encoded)
             except Exception as error:
                 errors.append(f"{block.rst_file}:{block.line_start}: {error}")
     return examples, errors
@@ -646,7 +649,8 @@ def _refresh_unselected(project_dir: Path,
 
     examples comes from a successful [_current_examples()](extract_projects.py)
     evaluation. Only an existing directory whose metadata names the same source,
-    project, and MD5 and whose canonical files/settings match is updated. Source
+    project, and both accumulated digests and whose canonical files/settings
+    match is updated. Source
     files, generated configuration, and checking logs are left in place. Missing,
     unreadable, or changed examples are skipped. Metadata writing errors propagate.
     The returned metadata paths identify existing current examples so the
@@ -665,14 +669,12 @@ def _refresh_unselected(project_dir: Path,
             if (saved is None or saved.project != block.project or
                     not isinstance(saved.rst_file, str) or
                     identities.source_path(saved.rst_file) != block.rst_file or
-                    saved.text_hash_short != public_md5):
+                    saved.accumulated_text_hash != block.accumulated_text_hash or
+                    saved.accumulated_text_hash_short != public_md5):
                 continue
-            names = set(saved.effective_sources or saved.source_files)
-            names.update(p.name for p in directory.iterdir()
-                         if p.is_file() and p.suffix in {".gpr", ".adc"})
-            if identities.example_bytes(directory, saved, names) != encoded:
+            if identities.saved_example_bytes(directory, saved) != encoded:
                 continue
-        except (OSError, ValueError):
+        except (OSError, ValueError, TypeError):
             continue
         block.active = saved.active
         metadata = directory / constants.BLOCK_INFO_FILENAME
@@ -968,6 +970,8 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                 """Install complete files, preserving checks only for intact output.
 
                 candidate contains the accumulated sources and generated configuration.
+                The full accumulated SHA-512 is compared with an existing record
+                before publication; the MD5 supplies the destination name.
                 A readable destination owned by another document is preserved and
                 reported as a duplicate or MD5 collision. For this document, unchanged
                 files retain checking output; damaged or changed files are replaced.
@@ -975,7 +979,8 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                 Copying errors propagate to the per-block recovery handler.
                 """
                 nonlocal publishing_directory
-                destination = directory / block.text_hash_short
+                assert block.accumulated_text_hash_short is not None
+                destination = directory / block.accumulated_text_hash_short
                 ref_block = blocks.CodeBlock.from_json_file(
                     str(destination / constants.BLOCK_INFO_FILENAME))
                 reference = (destination / constants.BLOCK_INFO_FILENAME).relative_to(work_dir).as_posix()
@@ -1003,17 +1008,18 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                     kind = "Duplicate complete example" if same else "MD5 collision"
                     raise ValueError(f"{kind} in project {project}: "
                                      f"{ref_block.rst_file}:{ref_block.line_start} and "
-                                     f"{rst_file}:{block.line_start} ({block.text_hash_short})")
+                                     f"{rst_file}:{block.line_start} ({block.accumulated_text_hash_short})")
                 expected = (blocks.CodeBlock(**saved["record"]["block"])
                             if saved is not None else ref_block)
                 if (expected is not None and
-                        (identities.example_settings(expected) != identities.example_settings(block) or
+                        (expected.accumulated_text_hash != block.accumulated_text_hash or
+                         identities.example_settings(expected) != identities.example_settings(block) or
                          (saved is not None and saved["record"]["files"] !=
                           identities.source_snapshot(candidate, names)))):
                     preserved_directories.add(destination.resolve())
                     raise ValueError(f"MD5 collision in project {project}: "
                                      f"{expected.rst_file}:{expected.line_start} and "
-                                     f"{rst_file}:{block.line_start} ({block.text_hash_short})")
+                                     f"{rst_file}:{block.line_start} ({block.accumulated_text_hash_short})")
                 if ref_block is not None:
                     try:
                         old_names = set(ref_block.effective_sources or ref_block.source_files)
@@ -1023,11 +1029,11 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                     except (OSError, ValueError):
                         old_bytes = None
                     if (old_bytes is not None and old_bytes != encoded and
-                            hashlib.md5(old_bytes).hexdigest() == block.text_hash_short):
+                            hashlib.md5(old_bytes).hexdigest() == block.accumulated_text_hash_short):
                         preserved_directories.add(destination.resolve())
                         raise ValueError(f"MD5 collision in project {project}: "
                                          f"{ref_block.rst_file}:{ref_block.line_start} and "
-                                         f"{rst_file}:{block.line_start} ({block.text_hash_short})")
+                                         f"{rst_file}:{block.line_start} ({block.accumulated_text_hash_short})")
                 publishing_directory = destination
                 copy_sources = (ref_block is None or destination.is_symlink() or
                                 ref_block.effective_sources != block.effective_sources)
@@ -1067,13 +1073,14 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                 directory = Path(work_dir) / project_dir
                 with _complete_example(block, directory, current_sources, source_cache) as expanded:
                     source_files, candidate, names, encoded = expanded
-                    if block.text_hash_short in seen_examples:
-                        earlier, earlier_bytes = seen_examples[block.text_hash_short]
+                    assert block.accumulated_text_hash_short is not None
+                    if block.accumulated_text_hash_short in seen_examples:
+                        earlier, earlier_bytes = seen_examples[block.accumulated_text_hash_short]
                         kind = ("Duplicate complete example" if earlier_bytes == encoded
                                 else "MD5 collision")
                         raise ValueError(f"{kind} in project {project}: "
                                          f"{earlier.rst_file}:{earlier.line_start} and "
-                                         f"{rst_file}:{block.line_start} ({block.text_hash_short})")
+                                         f"{rst_file}:{block.line_start} ({block.accumulated_text_hash_short})")
                     if block.active:
                         destination = prepare_project_block_dir(candidate, names, encoded)
                         os.chdir(destination)
@@ -1081,7 +1088,7 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                             print("Skipping code block {}".format(loc))
                         block.to_json_file()
                     os.chdir(work_dir)
-                seen_examples[block.text_hash_short] = (block, encoded)
+                seen_examples[block.accumulated_text_hash_short] = (block, encoded)
                 current_sources.update(source.basename for source in source_files)
                 if publishing_directory is not None:
                     emitted_directories.add(publishing_directory.resolve())
@@ -1119,11 +1126,18 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                     owned = (isinstance(info, dict) and info.get("project") == project and
                              isinstance(info.get("rst_file"), str) and
                              identities.source_path(info["rst_file"]) == rst_file and
-                             (info.get("text_hash_short") == directory.name
+                             (info.get("accumulated_text_hash_short") == directory.name
                               if earlier is None else
-                              info.get("text_hash_short") == earlier["block"]["text_hash_short"] and
+                              info.get("accumulated_text_hash_short") == earlier["block"]["accumulated_text_hash_short"] and
+                              info.get("accumulated_text_hash") == earlier["block"]["accumulated_text_hash"] and
                               info.get("project") == earlier["block"]["project"]))
-                except (OSError, ValueError):
+                    if owned and earlier is None:
+                        orphan = blocks.CodeBlock.from_json_file(
+                            str(directory / constants.BLOCK_INFO_FILENAME))
+                        owned = (orphan is not None and
+                                 hashlib.sha512(identities.saved_example_bytes(directory, orphan))
+                                 .hexdigest() == orphan.accumulated_text_hash)
+                except (OSError, ValueError, TypeError):
                     continue
                 if owned and directory.resolve() not in (emitted_directories | preserved_directories):
                     if directory.is_symlink():

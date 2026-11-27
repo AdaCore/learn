@@ -164,7 +164,8 @@ def inputs(block: blocks.CodeBlock,
         [inventory management](inventory.py), the [catalog](catalog.py), this cache,
         [toolchain setup](toolchain_setup.py), and toolchain_info
         with its [bundled configuration](data/toolchain.ini). Location, project,
-        preceding source files, and the public text_hash fields are not included.
+        preceding source files, and the local and accumulated digest fields
+        are not included.
 
         Returns None when required tool information is unavailable. It also
         returns None if reading implementation files, collecting configuration,
