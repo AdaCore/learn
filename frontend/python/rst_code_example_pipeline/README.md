@@ -236,8 +236,8 @@ for `accumulated_text_hash_short` when its public reference is unknown, then
 read that value from the matching `block_info.json`. Hashing only the displayed body
 cannot reproduce a reference that includes earlier dependencies.
 
-Supply the optional `text_sha256` argument with the
-[SHA-256 digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha256)
+Supply the optional `text_hash` argument with the full
+[SHA-512 digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha512)
 of the current UTF-8 block text, including its trailing newline, to require
 the saved text to match. Lookup recomputes this digest from the saved `text`
 field. It returns a directory only when exactly one record matches; no match
