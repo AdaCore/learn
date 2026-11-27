@@ -51,7 +51,7 @@ class TestInventoryIdentity:
         assert entry["sha256"] == _sha(source.read_bytes())
         assert entry["complete"] is True
         assert record["metadata_sha256"] == _sha(path.read_bytes())
-        assert record["text_sha256"] == _sha(block.text.encode())
+        assert record["text_hash"] == hashlib.sha512(block.text.encode()).hexdigest()
         assert record["files"] == {
             name: _sha((path.parent / name).read_bytes())
             for name in [SOURCE_NAME, PROJECT_FILENAME, PRAGMA_FILENAME]
@@ -226,9 +226,14 @@ class TestInventorySchema:
                 id="metadata",
             ),
             pytest.param(
-                ("__SOURCE__", "records", SCHEMA_REFERENCE, "text_sha256"),
-                "0" * 64,
+                ("__SOURCE__", "records", SCHEMA_REFERENCE, "text_hash"),
+                "0" * 128,
                 id="text",
+            ),
+            pytest.param(
+                ("__SOURCE__", "records", SCHEMA_REFERENCE, "text_hash"),
+                "0" * 64,
+                id="incomplete-text-hash",
             ),
             pytest.param(
                 ("__SOURCE__", "records", SCHEMA_REFERENCE, "files"), [], id="files"

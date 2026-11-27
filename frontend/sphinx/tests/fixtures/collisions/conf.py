@@ -1,9 +1,4 @@
-"""Configure the rendering fixture with the process's public collision hashes."""
-
-from rst_code_example_pipeline import blocks
-import widget_extension
-
-widget_extension.hashlib = blocks.hashlib
+"""Configure the rendering fixture for stored block digest collisions."""
 
 extensions = ["widget_extension"]
 project = "Collision rendering"

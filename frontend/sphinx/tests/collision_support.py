@@ -42,6 +42,10 @@ def sha(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def text_hash(text):
+    return hashlib.sha512(text.encode("utf-8")).hexdigest()
+
+
 def block(source, text):
     return blocks.CodeBlock(
         rst_file=str(source),

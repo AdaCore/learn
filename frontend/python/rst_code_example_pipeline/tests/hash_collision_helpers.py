@@ -113,6 +113,10 @@ def sha(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def text_hash(text):
+    return hashlib.sha512(text.encode("utf-8")).hexdigest()
+
+
 def collision_environment(directory, *, count_compiler=False, environment=None):
     counter = None
     selected = dict(os.environ) if environment is None else dict(environment)

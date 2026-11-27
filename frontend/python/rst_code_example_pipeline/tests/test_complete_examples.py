@@ -131,7 +131,7 @@ def test_dependencies_get_distinct_md5_directories_and_lookup(tmp_path, monkeypa
         assert len(path.parent.name) == 32
         assert "occurrence_id" not in json.loads(path.read_text())
         assert "source_index" not in json.loads(path.read_text())
-        body_digest = hashlib.sha256(saved.text.encode()).hexdigest()
+        body_digest = hashlib.sha512(saved.text.encode()).hexdigest()
         assert (
             identities.find_block_directory(
                 build,
@@ -139,7 +139,7 @@ def test_dependencies_get_distinct_md5_directories_and_lookup(tmp_path, monkeypa
                 str(source),
                 saved.line_start + 1,
                 None,
-                text_sha256=body_digest,
+                text_hash=body_digest,
             )
             == path.parent
         )
@@ -150,7 +150,7 @@ def test_dependencies_get_distinct_md5_directories_and_lookup(tmp_path, monkeypa
                 str(source),
                 saved.line_start + 1,
                 hashlib.md5(saved.text.encode()).hexdigest(),
-                text_sha256=body_digest,
+                text_hash=body_digest,
             )
             is None
         )
@@ -387,7 +387,7 @@ def test_targeted_dependency_edit_replaces_only_selected_old_directory(
             str(source),
             new.line_start + 1,
             None,
-            text_sha256=hashlib.sha256(new.text.encode()).hexdigest(),
+            text_hash=hashlib.sha512(new.text.encode()).hexdigest(),
         )
         == path.parent
     )

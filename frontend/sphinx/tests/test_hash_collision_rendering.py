@@ -26,6 +26,7 @@ from .collision_support import (
     block,
     body,
     sha,
+    text_hash,
     state,
     write_record,
 )
@@ -56,7 +57,7 @@ class TestCodeBlockInfoBodyIdentity(BodyLookupWorkspace):
 
         assert inputs is not None
 
-        inputs["text_sha256"] = sha(new)
+        inputs["text_hash"] = text_hash(new)
         current.extraction = {
             "inputs": inputs,
             "key": sha(json.dumps(inputs, sort_keys=True)),
@@ -77,11 +78,11 @@ class TestCodeBlockInfoBodyIdentity(BodyLookupWorkspace):
         self.assertEqual(CodeBlockInfo(*args).get_info()["run"], saved_output)
         self.assertEqual(CodeBlockInfo(*args, None).get_info()["run"], saved_output)
 
-        matching = CodeBlockInfo(*args, text_sha256=sha(old)).get_info()
+        matching = CodeBlockInfo(*args, text_hash=text_hash(old)).get_info()
 
         self.assertEqual(matching["run"], saved_output)
         self.assertEqual(matching["_metadata"]["text"], old)
-        self.assertEqual(CodeBlockInfo(*args, sha(new)).get_info(), MISSING_METADATA)
+        self.assertEqual(CodeBlockInfo(*args, text_hash(new)).get_info(), MISSING_METADATA)
         self.assertEqual(state(before), before)
 
     def test_exact_body_disambiguates_complete_references_without_accepting_ambiguity(
@@ -99,10 +100,10 @@ class TestCodeBlockInfoBodyIdentity(BodyLookupWorkspace):
 
         self.assertEqual(CodeBlockInfo(*args).get_info(), MISSING_METADATA)
         self.assertEqual(
-            CodeBlockInfo(*args, sha(old.text)).get_info()["run"], old_output
+            CodeBlockInfo(*args, text_hash(old.text)).get_info()["run"], old_output
         )
         self.assertEqual(
-            CodeBlockInfo(*args, sha(new.text)).get_info()["run"], new_output
+            CodeBlockInfo(*args, text_hash(new.text)).get_info()["run"], new_output
         )
 
         duplicate = copy.deepcopy(old)
@@ -110,10 +111,10 @@ class TestCodeBlockInfoBodyIdentity(BodyLookupWorkspace):
         write_record(self.root, duplicate)
 
         self.assertEqual(
-            CodeBlockInfo(*args, sha(old.text)).get_info(), MISSING_METADATA
+            CodeBlockInfo(*args, text_hash(old.text)).get_info(), MISSING_METADATA
         )
         self.assertEqual(
-            CodeBlockInfo(*args, sha(new.text)).get_info()["run"], new_output
+            CodeBlockInfo(*args, text_hash(new.text)).get_info()["run"], new_output
         )
 
 
@@ -166,7 +167,7 @@ class TestActualStaticCollisionRendering(unittest.TestCase):
             len(case.old.source_text.splitlines()),
             len(case.changed_source.splitlines()),
         )
-        self.assertNotEqual(sha(case.old.block.text), sha(case.new.block.text))
+        self.assertNotEqual(text_hash(case.old.block.text), text_hash(case.new.block.text))
         self.assert_pages(case.before_extraction_pages, SECOND_MARKER, FIRST_OUTPUT)
         self.assertEqual(case.retained_after, case.retained_before)
 

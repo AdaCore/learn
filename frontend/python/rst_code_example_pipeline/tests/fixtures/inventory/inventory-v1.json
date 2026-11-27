@@ -7,7 +7,7 @@
             "records": {
                 "projects/Example/fixture/block_info.json": {
                     "metadata_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-                    "text_sha256": "adc141035ec523fc0109cb07f8aa0e5c53abd99ebc461f4a1b88727973a2ac01",
+                    "text_hash": "d7e4298f06a41d315f1f6b00c885bd7474e845d2dd37b6965d219a4d16376cf509b81690063db4c074fd2e1f09239839494967aea0222d79dff2bf5a9fca7a81",
                     "block": {
                         "rst_file": "__SOURCE__",
                         "line_start": 4,

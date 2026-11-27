@@ -1,4 +1,4 @@
-"""Replace only public block hashes while preserving strong content digests."""
+"""Inject stored block digests without changing content-verification hashing."""
 
 import hashlib
 from types import SimpleNamespace

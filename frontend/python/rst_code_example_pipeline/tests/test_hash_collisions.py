@@ -26,6 +26,7 @@ from .hash_collision_helpers import (
     block as _block,
     write_record as _write,
     sha as _sha,
+    text_hash as _text_hash,
     body,
     fixture_body,
     collision_environment,
@@ -49,7 +50,7 @@ from .process_support.startup.collision_hashes import public_hashes
 
 @pytest.fixture
 def colliding_public_hashes(monkeypatch):
-    """Replace both public constructors while leaving SHA-256 independent."""
+    """Force stored digest values while preserving actual-text recomputation."""
     facade = public_hashes(SHORT_HASH, LONG_HASH)
     monkeypatch.setattr(blocks, "hashlib", facade)
     return facade
@@ -71,7 +72,7 @@ class TestIndependentBodyLookup:
 
         assert forged_inputs is not None
 
-        forged_inputs["text_sha256"] = _sha(new)
+        forged_inputs["text_hash"] = _text_hash(new)
         block.extraction = {
             "inputs": forged_inputs,
             "key": _sha(json.dumps(forged_inputs, sort_keys=True)),
@@ -85,18 +86,18 @@ class TestIndependentBodyLookup:
         assert loaded.text == old
         assert loaded.extraction == block.extraction
         assert (loaded.accumulated_text_hash_short, loaded.text_hash) == (SHORT_HASH, LONG_HASH)
-        assert _sha(old) != _sha(new)
+        assert _text_hash(old) != _text_hash(new)
         assert isinstance(block.project, str)
         assert block.project == PROJECT_NAME
 
         args = (root, block.project, str(source), 5, SHORT_HASH)
 
         assert identities.find_block_directory(*args) == directory
-        assert identities.find_block_directory(*args, text_sha256=None) == directory
+        assert identities.find_block_directory(*args, text_hash=None) == directory
         assert (
-            identities.find_block_directory(*args, text_sha256=_sha(old)) == directory
+            identities.find_block_directory(*args, text_hash=_text_hash(old)) == directory
         )
-        assert identities.find_block_directory(*args, text_sha256=_sha(new)) is None
+        assert identities.find_block_directory(*args, text_hash=_text_hash(new)) is None
 
     def test_body_filter_precedes_uniqueness_and_equal_body_duplicates_remain_ambiguous(
         self, tmp_path, colliding_public_hashes
@@ -114,10 +115,10 @@ class TestIndependentBodyLookup:
 
         assert identities.find_block_directory(*args) is None
         assert (
-            identities.find_block_directory(*args, text_sha256=_sha(old.text)) == first
+            identities.find_block_directory(*args, text_hash=_text_hash(old.text)) == first
         )
         assert (
-            identities.find_block_directory(*args, text_sha256=_sha(new.text)) == second
+            identities.find_block_directory(*args, text_hash=_text_hash(new.text)) == second
         )
 
         duplicate = copy.deepcopy(old)
@@ -125,10 +126,10 @@ class TestIndependentBodyLookup:
         _write(root, duplicate)
 
         assert (
-            identities.find_block_directory(*args, text_sha256=_sha(old.text)) is None
+            identities.find_block_directory(*args, text_hash=_text_hash(old.text)) is None
         )
         assert (
-            identities.find_block_directory(*args, text_sha256=_sha(new.text)) == second
+            identities.find_block_directory(*args, text_hash=_text_hash(new.text)) == second
         )
 
     @pytest.mark.parametrize("text", [None, 17, ["not", "a body"]])
@@ -151,7 +152,7 @@ class TestIndependentBodyLookup:
 
         assert identities.find_block_directory(*args) == directory
         assert (
-            identities.find_block_directory(*args, text_sha256=_sha(str(text))) is None
+            identities.find_block_directory(*args, text_hash=_text_hash(str(text))) is None
         )
 
     def test_old_custom_subtree_position_and_new_seventh_argument(
@@ -163,11 +164,11 @@ class TestIndependentBodyLookup:
         args = (root, "One.Two", str(source), 5, SHORT_HASH, "custom")
 
         assert identities.find_block_directory(*args) == directory
-        assert identities.find_block_directory(*args, _sha(block.text)) == directory
-        assert identities.find_block_directory(*args, "0" * 64) is None
+        assert identities.find_block_directory(*args, _text_hash(block.text)) == directory
+        assert identities.find_block_directory(*args, "0" * 128) is None
         assert (
             identities.find_block_directory(
-                root, "One.Two", str(source), 3, SHORT_HASH, "custom", _sha(block.text)
+                root, "One.Two", str(source), 3, SHORT_HASH, "custom", _text_hash(block.text)
             )
             is None
         )
@@ -195,7 +196,7 @@ class TestIndependentContributionIdentity:
             new.accumulated_text_hash_short,
             new.text_hash,
         )
-        assert _sha(old.text) != _sha(new.text)
+        assert _text_hash(old.text) != _text_hash(new.text)
 
         cache = extraction_cache.SourceCache(tmp_path / BUILD_NAME)
         calls = []
@@ -294,7 +295,7 @@ class TestInstalledCollisionHistories:
             assert "source_index" not in stage.record
             assert stage.marker in stage.source
             assert stage.block.extraction is not None
-            assert stage.record["text_sha256"] == _sha(stage.block.text)
+            assert stage.record["text_hash"] == _text_hash(stage.block.text)
             assert stage.record["check"]["timestamp"] == stage.raw["timestamp"]
 
         assert len({stage.path for stage in stages}) == len(stages)
