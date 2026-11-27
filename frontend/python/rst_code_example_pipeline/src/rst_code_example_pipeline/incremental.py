@@ -192,13 +192,13 @@ def _current(store: inventory.Inventory, source: str,
         return "incomplete baseline"
     if entry.get("extraction") != provenance:
         return "extractor or configuration changed"
-    if inventory.digest(Path(source).read_bytes()) != entry["sha256"]:
+    if inventory.digest(Path(source).read_bytes()) != entry["source_hash"]:
         return "source bytes changed"
     for reference, record in entry["records"].items():
         path = (store.root / reference).resolve()
         if not path.is_relative_to(store.root):
             return "output escapes build directory"
-        if inventory.digest(path.read_bytes()) != record["metadata_sha256"]:
+        if inventory.digest(path.read_bytes()) != record["metadata_hash"]:
             return "metadata changed"
         names = {item.name for item in path.parent.iterdir()
                  if item.is_file() and item.suffix in {".adb", ".ads", ".c", ".h", ".gpr", ".adc"}}

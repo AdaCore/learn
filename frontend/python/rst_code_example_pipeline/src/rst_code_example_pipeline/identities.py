@@ -41,16 +41,16 @@ def source_snapshot(directory: str | Path,
 
     Returns:
         dict[str, str]: Distinct names in sorted order, each mapped to the
-        hexadecimal [SHA-256 digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha256)
+        hexadecimal [SHA-512 digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha512)
         of the file's bytes. The extractor records this information as [CodeBlock.effective_sources](blocks.py).
 
     Note:
         Reading errors propagate. This function reads contents; it neither
         copies sources nor changes a stored block. The digest uses
-        [hashlib.sha256()](https://docs.python.org/3/library/hashlib.html#hashlib.sha256).
+        [hashlib.sha512()](https://docs.python.org/3/library/hashlib.html#hashlib.sha512).
     """
     directory = Path(directory)
-    return {name: hashlib.sha256((directory / name).read_bytes()).hexdigest()
+    return {name: hashlib.sha512((directory / name).read_bytes()).hexdigest()
             for name in sorted(set(filenames))}
 
 

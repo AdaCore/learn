@@ -37,10 +37,10 @@ from .extraction_cache import STATE_DIRECTORY
 
 
 def digest(data: bytes) -> str:
-    """Return the [SHA-256](https://docs.python.org/3/library/hashlib.html#hashlib.sha256)
-    digest of the supplied bytes as 64 lowercase hexadecimal characters.
+    """Return the [SHA-512](https://docs.python.org/3/library/hashlib.html#hashlib.sha512)
+    digest of the supplied bytes as 128 lowercase hexadecimal characters.
     """
-    return hashlib.sha256(data).hexdigest()
+    return hashlib.sha512(data).hexdigest()
 
 
 def fingerprint(value: Any) -> str:
@@ -53,15 +53,13 @@ def fingerprint(value: Any) -> str:
     return digest(json.dumps(value, sort_keys=True).encode("utf-8"))
 
 
-def _is_digest(value: Any, length: int = 64) -> bool:
-    """Return whether value contains length lowercase hexadecimal characters.
+def _is_digest(value: Any) -> bool:
+    """Return whether value contains a full lowercase hexadecimal SHA-512 digest.
 
-    length defaults to 64 for [SHA-256](https://docs.python.org/3/library/hashlib.html#hashlib.sha256);
-    full [SHA-512](https://docs.python.org/3/library/hashlib.html#hashlib.sha512)
-    values use 128. This checks
-    the stored digest's form without hashing or comparing data.
+    This checks the 128-character form without hashing or comparing data.
+    [digest()](inventory.py) computes this form from bytes.
     """
-    return (isinstance(value, str) and len(value) == length and
+    return (isinstance(value, str) and len(value) == 128 and
             all(character in "0123456789abcdef" for character in value))
 
 
@@ -144,7 +142,7 @@ def _validate_owned_record(source: str, reference: Any, record: Any) -> None:
             ".." in Path(reference).parts or
             Path(reference).name != constants.BLOCK_INFO_FILENAME or
             not isinstance(record, dict) or not isinstance(record.get("block"), dict) or
-            record.keys() - {"block", "metadata_sha256", "text_hash", "files",
+            record.keys() - {"block", "metadata_hash", "text_hash", "files",
                              "fingerprint", "check"}):
         raise ValueError("Invalid inventoried record: " + str(reference))
     owner = record["block"]
@@ -188,7 +186,7 @@ def validate_sources(sources: Any) -> dict[str, Any]:
     """Validate stored source entries and return the same mapping unchanged.
 
     sources must be a dictionary keyed by absolute source filenames. Each
-    entry must supply sha256 (a [digest](inventory.py), or None for an incomplete
+    entry must supply source_hash (a [digest](inventory.py), or None for an incomplete
     source), a Boolean complete flag, records, and projects. A complete source
     requires a digest. [Current records](inventory.py) must associate each path
     with the same source and project, provide consistent parsed-text and
@@ -215,10 +213,10 @@ def validate_sources(sources: Any) -> dict[str, Any]:
         raise ValueError("Invalid source inventory mapping")
     for source, entry in sources.items():
         if (not isinstance(source, str) or not Path(source).is_absolute() or
-                not isinstance(entry, dict) or "sha256" not in entry or
+                not isinstance(entry, dict) or "source_hash" not in entry or
                 type(entry.get("complete")) is not bool or
-                (entry.get("sha256") is not None and not _is_digest(entry["sha256"])) or
-                (entry["complete"] and not _is_digest(entry.get("sha256"))) or
+                (entry.get("source_hash") is not None and not _is_digest(entry["source_hash"])) or
+                (entry["complete"] and not _is_digest(entry.get("source_hash"))) or
                 not isinstance(entry.get("records"), dict) or
                 not isinstance(entry.get("retained_records", {}), dict) or
                 (entry["complete"] and bool(entry.get("retained_records"))) or
@@ -228,8 +226,8 @@ def validate_sources(sources: Any) -> dict[str, Any]:
             _validate_owned_record(source, reference, record)
         for reference, record in entry["records"].items():
             _validate_owned_record(source, reference, record)
-            if (not _is_digest(record.get("metadata_sha256")) or
-                    not _is_digest(record.get("text_hash"), 128) or
+            if (not _is_digest(record.get("metadata_hash")) or
+                    not _is_digest(record.get("text_hash")) or
                     not isinstance(record.get("files"), dict)):
                 raise ValueError("Invalid inventoried record: " + str(reference))
             block = blocks.CodeBlock(**record["block"])
@@ -430,13 +428,13 @@ class Inventory:
                             files[name] = digest((path.parent / name).read_bytes())
                         except OSError:
                             pass
-                    record = {"block": payload, "metadata_sha256": digest(path.read_bytes()),
+                    record = {"block": payload, "metadata_hash": digest(path.read_bytes()),
                               "text_hash": hashlib.sha512(block.text.encode("utf-8")).hexdigest(), "files": files,
                               "fingerprint": record_fingerprint(payload, files), "check": None}
-                validate_sources({source: {"sha256": None, "complete": False,
+                validate_sources({source: {"source_hash": None, "complete": False,
                                            "records": {reference: record},
                                            "projects": project_fingerprints({reference: record})}})
-                entry = unknown.setdefault(source, {"sha256": None, "complete": False,
+                entry = unknown.setdefault(source, {"source_hash": None, "complete": False,
                                                     "records": {}, "projects": {}})
                 entry["records"][reference] = record
             except (OSError, ValueError, TypeError, RecursionError) as error:
@@ -450,7 +448,7 @@ class Inventory:
             for reference, record in entry["records"].items():
                 path = (self.root / reference).resolve()
                 try:
-                    if digest(path.read_bytes()) != record["metadata_sha256"]:
+                    if digest(path.read_bytes()) != record["metadata_hash"]:
                         continue
                     saved = path.parent / constants.BLOCK_CHECKS_FILENAME
                     if not saved.is_file():
@@ -540,8 +538,9 @@ class Inventory:
         Returns:
             dict: A record mapping with a nested block mapping containing the
             copied [CodeBlock fields](blocks.py), including normalized rst_file.
-            Alongside block, metadata_sha256 is the digest of the actual block-info
-            bytes. text_hash is the parsed text's full SHA-512 digest, recomputed
+            Alongside block, metadata_hash is the full [digest()](inventory.py)
+            of the actual block-info bytes. text_hash is the parsed text's full
+            SHA-512 digest, recomputed
             from its UTF-8 bytes using the [CodeBlock.text_hash](blocks.py) convention.
             The other sibling
             fields are files (filenames mapped to byte digests), fingerprint
@@ -569,7 +568,7 @@ class Inventory:
         files = identities.source_snapshot(path.parent, names)
         payload = copy.deepcopy(vars(block))
         payload["rst_file"] = source
-        return {"block": payload, "metadata_sha256": digest(path.read_bytes()),
+        return {"block": payload, "metadata_hash": digest(path.read_bytes()),
                 "text_hash": hashlib.sha512(block.text.encode("utf-8")).hexdigest(), "files": files,
                 "fingerprint": record_fingerprint(payload, files), "check": None}
 
@@ -697,18 +696,18 @@ class Inventory:
         protected = set(preserved or ())
         if partial:
             protected.update(old_records if current_references is None else current_references)
-        if partial and previous is not None and previous["sha256"] == source_digest:
+        if partial and previous is not None and previous["source_hash"] == source_digest:
             retained = {}
             for reference, record in previous["records"].items():
                 try:
                     path = (self.root / reference).resolve()
                     if (reference in protected and path.is_relative_to(self.root) and path.is_file() and
-                            digest(path.read_bytes()) == record["metadata_sha256"]):
+                            digest(path.read_bytes()) == record["metadata_hash"]):
                         retained[reference] = record
                 except (OSError, ValueError, RuntimeError):
                     continue
             records = {**retained, **records}
-        entry = {"sha256": source_digest, "complete": complete,
+        entry = {"source_hash": source_digest, "complete": complete,
                  "records": records, "projects": project_fingerprints(records)}
         if protected:
             retained_records = _ownership_records(
@@ -731,7 +730,7 @@ class Inventory:
                     self.sources.pop(source, None)
                     if old_records:
                         self.sources[source] = {
-                            "sha256": None, "complete": False, "records": {},
+                            "source_hash": None, "complete": False, "records": {},
                             "projects": {}, "retained_records": _ownership_records(old_records)}
                         legacy_cleanup_failed = True
                 else:
@@ -839,7 +838,7 @@ class Inventory:
         except (OSError, ValueError, TypeError):
             if cleanup_failed:
                 self.sources[source] = (previous if previous is not None else {
-                    "sha256": None, "complete": False, "records": {},
+                    "source_hash": None, "complete": False, "records": {},
                     "projects": {}, "retained_records": _ownership_records(owned)})
                 self.invalidate_source(source)
             raise
@@ -859,7 +858,7 @@ class Inventory:
         previous = self.sources.get(source)
         owned = ({**previous.get("retained_records", {}), **previous["records"]}
                  if previous is not None else self._legacy_records(source))
-        entry = {"sha256": None, "complete": False, "records": {}, "projects": {}}
+        entry = {"source_hash": None, "complete": False, "records": {}, "projects": {}}
         if owned:
             entry["retained_records"] = _ownership_records(owned)
         self.sources[source] = entry
@@ -904,7 +903,7 @@ class Inventory:
                 records[relative] = (copy.deepcopy(record) if record is not None else
                                      self.record(relative, source))
             selected[source] = {
-                "sha256": current["sha256"] if current is not None else None,
+                "source_hash": current["source_hash"] if current is not None else None,
                 "complete": bool(current is not None and current["complete"] and
                                  set(records) == set(current["records"])),
                 "records": records, "projects": project_fingerprints(records)}
@@ -944,7 +943,7 @@ def record_check(json_file: str, result: checks.BlockCheck,
     Without one, a legacy inventory.json supplies source entries. No inventory or
     no matching current row makes the function return None without writing; retained
     cleanup rows are not updated.
-    Metadata bytes must match the inventory's metadata_sha256, the supplied
+    Metadata bytes must match the inventory's metadata_hash, the supplied
     fingerprints must match, and result.status_ok must be Boolean; a mismatch
     raises ValueError. Inventory loading and saved-file reading errors propagate.
 
@@ -978,7 +977,7 @@ def record_check(json_file: str, result: checks.BlockCheck,
             record = entry["records"].get(reference)
             if record is None:
                 continue
-            if digest(path.read_bytes()) != record["metadata_sha256"]:
+            if digest(path.read_bytes()) != record["metadata_hash"]:
                 raise ValueError("Checked metadata does not match source inventory: " + str(path))
             if result.fingerprint != current_fingerprint or type(result.status_ok) is not bool:
                 raise ValueError("Check result does not match current checking identity")
@@ -1034,7 +1033,7 @@ class CheckSession:
         json_file is resolved from the caller's working directory. The
         constructor uses [catalog.locate()](catalog.py) to find the nearest
         catalog in its ancestors. If one exists, the record must be current and
-        the actual metadata bytes must match its metadata_sha256. Otherwise
+        the actual metadata bytes must match its metadata_hash. Otherwise
         [ConflictError](catalog.py) is raised. Path, metadata-reading, and
         catalog errors propagate.
 
@@ -1058,7 +1057,7 @@ class CheckSession:
             if self.token is None:
                 raise catalog.ConflictError("Block is not current in the catalog: " + str(self.path))
             metadata = self.path.read_bytes()
-            if digest(metadata) != self.token["metadata_sha256"]:
+            if digest(metadata) != self.token["metadata_hash"]:
                 raise catalog.ConflictError("Block metadata does not match catalog: " + str(self.path))
             if expected_block is not None:
                 current = blocks.CodeBlock(**json.loads(metadata))

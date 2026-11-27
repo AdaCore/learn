@@ -85,7 +85,7 @@ def get_blocks(json_files_regex_list: list[str],
             mapped to their required normalized source filenames. When supplied,
             it must contain a key for every record path considered.
         expected_records (dict[str, dict], optional): Absolute record paths
-            mapped to source-inventory rows. Each must supply metadata_sha256,
+            mapped to source-inventory rows. Each must supply metadata_hash,
             the expected digest of the block-info file's bytes. The mapping
             must contain every path considered.
 
@@ -144,7 +144,7 @@ def get_blocks(json_files_regex_list: list[str],
             if expected_records is not None:
                 expected = expected_records[json_file_path]
                 try:
-                    matches = inventory.digest(Path(json_file_path).read_bytes()) == expected["metadata_sha256"]
+                    matches = inventory.digest(Path(json_file_path).read_bytes()) == expected["metadata_hash"]
                 except OSError:
                     matches = False
                 if not matches:
@@ -182,7 +182,7 @@ def get_projects(build_dir: str, projects_list_file: str | None = None,
     repeated resolved paths considered once. Sources must match the selection.
     When the selection includes descriptions in its sources mapping, the
     expected row is looked up under the supplied reference before
-    normalization; actual metadata bytes must match its metadata_sha256.
+    normalization; actual metadata bytes must match its metadata_hash.
     Conflicting source or enriched rows for the same resolved path are
     reported. An empty records mapping returns no blocks without initializing a
     catalog.

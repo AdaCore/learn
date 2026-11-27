@@ -22,7 +22,7 @@ from . import toolchain_setup
 def input_fingerprint(block: blocks.CodeBlock, max_columns: int,
                       versions: dict[str, str],
                       env: Mapping[str, str] | None = None) -> str | None:
-    """Return a digest describing the inputs available for this block's check.
+    """Return a full SHA-512 digest of the inputs available for this block's check.
 
     The caller must first change into the directory containing the block's
     extracted files. The digest covers block declarations, source and project
@@ -34,6 +34,8 @@ def input_fingerprint(block: blocks.CodeBlock, max_columns: int,
     [CodeBlock.extraction](blocks.py) information do not affect it. Recorded
     source digests in [CodeBlock.effective_sources](blocks.py) do affect it.
     This function does not confirm that extraction is up to date.
+    Source bytes, module bytes, and the final serialized input mapping use
+    [SHA-512](https://docs.python.org/3/library/hashlib.html#hashlib.sha512).
 
     Args:
         block (blocks.CodeBlock): The [block description](blocks.py), including
@@ -89,11 +91,11 @@ def input_fingerprint(block: blocks.CodeBlock, max_columns: int,
         names.update(name for name in (block.project_filename,
                                       block.spark_project_filename)
                      if name is not None)
-        sources = {name: hashlib.sha256(Path(name).read_bytes()).hexdigest()
+        sources = {name: hashlib.sha512(Path(name).read_bytes()).hexdigest()
                    for name in sorted(names)}
         package = Path(__file__).parent
         revision = {
-            name: hashlib.sha256((package / name).read_bytes()).hexdigest()
+            name: hashlib.sha512((package / name).read_bytes()).hexdigest()
             for name in ("cache.py", "check_code_block.py", "checks.py", "constants.py",
                          "toolchain_setup.py", "toolchain_info.py", "execution.py", "data/toolchain.ini")
         }
@@ -108,7 +110,7 @@ def input_fingerprint(block: blocks.CodeBlock, max_columns: int,
         data = json.dumps(fingerprint, sort_keys=True, ensure_ascii=True)
     except (OSError, TypeError, ValueError):
         return None
-    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+    return hashlib.sha512(data.encode("utf-8")).hexdigest()
 
 
 def can_reuse(record, fingerprint: str | None,
