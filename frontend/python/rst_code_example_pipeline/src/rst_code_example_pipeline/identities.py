@@ -138,12 +138,12 @@ def find_block_directory(build_dir: str | Path, project: str,
                          rst_file: str, line_number: int,
                          accumulated_text_hash_short: str | None,
                          base_project_dir: str = "projects",
-                         text_sha256: str | None = None) -> Path | None:
+                         text_hash: str | None = None) -> Path | None:
     """Return the unique directory whose stored block matches a source location.
 
     The function reads saved block information in the project directory.
     Supply None for accumulated_text_hash_short when the public reference is
-    unknown; the returned record supplies it. An optional text_sha256 compares
+    unknown; the returned record supplies it. An optional text_hash compares
     the actual saved block text. A candidate's accumulated_text_hash must match
     the SHA-512 of [saved_example_bytes()](identities.py), so a matching MD5 path
     alone does not validate its contents. This does not establish that the
@@ -163,12 +163,13 @@ def find_block_directory(build_dir: str | Path, project: str,
             complete example, so hashing the displayed body cannot supply it.
         base_project_dir (str): Project subtree below build_dir; defaults to
             ``projects``. Dots in project become path separators.
-        text_sha256 (str, optional): Lowercase hexadecimal
-            [SHA-256 digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha256)
+        text_hash (str, optional): Full lowercase hexadecimal
+            [SHA-512 digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha512)
             of the caller's current block text encoded as UTF-8, including any
             trailing newline. When supplied, the function requires the saved block's text field
             to contain a string. It encodes that string as UTF-8 and computes
-            its SHA-256 digest for comparison with text_sha256. It applies no line-ending
+            its SHA-512 digest for comparison with text_hash, following the local
+            [CodeBlock.text_hash](blocks.py) convention. It applies no line-ending
             or whitespace normalization and uses no stored digest field for this
             comparison.
             None omits this additional text comparison.
@@ -184,7 +185,7 @@ def find_block_directory(build_dir: str | Path, project: str,
         raising either error or TypeError for malformed input fields are ignored.
 
     Note:
-        text_sha256 follows base_project_dir, so callers can keep the existing
+        text_hash follows base_project_dir, so callers can keep the existing
         positional arguments. Records without both accumulated digests cannot
         identify a verified complete example. A matching body does not validate
         the current source document's preceding declarations,
@@ -218,12 +219,12 @@ def find_block_directory(build_dir: str | Path, project: str,
                             hashlib.sha512(saved_example_bytes(directory, block)).hexdigest()
                             != block.accumulated_text_hash):
                         continue
-                    if text_sha256 is not None:
+                    if text_hash is not None:
                         if not isinstance(block.text, str):
                             continue
-                        actual_text_sha256 = hashlib.sha256(
+                        actual_text_hash = hashlib.sha512(
                             block.text.encode("utf-8")).hexdigest()
-                        if actual_text_sha256 != text_sha256:
+                        if actual_text_hash != text_hash:
                             continue
                     matches.append(directory.resolve())
             except (OSError, ValueError, TypeError):

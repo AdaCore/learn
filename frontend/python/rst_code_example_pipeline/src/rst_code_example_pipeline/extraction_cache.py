@@ -150,7 +150,8 @@ def inputs(block: blocks.CodeBlock,
 
     Returns:
         dict[str, Any], optional: A JSON-compatible mapping containing format
-        version 1, the digest of actual block text, language, manual_chop,
+        version 1, text_hash (the actual block text's full SHA-512 digest,
+        following [CodeBlock.text_hash](blocks.py)), language, manual_chop,
         compiler_switches, and loaded [toolchain_info configuration](toolchain_info.py).
         For compiler-based splitting, gnat_selection records the requested GNAT
         version, and tool contains the resolved executable path and version
@@ -164,8 +165,8 @@ def inputs(block: blocks.CodeBlock,
         [inventory management](inventory.py), the [catalog](catalog.py), this cache,
         [toolchain setup](toolchain_setup.py), and toolchain_info
         with its [bundled configuration](data/toolchain.ini). Location, project,
-        preceding source files, and the local and accumulated digest fields
-        are not included.
+        preceding source files, and supplied local and accumulated digest
+        fields are not included. The local digest is recomputed from text.
 
         Returns None when required tool information is unavailable. It also
         returns None if reading implementation files, collecting configuration,
@@ -182,7 +183,7 @@ def inputs(block: blocks.CodeBlock,
     try:
         identity = {
             "schema": 1,
-            "text_sha256": _digest(block.text),
+            "text_hash": hashlib.sha512(block.text.encode("utf-8")).hexdigest(),
             "language": block.language,
             "manual_chop": block.manual_chop,
             "compiler_switches": block.compiler_switches,

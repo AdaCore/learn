@@ -53,12 +53,15 @@ def fingerprint(value: Any) -> str:
     return digest(json.dumps(value, sort_keys=True).encode("utf-8"))
 
 
-def _is_digest(value: Any) -> bool:
-    """Return whether value is a string of 64 lowercase hexadecimal characters.
+def _is_digest(value: Any, length: int = 64) -> bool:
+    """Return whether value contains length lowercase hexadecimal characters.
 
-    This checks the stored digest's form without hashing or comparing data.
+    length defaults to 64 for [SHA-256](https://docs.python.org/3/library/hashlib.html#hashlib.sha256);
+    full [SHA-512](https://docs.python.org/3/library/hashlib.html#hashlib.sha512)
+    values use 128. This checks
+    the stored digest's form without hashing or comparing data.
     """
-    return (isinstance(value, str) and len(value) == 64 and
+    return (isinstance(value, str) and len(value) == length and
             all(character in "0123456789abcdef" for character in value))
 
 
@@ -141,7 +144,7 @@ def _validate_owned_record(source: str, reference: Any, record: Any) -> None:
             ".." in Path(reference).parts or
             Path(reference).name != constants.BLOCK_INFO_FILENAME or
             not isinstance(record, dict) or not isinstance(record.get("block"), dict) or
-            record.keys() - {"block", "metadata_sha256", "text_sha256", "files",
+            record.keys() - {"block", "metadata_sha256", "text_hash", "files",
                              "fingerprint", "check"}):
         raise ValueError("Invalid inventoried record: " + str(reference))
     owner = record["block"]
@@ -226,12 +229,12 @@ def validate_sources(sources: Any) -> dict[str, Any]:
         for reference, record in entry["records"].items():
             _validate_owned_record(source, reference, record)
             if (not _is_digest(record.get("metadata_sha256")) or
-                    not _is_digest(record.get("text_sha256")) or
+                    not _is_digest(record.get("text_hash"), 128) or
                     not isinstance(record.get("files"), dict)):
                 raise ValueError("Invalid inventoried record: " + str(reference))
             block = blocks.CodeBlock(**record["block"])
             if (not isinstance(block.text, str) or
-                    digest(block.text.encode("utf-8")) != record["text_sha256"] or
+                    hashlib.sha512(block.text.encode("utf-8")).hexdigest() != record["text_hash"] or
                     any(not isinstance(name, str) or Path(name).name != name or
                         not _is_digest(value) for name, value in record["files"].items()) or
                     record_fingerprint(record["block"], record["files"]) !=
@@ -428,7 +431,7 @@ class Inventory:
                         except OSError:
                             pass
                     record = {"block": payload, "metadata_sha256": digest(path.read_bytes()),
-                              "text_sha256": digest(block.text.encode("utf-8")), "files": files,
+                              "text_hash": hashlib.sha512(block.text.encode("utf-8")).hexdigest(), "files": files,
                               "fingerprint": record_fingerprint(payload, files), "check": None}
                 validate_sources({source: {"sha256": None, "complete": False,
                                            "records": {reference: record},
@@ -538,7 +541,8 @@ class Inventory:
             dict: A record mapping with a nested block mapping containing the
             copied [CodeBlock fields](blocks.py), including normalized rst_file.
             Alongside block, metadata_sha256 is the digest of the actual block-info
-            bytes, and text_sha256 is the digest of the parsed text's UTF-8 bytes.
+            bytes. text_hash is the parsed text's full SHA-512 digest, recomputed
+            from its UTF-8 bytes using the [CodeBlock.text_hash](blocks.py) convention.
             The other sibling
             fields are files (filenames mapped to byte digests), fingerprint
             (the [record fingerprint](inventory.py)), and check (set to None).
@@ -566,7 +570,7 @@ class Inventory:
         payload = copy.deepcopy(vars(block))
         payload["rst_file"] = source
         return {"block": payload, "metadata_sha256": digest(path.read_bytes()),
-                "text_sha256": digest(block.text.encode("utf-8")), "files": files,
+                "text_hash": hashlib.sha512(block.text.encode("utf-8")).hexdigest(), "files": files,
                 "fingerprint": record_fingerprint(payload, files), "check": None}
 
     def _legacy_records(self, source: str) -> dict[str, Any]:

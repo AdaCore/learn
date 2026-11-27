@@ -17,15 +17,15 @@ class CodeBlockInfo():
     """Retrieve a displayed example's saved command output and block information.
 
     The [WidgetCodeDirective renderer](widget_extension.py) supplies the
-    project's name, source document, source position, and a [SHA-256
-    digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha256) of
+    project's name, source document, source position, and the full [SHA-512
+    digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha512) of
     the current directive body.
     [find_block_directory()](../python/rst_code_example_pipeline/src/rst_code_example_pipeline/identities.py)
     must find exactly one saved record matching the supplied values before this
-    object reads any output. With text_sha256, lookup requires the saved
+    object reads any output. With text_hash, lookup requires the saved
     block's text field to contain a string. It encodes that string as UTF-8 and
     recomputes the digest. Lookup also verifies the saved complete input files
-    against accumulated_text_hash, their SHA-512 digest. Omitting text_sha256 retains the
+    against accumulated_text_hash, their SHA-512 digest. Omitting text_hash retains the
     lookup without comparing the current body. Neither form establishes that
     preceding sources, tools, or checking results are up to date.
 
@@ -45,7 +45,7 @@ class CodeBlockInfo():
                  filename : str,
                  line_number: int,
                  accumulated_text_hash_short: str | None,
-                 text_sha256: str | None = None):
+                 text_hash: str | None = None):
         """Capture the build root and identify the requested example.
 
         Args:
@@ -58,8 +58,8 @@ class CodeBlockInfo():
                 to locate metadata by source position and current body. The
                 renderer supplies None because extraction calculates the MD5
                 from all accumulated files and generated configuration.
-            text_sha256 (str, optional): Lowercase hexadecimal
-                [SHA-256 digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha256)
+            text_hash (str, optional): Full lowercase hexadecimal
+                [SHA-512 digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha512)
                 of the current UTF-8 directive body, including its trailing newline.
                 When this digest is provided, lookup requires the saved block's text
                 field to contain a string. It encodes that string as UTF-8 and computes
@@ -71,7 +71,7 @@ class CodeBlockInfo():
         self.__filename: str = filename
         self.__line_number: int = line_number
         self.__accumulated_text_hash_short: str | None = accumulated_text_hash_short
-        self.__text_sha256: str | None = text_sha256
+        self.__text_hash: str | None = text_hash
         self.__src_test_data_dir = ""
         self.__data_available = False
 
@@ -95,7 +95,7 @@ class CodeBlockInfo():
             self.__src_test_data_dir, self.__project_name, self.__filename,
             self.__line_number, self.__accumulated_text_hash_short,
             base_project_dir=self.base_project_dir,
-            text_sha256=self.__text_sha256)
+            text_hash=self.__text_hash)
         return str(directory) if directory is not None else None
 
     def get_info(self) -> Dict[str, Any]:
