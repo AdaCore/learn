@@ -21,8 +21,10 @@ The package provides three commands:
 You need [Python](https://www.python.org/) 3.10 or later on a Unix-like system
 with [fcntl.flock](https://docs.python.org/3/library/fcntl.html#fcntl.flock), the
 [O_DIRECTORY and O_NOFOLLOW file-opening flags](https://docs.python.org/3/library/os.html#os.O_DIRECTORY),
-and a shell that can run these commands. The catalog and per-example checking
-locks use flock to coordinate local processes. From this package's root
+and a shell that can run these commands. The catalog, extraction, and per-example
+checking locks use flock to coordinate local processes. Extraction holds one
+lock per build directory so concurrent extractors cannot claim the same output
+path. From this package's root
 directory, install it in [editable
 mode](https://pip.pypa.io/en/stable/topics/local-project-installs/) so changes
 to its source remain available to the installed commands:
@@ -127,8 +129,8 @@ and succeeds. The
 [selection explanation](ARCHITECTURE.md#selecting-records-for-checking)
 describes its fields and support for older files containing only project
 names. With a catalog, those names select current records in the named
-project subtrees. [Source snapshots](ARCHITECTURE.md#keeping-the-sources-for-each-occurrence)
-let repeated examples retain the earlier source declarations they need.
+project subtrees. Each example retains the earlier source declarations it
+needs, so repeated displayed code can be checked against different dependencies.
 
 To keep the selection outside the build directory, give both paths:
 
@@ -173,24 +175,67 @@ this command's selection. Passing that selection to `check-code` therefore
 checks only that example, even if other extracted examples remain in the
 build directory.
 
+Before updating a selection, extraction prepares every block in the selected
+project to determine its current complete examples. A preparation error or
+duplicate stops that project's update and preserves its existing examples.
+Unselected blocks create no new downloadable directories. Intact existing
+examples whose MD5s remain current keep their files and saved logs; obsolete MD5
+directories are removed. This also handles editing a block while inserting
+new blocks before and after it.
+
+### Find a downloaded example by its public reference
+
+An extracted example lives under `projects/<project>/<MD5>/`, where dots in
+its declared project name become directory separators. The 32 hexadecimal
+characters are an [MD5 digest](https://docs.python.org/3/library/hashlib.html#hashlib.md5)
+of the complete example: relative filenames, exact accumulated file contents,
+generated project and configuration files, and the requested build and run
+settings. The public reference is scoped by the project location.
+
+For example, two blocks can display the same `print_message.adb` while an
+earlier `message.ads` supplies `"First"` for one and `"Second"` for the other.
+Their complete examples differ, so extraction gives them different MD5
+directories. The `text_hash_short` field in each
+[CodeBlock description](src/rst_code_example_pipeline/blocks.py) stores its
+full public MD5, despite the field's name. Documentation consumers can print
+that saved reference beside the example so readers can find the exact
+matching directory in a downloadable archive.
+
+Filenames are sorted before hashing. Their UTF-8 names and exact contents
+are encoded with explicit byte lengths, so neither enumeration order nor
+ambiguous file boundaries affect the input. Absolute checkout paths, source
+line numbers, timestamps, logs, results, and the identifier itself are excluded.
+[example_bytes()](src/rst_code_example_pipeline/identities.py) describes the
+encoding. Moving introductory prose therefore preserves the reference; changing
+an accumulated dependency changes it.
+
+Two distinct source blocks in one project must not produce the same complete
+example. Extraction reports an error with both source locations rather than
+sharing a directory. Re-extracting the same block is valid, and identical
+examples in different project locations are valid. If distinct complete inputs
+produce the same MD5, extraction reports a collision and preserves the existing
+example. The public reference is for lookup; it does not authorize reuse of
+checking results.
+
 ### Locate saved output for the current text
 
 Consumers displaying saved output can use
 [find_block_directory()](src/rst_code_example_pipeline/identities.py) to
-locate one example by source document, project, line range, and public
-text-hash value. Its optional `text_sha256` argument adds the [SHA-256
-digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha256) of the
-current UTF-8 block text, including any trailing newline. When that argument
-is supplied, the function requires the saved block's `text` field to contain a
-string. It encodes that string as UTF-8 and recomputes its digest. The
-function returns a directory only when exactly one record matches. It returns
-`None` if no record matches, including when the body digest differs, or if
-several records match.
+locate an example by source document, project, and line range. Pass `None`
+for `text_hash_short` when its public reference is unknown, then read that
+value from the matching `block_info.json`. Hashing only the displayed body
+cannot reproduce a reference that includes earlier dependencies.
+
+Supply the optional `text_sha256` argument with the
+[SHA-256 digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha256)
+of the current UTF-8 block text, including its trailing newline, to require
+the saved text to match. Lookup recomputes this digest from the saved `text`
+field. It returns a directory only when exactly one record matches; no match
+or several matches produce `None`.
 
 Refresh extraction and checking after editing examples. Matching the block's
 own body does not establish that earlier declarations, tools, or checking
-results remain current. The [lookup explanation](ARCHITECTURE.md#finding-a-record-for-a-source-location)
-describes the comparison and the existing public hash fields.
+results remain current.
 
 ## Check several examples in parallel
 
@@ -255,7 +300,9 @@ extraction successfully processed the entire document, including when it
 contains no supported code blocks. Targeted extraction and extraction with
 handled block failures mark it incomplete. A full update can remove older
 output for that document even when a project was renamed or removed.
-Targeted extraction leaves unselected output in place.
+Targeted extraction keeps current unselected examples in the selected project
+and removes obsolete MD5 directories. It leaves output from other current
+projects in place.
 
 The inventory also records the latest saved checking outcome for each
 record that it tracks. You can inspect those summaries with Python from
@@ -333,7 +380,7 @@ For interrupted-write recovery and the limits of validation, read
 [storage recovery](ARCHITECTURE.md#recovering-catalog-storage-and-exports).
 To rebuild unusable state while keeping the existing files for inspection,
 extract into a fresh build directory and check its new selection. The
-[cleanup explanation](ARCHITECTURE.md#updating-one-source-and-cleaning-older-output)
+[selected-extraction explanation](#extract-the-block-containing-a-line)
 identifies what can remain after a partial update.
 
 ## Extract only documents that need an update

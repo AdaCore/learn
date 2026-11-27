@@ -300,12 +300,14 @@ Static documentation builds use
 [CodeBlockInfo](frontend/sphinx/code_block_info.py) to locate saved output for
 a displayed directive. The renderer supplies the current body's [SHA-256
 digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha256) as well
-as its source, project, line position, and public lookup value. It joins the
+as its source, project, and line position. It joins the
 body lines, appends a trailing newline, and encodes the result as UTF-8. The
 stored block text must produce the same digest.
-[Lookup](frontend/python/rst_code_example_pipeline/ARCHITECTURE.md#finding-a-record-for-a-source-location)
+[Lookup](frontend/python/rst_code_example_pipeline/src/rst_code_example_pipeline/identities.py)
 requires the saved block's `text` field to contain a string, encodes that
 string as UTF-8, and recomputes its digest before accepting a unique record.
+The renderer reads the complete-example MD5 from that record for the printed
+reference; it does not derive this reference from the displayed body alone.
 The renderer uses this lookup for LaTeX and EPUB output. For HTML, it uses it
 when the `.. code::` directive includes
 [`no_button`](frontend/sphinx/widget_extension.py), an argument that
