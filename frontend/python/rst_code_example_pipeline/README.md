@@ -195,11 +195,21 @@ settings. The public reference is scoped by the project location.
 For example, two blocks can display the same `print_message.adb` while an
 earlier `message.ads` supplies `"First"` for one and `"Second"` for the other.
 Their complete examples differ, so extraction gives them different MD5
-directories. The `text_hash_short` field in each
+directories. The `accumulated_text_hash_short` field in each
 [CodeBlock description](src/rst_code_example_pipeline/blocks.py) stores its
 full public MD5, despite the field's name. Documentation consumers can print
 that saved reference beside the example so readers can find the exact
 matching directory in a downloadable archive.
+
+The local `text_hash` and `text_hash_short` fields describe only the block's
+own text, so both remain equal for these two displayed clients. Extraction
+also records `accumulated_text_hash`, the
+[SHA-512 digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha512)
+of the same complete inputs used for the accumulated MD5. Internal comparisons
+use the full accumulated SHA-512; the MD5 names the download directory and is
+the reference shown to readers. Both accumulated
+fields remain `None` on a newly parsed block until extraction prepares the
+complete example; they are not inferred from its local text digests.
 
 Filenames are sorted before hashing. Their UTF-8 names and exact contents
 are encoded with explicit byte lengths, so neither enumeration order nor
@@ -222,8 +232,8 @@ checking results.
 Consumers displaying saved output can use
 [find_block_directory()](src/rst_code_example_pipeline/identities.py) to
 locate an example by source document, project, and line range. Pass `None`
-for `text_hash_short` when its public reference is unknown, then read that
-value from the matching `block_info.json`. Hashing only the displayed body
+for `accumulated_text_hash_short` when its public reference is unknown, then
+read that value from the matching `block_info.json`. Hashing only the displayed body
 cannot reproduce a reference that includes earlier dependencies.
 
 Supply the optional `text_sha256` argument with the
@@ -232,6 +242,12 @@ of the current UTF-8 block text, including its trailing newline, to require
 the saved text to match. Lookup recomputes this digest from the saved `text`
 field. It returns a directory only when exactly one record matches; no match
 or several matches produce `None`.
+
+Lookup also reads the saved example's source and configuration files and
+compares their accumulated SHA-512 with `accumulated_text_hash`. Missing
+inputs or a digest mismatch make that record unavailable. A matching MD5
+directory name alone is insufficient. Both accumulated fields must be present;
+refresh extraction when saved records do not provide them.
 
 Refresh extraction and checking after editing examples. Matching the block's
 own body does not establish that earlier declarations, tools, or checking

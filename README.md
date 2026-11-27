@@ -306,8 +306,13 @@ stored block text must produce the same digest.
 [Lookup](frontend/python/rst_code_example_pipeline/src/rst_code_example_pipeline/identities.py)
 requires the saved block's `text` field to contain a string, encodes that
 string as UTF-8, and recomputes its digest before accepting a unique record.
-The renderer reads the complete-example MD5 from that record for the printed
-reference; it does not derive this reference from the displayed body alone.
+It also checks the saved complete inputs against their accumulated
+[SHA-512 digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha512),
+`accumulated_text_hash`.
+The renderer reads `accumulated_text_hash_short`, the complete-example MD5,
+from that record for the printed reference. The local `text_hash` and
+`text_hash_short` describe only the displayed body and cannot supply this
+reference when earlier declarations contribute dependencies.
 The renderer uses this lookup for LaTeX and EPUB output. For HTML, it uses it
 when the `.. code::` directive includes
 [`no_button`](frontend/sphinx/widget_extension.py), an argument that
