@@ -106,7 +106,7 @@ def test_current_md5_set_controls_cleanup_and_preserves_current_evidence(
     assert set(current) == wanted
     for value, (path, block) in current.items():
         fresh_path, fresh_block = expected[value]
-        assert path.parent.name == block.text_hash_short == fresh_block.text_hash_short
+        assert path.parent.name == block.accumulated_text_hash_short == fresh_block.accumulated_text_hash_short
         assert len(path.parent.name) == 32
         assert path.relative_to(build) == fresh_path.relative_to(fresh)
         assert (path.parent / "main.c").read_bytes() == (fresh_path.parent / "main.c").read_bytes()
@@ -263,7 +263,7 @@ def test_cli_cleanup_uses_public_md5_and_source_project_instead_of_diagnostic_li
         value["line_start"] += 100
         value["line_end"] += 100
     else:
-        value["text_hash_short"] = "b" * 32
+        value["accumulated_text_hash_short"] = "b" * 32
     old_path.write_text(json.dumps(value))
     (old_path.parent / "run.log").write_text("existing owner evidence")
     saved = all_bytes(old_path.parent)
@@ -275,7 +275,7 @@ def test_cli_cleanup_uses_public_md5_and_source_project_instead_of_diagnostic_li
         assert not old_path.parent.exists()
     else:
         assert all_bytes(old_path.parent) == saved
-    assert any(block.text_hash_short != old.text_hash_short and "return 21;" in block.text
+    assert any(block.accumulated_text_hash_short != old.accumulated_text_hash_short and "return 21;" in block.text
                for _, block in records(build))
 
 

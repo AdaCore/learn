@@ -90,7 +90,7 @@ class TestCodeBlockInfoBodyIdentity(BodyLookupWorkspace):
         old = block(self.source, body())
         new = block(self.source, body(status=1))
         first = write_record(self.root, old)
-        new.text_hash_short = "b" * 32
+        new.accumulated_text_hash_short = "b" * 32
         second = write_record(self.root, new)
         old_output, new_output = "old output", "new output"
         (first / RUN_LOG).write_text(old_output)
@@ -106,7 +106,7 @@ class TestCodeBlockInfoBodyIdentity(BodyLookupWorkspace):
         )
 
         duplicate = copy.deepcopy(old)
-        duplicate.text_hash_short = "c" * 32
+        duplicate.accumulated_text_hash_short = "c" * 32
         write_record(self.root, duplicate)
 
         self.assertEqual(
@@ -142,8 +142,8 @@ class TestActualStaticCollisionRendering(unittest.TestCase):
         )
         self.assertNotIn(REUSE_NOTICE, checked.checked.stdout)
         self.assertEqual(checked.block.text_hash, LONG_HASH)
-        self.assertNotEqual(checked.block.text_hash_short, SHORT_HASH)
-        self.assertEqual(checked.metadata.parent.name, checked.block.text_hash_short)
+        self.assertNotEqual(checked.block.accumulated_text_hash_short, SHORT_HASH)
+        self.assertEqual(checked.metadata.parent.name, checked.block.accumulated_text_hash_short)
         self.assertIs(checked.result["status_ok"], expected_status == 0)
         self.assertIs(
             checked.result["checks"]["RUN"]["status_ok"], expected_status == 0
@@ -175,7 +175,7 @@ class TestActualStaticCollisionRendering(unittest.TestCase):
 
         self.assert_fresh_check(case.new, 1, SECOND_OUTPUT)
         self.assertNotEqual(case.new.metadata, case.old.metadata)
-        self.assertNotEqual(case.new.block.text_hash_short, case.old.block.text_hash_short)
+        self.assertNotEqual(case.new.block.accumulated_text_hash_short, case.old.block.accumulated_text_hash_short)
         self.assertEqual(
             (case.new.block.line_start, case.new.block.line_end),
             (case.old.block.line_start, case.old.block.line_end),

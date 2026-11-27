@@ -38,6 +38,8 @@ def _write_block_record(block, directory) -> str:
     own copy of the name.
     """
     directory.mkdir(parents=True, exist_ok=True)
+    block.accumulated_text_hash_short = "a" * 32
+    block.accumulated_text_hash = "a" * 128
     original_cwd = os.getcwd()
     os.chdir(str(directory))
     try:

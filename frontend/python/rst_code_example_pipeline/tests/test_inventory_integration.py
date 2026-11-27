@@ -1041,7 +1041,8 @@ class TestRetainedOwnershipLifetime:
                 "project",
                 "line_start",
                 "line_end",
-                "text_hash_short",
+                "accumulated_text_hash",
+                "accumulated_text_hash_short",
             }
             assert _bytes(obsolete.parent) == original_bytes
 

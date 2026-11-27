@@ -25,7 +25,8 @@
                         "buttons": [
                             "run"
                         ],
-                        "text_hash_short": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                        "accumulated_text_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "accumulated_text_hash_short": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                     },
                     "files": {
                         "main.c": "2ad75d95660563887d8d3f1d0ae1dcf18c2379cbd83a5c72f5ab276351ee6949",

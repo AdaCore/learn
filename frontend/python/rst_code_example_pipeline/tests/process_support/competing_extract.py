@@ -4,6 +4,7 @@ from contextlib import redirect_stdout
 import errno
 import io
 import json
+import hashlib
 import os
 from pathlib import Path
 import sys
@@ -23,7 +24,8 @@ def main():
     os.chdir(build)
     if len(sys.argv) > 3:
         extract_projects.hashlib = SimpleNamespace(
-            md5=lambda data: SimpleNamespace(hexdigest=lambda: "e" * 32)
+            md5=lambda data: SimpleNamespace(hexdigest=lambda: "e" * 32),
+            sha512=hashlib.sha512,
         )
     original = execution.fcntl.flock
 

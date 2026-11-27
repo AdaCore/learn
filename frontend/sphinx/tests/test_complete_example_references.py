@@ -32,8 +32,13 @@ class TestCompleteExampleReferences(unittest.TestCase):
             json.loads(p.read_text())
             for p in self.build.rglob(constants.BLOCK_INFO_FILENAME)
         ]
-        self.references = {m["text_hash_short"] for m in self.metadata}
+        self.references = {m["accumulated_text_hash_short"] for m in self.metadata}
         self.assertEqual(len(self.references), 4)
+        clients = [m for m in self.metadata if not m["no_check"]]
+        self.assertEqual(len(clients), 2)
+        self.assertEqual(clients[0]["text_hash"], clients[1]["text_hash"])
+        self.assertEqual(clients[0]["text_hash_short"], clients[1]["text_hash_short"])
+        self.assertNotEqual(clients[0]["accumulated_text_hash"], clients[1]["accumulated_text_hash"])
 
     def render(self, builder):
         output = self.root / ("site-" + builder)
@@ -62,6 +67,9 @@ class TestCompleteExampleReferences(unittest.TestCase):
         for reference in self.references:
             self.assertIn(reference, page)
             self.assertIn(reference, tex)
+        for local in {m["text_hash_short"] for m in self.metadata} - self.references:
+            self.assertNotIn(local, page)
+            self.assertNotIn(local, tex)
         for internal_name in ("occurrence_id", "source_index", "project_sha256"):
             self.assertNotIn(internal_name, page)
             self.assertNotIn(internal_name, tex)
@@ -88,12 +96,14 @@ class TestCompleteExampleReferences(unittest.TestCase):
                 )
             )
             for metadata in self.metadata:
-                reference = metadata["text_hash_short"]
+                reference = metadata["accumulated_text_hash_short"]
                 prefix = "projects/Rendered/" + reference + "/"
                 saved = json.loads(
                     examples.read(prefix + constants.BLOCK_INFO_FILENAME)
                 )
-                self.assertEqual(saved["text_hash_short"], reference)
+                self.assertEqual(saved["accumulated_text_hash_short"], reference)
+                for field in ("text_hash", "text_hash_short", "accumulated_text_hash"):
+                    self.assertEqual(saved[field], metadata[field])
                 self.assertNotIn("occurrence_id", saved)
                 self.assertNotIn("source_index", saved)
                 for name in metadata["effective_sources"]:
@@ -104,7 +114,7 @@ class TestCompleteExampleReferences(unittest.TestCase):
             clients = [m for m in self.metadata if not m["no_check"]]
             clients.sort(key=lambda m: m["line_start"])
             for metadata, message in zip(clients, [b"First", b"Second"]):
-                prefix = "projects/Rendered/" + metadata["text_hash_short"] + "/"
+                prefix = "projects/Rendered/" + metadata["accumulated_text_hash_short"] + "/"
                 self.assertIn(message, examples.read(prefix + "message.h"))
 
     def test_pdf_contains_the_saved_public_references(self):
@@ -116,5 +126,7 @@ class TestCompleteExampleReferences(unittest.TestCase):
         self.assertEqual(text.returncode, 0, text.stdout + text.stderr)
         for reference in self.references:
             self.assertIn(reference, text.stdout)
+        for local in {m["text_hash_short"] for m in self.metadata} - self.references:
+            self.assertNotIn(local, text.stdout)
         self.assertNotIn("occurrence_id", text.stdout)
         self.assertNotIn("source_index", text.stdout)

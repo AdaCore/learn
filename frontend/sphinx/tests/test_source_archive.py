@@ -95,8 +95,8 @@ class TestSourceArchive(unittest.TestCase):
             metadata_name = metadata[0].relative_to(self.build).as_posix()
             self.assertIn(metadata_name, names)
             saved = json.loads(archive.read(metadata_name))
-            self.assertEqual(Path(metadata_name).parent.name, saved["text_hash_short"])
-            self.assertEqual(len(saved["text_hash_short"]), 32)
+            self.assertEqual(Path(metadata_name).parent.name, saved["accumulated_text_hash_short"])
+            self.assertEqual(len(saved["accumulated_text_hash_short"]), 32)
             self.assertNotIn("occurrence_id", saved)
             self.assertNotIn("source_index", saved)
             self.assertEqual(

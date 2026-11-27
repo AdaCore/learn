@@ -82,8 +82,10 @@ class TestInventoryIdentity:
             ("line_start", 100),
             ("line_end", 120),
             ("active", False),
-            ("text_hash", "forced public hash"),
-            ("text_hash_short", "forced short hash"),
+            ("text_hash", "forced local hash"),
+            ("text_hash_short", "forced local short hash"),
+            ("accumulated_text_hash", "forced accumulated hash"),
+            ("accumulated_text_hash_short", "forced accumulated short hash"),
             ("extraction", {"key": "changed provenance"}),
         ],
     )
@@ -147,14 +149,14 @@ class TestInventoryIdentity:
     def test_same_occurrence_changed_content_changes_project_identity(self, tmp_path):
         store, source, reference, path, block = _stored(tmp_path)
         original = copy.deepcopy(store.sources[str(source)])
-        public_md5 = block.text_hash_short
+        public_md5 = block.accumulated_text_hash_short
 
         (path.parent / SOURCE_NAME).write_text("int main(void) { return 1; }\n")
         store.replace_source(str(source), _sha(source.read_bytes()), [reference], True)
 
         current = store.sources[str(source)]
 
-        assert current["records"][reference]["block"]["text_hash_short"] == public_md5
+        assert current["records"][reference]["block"]["accumulated_text_hash_short"] == public_md5
         assert (
             current["records"][reference]["fingerprint"]
             != original["records"][reference]["fingerprint"]
@@ -205,6 +207,18 @@ class TestInventorySchema:
                 ("__SOURCE__", "records", SCHEMA_REFERENCE, "block", "occurrence_id"),
                 "a" * 64,
                 id="removed-identity",
+            ),
+            pytest.param(
+                ("__SOURCE__", "records", SCHEMA_REFERENCE, "block", "accumulated_text_hash"),
+                None, id="missing-complete-digest",
+            ),
+            pytest.param(
+                ("__SOURCE__", "records", SCHEMA_REFERENCE, "block", "accumulated_text_hash"),
+                "a" * 127, id="short-complete-digest",
+            ),
+            pytest.param(
+                ("__SOURCE__", "records", SCHEMA_REFERENCE, "block", "accumulated_text_hash_short"),
+                None, id="missing-public-digest",
             ),
             pytest.param(
                 ("__SOURCE__", "records", SCHEMA_REFERENCE, "metadata_sha256"),
@@ -496,7 +510,7 @@ class TestInventoryOwnership:
         assert {p: p.read_bytes() for p in before} == before
 
     @pytest.mark.parametrize(
-        "foreign", ["source", "project", "public_hash"]
+        "foreign", ["source", "project", "public_hash", "complete_hash"]
     )
     def test_cleanup_never_deletes_reassigned_foreign_owner(self, tmp_path, foreign):
         store, source, _, path, block = _stored(
@@ -506,8 +520,10 @@ class TestInventoryOwnership:
             block.rst_file = str(tmp_path / "foreign.rst")
         elif foreign == "project":
             block.project = "Foreign"
+        elif foreign == "complete_hash":
+            block.accumulated_text_hash = "b" * 128
         elif foreign == "public_hash":
-            block.text_hash_short = "b" * 32
+            block.accumulated_text_hash_short = "b" * 32
         else:
             block.line_start += 1
 
@@ -985,7 +1001,8 @@ class TestRetainedOwnership:
                 "project": PROJECT_NAME,
                 "line_start": 4,
                 "line_end": 10,
-                "text_hash_short": block.text_hash_short,
+                "accumulated_text_hash": block.accumulated_text_hash,
+                "accumulated_text_hash_short": block.accumulated_text_hash_short,
             }
         }
         evidence = {p: p.read_bytes() for p in path.parent.iterdir() if p.is_file()}
@@ -1111,7 +1128,7 @@ class TestRetainedOwnership:
             inventory.validate_sources(sources)
 
     @pytest.mark.parametrize(
-        "foreign", ["source", "project", "public_hash"]
+        "foreign", ["source", "project", "public_hash", "complete_hash"]
     )
     def test_retained_ownership_cannot_delete_a_reassigned_foreign_record(
         self, tmp_path, foreign
@@ -1124,8 +1141,10 @@ class TestRetainedOwnership:
             block.rst_file = str(tmp_path / "foreign.rst")
         elif foreign == "project":
             block.project = "Foreign"
+        elif foreign == "complete_hash":
+            block.accumulated_text_hash = "b" * 128
         elif foreign == "public_hash":
-            block.text_hash_short = "b" * 32
+            block.accumulated_text_hash_short = "b" * 32
         else:
             block.line_start += 1
 
@@ -1158,7 +1177,8 @@ class TestRetainedOwnership:
             "project",
             "line_start",
             "line_end",
-            "text_hash_short",
+            "accumulated_text_hash",
+            "accumulated_text_hash_short",
         }
         assert set(selected_sources[str(source)]["records"]) == {selected}
         assert "retained_records" not in selected_sources[str(source)]

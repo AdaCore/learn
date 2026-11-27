@@ -544,7 +544,8 @@ class TestCheckingASingleBlock:
             "{}".format(checked.stdout)
 
         current = json.loads(edited[0].read_text())
-        original_result["text_hash_short"] = current["text_hash_short"]
+        for field in ("text_hash", "text_hash_short", "accumulated_text_hash", "accumulated_text_hash_short"):
+            original_result[field] = current[field]
         for name, contents in original_logs.items():
             (edited[0].parent / name).write_bytes(contents)
         replace_saved_result(edited[0], original_result)

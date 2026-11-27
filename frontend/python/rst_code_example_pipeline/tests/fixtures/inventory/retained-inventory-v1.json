@@ -11,7 +11,8 @@
                     "project": "Example",
                     "line_start": 4,
                     "line_end": 10,
-                    "text_hash_short": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    "accumulated_text_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "accumulated_text_hash_short": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 }
             }
         }

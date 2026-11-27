@@ -84,7 +84,7 @@ class TestIndependentBodyLookup:
         assert loaded is not None
         assert loaded.text == old
         assert loaded.extraction == block.extraction
-        assert (loaded.text_hash_short, loaded.text_hash) == (SHORT_HASH, LONG_HASH)
+        assert (loaded.accumulated_text_hash_short, loaded.text_hash) == (SHORT_HASH, LONG_HASH)
         assert _sha(old) != _sha(new)
         assert isinstance(block.project, str)
         assert block.project == PROJECT_NAME
@@ -106,9 +106,9 @@ class TestIndependentBodyLookup:
         new = _block(source, old.text.replace("return 0", "return 1"))
 
         assert old.text_hash == new.text_hash == LONG_HASH
-        assert old.text_hash_short == new.text_hash_short == SHORT_HASH
+        assert old.accumulated_text_hash_short == new.accumulated_text_hash_short == SHORT_HASH
 
-        new.text_hash_short = "b" * 32
+        new.accumulated_text_hash_short = "b" * 32
         first, second = _write(root, old), _write(root, new)
         args = (root, PROJECT_NAME, str(source), 5, None)
 
@@ -121,7 +121,7 @@ class TestIndependentBodyLookup:
         )
 
         duplicate = copy.deepcopy(old)
-        duplicate.text_hash_short = "c" * 32
+        duplicate.accumulated_text_hash_short = "c" * 32
         _write(root, duplicate)
 
         assert (
@@ -191,8 +191,8 @@ class TestIndependentContributionIdentity:
         new = copy.deepcopy(old)
         new.text = old.text.replace("VALUE 1", "VALUE 2")
 
-        assert (old.text_hash_short, old.text_hash) == (
-            new.text_hash_short,
+        assert (old.accumulated_text_hash_short, old.text_hash) == (
+            new.accumulated_text_hash_short,
             new.text_hash,
         )
         assert _sha(old.text) != _sha(new.text)
@@ -289,8 +289,8 @@ class TestInstalledCollisionHistories:
         first = stages[0]
         for stage in stages:
             assert stage.block.text_hash == LONG_HASH
-            assert stage.block.text_hash_short != SHORT_HASH
-            assert stage.path.parent.name == stage.block.text_hash_short
+            assert stage.block.accumulated_text_hash_short != SHORT_HASH
+            assert stage.path.parent.name == stage.block.accumulated_text_hash_short
             assert "source_index" not in stage.record
             assert stage.marker in stage.source
             assert stage.block.extraction is not None
@@ -298,7 +298,7 @@ class TestInstalledCollisionHistories:
             assert stage.record["check"]["timestamp"] == stage.raw["timestamp"]
 
         assert len({stage.path for stage in stages}) == len(stages)
-        assert len({stage.block.text_hash_short for stage in stages}) == len(stages)
+        assert len({stage.block.accumulated_text_hash_short for stage in stages}) == len(stages)
         assert len({stage.block.extraction["key"] for stage in stages}) == len(stages)
         assert len({stage.record["fingerprint"] for stage in stages}) == len(stages)
         assert len({stage.raw["fingerprint"] for stage in stages}) == len(stages)
@@ -350,8 +350,8 @@ class TestInstalledCollisionHistories:
             reference = path.relative_to(build).as_posix()
 
             assert block.text_hash == LONG_HASH
-            assert path.parent.name == block.text_hash_short
-            assert block.text_hash_short != SHORT_HASH
+            assert path.parent.name == block.accumulated_text_hash_short
+            assert block.accumulated_text_hash_short != SHORT_HASH
             assert (path.parent / VALUES_NAME).read_text() == "#define VALUE " + str(
                 value
             )
@@ -379,7 +379,7 @@ class TestInstalledCollisionHistories:
 
             current = ContextIdentity(
                 path,
-                block.text_hash_short,
+                block.accumulated_text_hash_short,
                 block.text,
                 block.extraction["key"],
                 block.effective_sources,
@@ -423,13 +423,13 @@ class TestInstalledCollisionHistories:
 
             assert len(counter.read_text().splitlines()) == calls_before + 1
             assert block.text_hash == LONG_HASH
-            assert path.parent.name == block.text_hash_short
-            assert block.text_hash_short != SHORT_HASH
+            assert path.parent.name == block.accumulated_text_hash_short
+            assert block.accumulated_text_hash_short != SHORT_HASH
             assert marker in (path.parent / ADA_NAME).read_text()
             assert block.extraction is not None
 
             current = ChoppedIdentity(
-                path, block.text_hash_short, block.extraction["key"]
+                path, block.accumulated_text_hash_short, block.extraction["key"]
             )
 
             if previous is not None:

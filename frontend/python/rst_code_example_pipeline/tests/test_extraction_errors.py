@@ -378,6 +378,8 @@ class TestOccurrenceRemovalOwnership:
         failed = inputs.parsed_blocks(lesson)[0]
         foreign = inputs.parsed_blocks(other)[0]
         assert failed.text_hash_short == foreign.text_hash_short
+        failed.accumulated_text_hash_short = foreign.accumulated_text_hash_short = "a" * 32
+        failed.accumulated_text_hash = foreign.accumulated_text_hash = "a" * 128
         project = tmp_path / "projects" / PROJECT_NAME
         owned_directory = project / "owned"
         foreign_directory = project / "foreign"
@@ -496,7 +498,7 @@ class TestRetainedFailedOccurrences:
                 old_block.project,
                 str(lesson),
                 old_block.line_start + 1,
-                old_block.text_hash_short,
+                old_block.accumulated_text_hash_short,
             )
             == (None if legacy else failed_path.parent)
         )

@@ -8,7 +8,8 @@ from pathlib import Path
 import shutil
 import sys
 
-from rst_code_example_pipeline import blocks, catalog, constants
+from rst_code_example_pipeline import blocks, catalog, constants, identities
+from rst_code_example_pipeline.chop import manual_chop
 
 from .pipeline_support import run_command
 
@@ -57,14 +58,23 @@ def block(source, text):
         classes=["c-run"],
         manual_chop=True,
         buttons=["no"],
+        accumulated_text_hash_short=SHORT_HASH,
+        accumulated_text_hash=LONG_HASH,
         text_hash_short=SHORT_HASH,
         text_hash=LONG_HASH,
     )
 
 
 def write_record(build, current, suffix=""):
-    directory = build / "projects" / current.project / (current.text_hash_short + suffix)
+    directory = build / "projects" / current.project / (current.accumulated_text_hash_short + suffix)
     directory.mkdir(parents=True, exist_ok=True)
+    sources = manual_chop(current.text.splitlines())
+    current.source_files = [source.basename for source in sources]
+    for source in sources:
+        (directory / source.basename).write_text(source.content)
+    current.accumulated_text_hash = hashlib.sha512(
+        identities.example_bytes(directory, current, current.source_files)
+    ).hexdigest()
     current.to_json_file(str(directory / constants.BLOCK_INFO_FILENAME))
     return directory
 

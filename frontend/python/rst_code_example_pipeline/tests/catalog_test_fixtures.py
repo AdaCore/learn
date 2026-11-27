@@ -48,6 +48,8 @@ def _evidence(block, status=True, timestamp=123.5) -> dict[str, Any]:
     value.update(
         text_hash=block.text_hash,
         text_hash_short=block.text_hash_short,
+        accumulated_text_hash=block.accumulated_text_hash,
+        accumulated_text_hash_short=block.accumulated_text_hash_short,
         status_ok=status,
         timestamp=timestamp,
     )

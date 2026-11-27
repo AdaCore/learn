@@ -10,7 +10,7 @@ import subprocess
 import sys
 from types import SimpleNamespace
 
-from rst_code_example_pipeline import constants, inventory
+from rst_code_example_pipeline import blocks, constants, inventory
 from rst_code_example_pipeline.checks import BlockCheck
 
 WRAPPER = Path(__file__).with_name("compile_blocks.py")
@@ -168,6 +168,10 @@ def assert_actual_check(path, *, succeeded, output=None):
 
     assert checked is not None
     assert checked.status_ok is succeeded
+    metadata = blocks.CodeBlock.from_json_file(str(path))
+    assert metadata is not None
+    for name in ("text_hash", "text_hash_short", "accumulated_text_hash", "accumulated_text_hash_short"):
+        assert getattr(checked, name) == getattr(metadata, name)
 
     if output is not None:
         assert output in (path.parent / RUN_LOG_NAME).read_text()

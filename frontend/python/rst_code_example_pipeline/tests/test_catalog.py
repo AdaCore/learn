@@ -307,6 +307,8 @@ class TestCanonicalEvidence:
             pytest.param((), [], id="mapping"),
             pytest.param(("text_hash",), 4, id="text"),
             pytest.param(("text_hash_short",), None, id="short"),
+            pytest.param(("accumulated_text_hash",), 4, id="accumulated-text"),
+            pytest.param(("accumulated_text_hash_short",), [], id="accumulated-short"),
             pytest.param(("status_ok",), 1, id="status"),
             pytest.param(("timestamp",), True, id="boolean-time"),
             pytest.param(("timestamp",), -1, id="negative-time"),

@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import json
+import shutil
 
 import pytest
 
@@ -79,7 +80,8 @@ def test_locations_and_state_are_excluded(tmp_path):
     other.line_end += 30
     other.active = False
     other.extraction = {"key": "private provenance"}
-    other.text_hash = other.text_hash_short = "irrelevant"
+    other.text_hash = other.text_hash_short = "irrelevant local hashes"
+    other.accumulated_text_hash = other.accumulated_text_hash_short = "irrelevant accumulated hashes"
     other.classes.reverse()
     other.buttons.reverse()
     assert identities.example_bytes(
@@ -111,9 +113,21 @@ def test_dependencies_get_distinct_md5_directories_and_lookup(tmp_path, monkeypa
     clients = [(p, b) for p, b in records(build) if b.run_it]
     assert len(clients) == 2
     assert clients[0][1].text == clients[1][1].text
-    assert clients[0][1].text_hash_short != clients[1][1].text_hash_short
+    assert clients[0][1].text_hash == clients[1][1].text_hash
+    assert clients[0][1].text_hash_short == clients[1][1].text_hash_short
+    assert clients[0][1].accumulated_text_hash != clients[1][1].accumulated_text_hash
+    assert clients[0][1].accumulated_text_hash_short != clients[1][1].accumulated_text_hash_short
     for path, saved in clients:
-        assert path.parent.name == saved.text_hash_short
+        encoded = identities.example_bytes(
+            path.parent, saved,
+            [entry.name for entry in path.parent.iterdir()
+             if entry.is_file() and entry.name != path.name],
+        )
+        assert saved.text_hash == hashlib.sha512(saved.text.encode()).hexdigest()
+        assert saved.text_hash_short == hashlib.md5(saved.text.encode()).hexdigest()
+        assert saved.accumulated_text_hash == hashlib.sha512(encoded).hexdigest()
+        assert saved.accumulated_text_hash_short == hashlib.md5(encoded).hexdigest()
+        assert path.parent.name == saved.accumulated_text_hash_short
         assert len(path.parent.name) == 32
         assert "occurrence_id" not in json.loads(path.read_text())
         assert "source_index" not in json.loads(path.read_text())
@@ -202,7 +216,7 @@ def test_reprocessing_and_prose_shifts_keep_evidence(tmp_path, monkeypatch):
         assert extract(source, build, monkeypatch) is False
         current_path, current = records(build)[0]
         assert current_path == path
-        assert current.text_hash_short == original.text_hash_short
+        assert current.accumulated_text_hash_short == original.accumulated_text_hash_short
         assert evidence.read_text() == "previous checking evidence\n"
         stored = Inventory(build).sources[str(source)]["records"][
             path.relative_to(build).as_posix()
@@ -233,6 +247,37 @@ def test_damage_is_repaired_and_evidence_removed(tmp_path, monkeypatch, damage):
     assert not (path.parent / "extra.c").exists()
 
 
+@pytest.mark.parametrize("damage", ["missing-dependency", "wrong-strong-hash"])
+def test_unverified_physical_orphan_is_preserved_without_inventory_adoption(
+    tmp_path, monkeypatch, damage
+):
+    source, build = tmp_path / "lesson.rst", tmp_path / "build"
+    source.write_text(context_source(values=(1,)))
+    assert extract(source, build, monkeypatch) is False
+    path, original = next((p, b) for p, b in records(build) if b.run_it)
+    orphan = path.parent.parent / ("a" * 32)
+    assert not orphan.exists()
+    shutil.copytree(path.parent, orphan)
+    metadata = orphan / "block_info.json"
+    data = json.loads(metadata.read_text())
+    data["accumulated_text_hash_short"] = orphan.name
+    if damage == "missing-dependency":
+        assert "values.h" in data["effective_sources"]
+        (orphan / "values.h").unlink()
+    else:
+        data["accumulated_text_hash"] = "0" * 128
+        assert data["accumulated_text_hash"] != original.accumulated_text_hash
+    metadata.write_text(json.dumps(data))
+    before = {p.relative_to(orphan): p.read_bytes() for p in orphan.rglob("*") if p.is_file()}
+
+    assert extract(source, build, monkeypatch) is False
+    assert {p.relative_to(orphan): p.read_bytes() for p in orphan.rglob("*") if p.is_file()} == before
+    entry = Inventory(build).sources[str(source)]
+    reference = metadata.relative_to(build).as_posix()
+    assert reference not in entry["records"]
+    assert reference not in entry.get("retained_records", {})
+
+
 @pytest.mark.parametrize("separate_documents", [False, True])
 def test_forced_md5_collision_preserves_existing_files_and_catalog_ownership(
     tmp_path, monkeypatch, capsys, separate_documents
@@ -243,7 +288,10 @@ def test_forced_md5_collision_preserves_existing_files_and_catalog_ownership(
     monkeypatch.setattr(
         extract_projects,
         "hashlib",
-        SimpleNamespace(md5=lambda data: SimpleNamespace(hexdigest=lambda: public)),
+        SimpleNamespace(
+            md5=lambda data: SimpleNamespace(hexdigest=lambda: public),
+            sha512=hashlib.sha512,
+        ),
     )
     source, build = tmp_path / "lesson.rst", tmp_path / "build"
     source.write_text(section(simple_program()))
@@ -331,7 +379,7 @@ def test_targeted_dependency_edit_replaces_only_selected_old_directory(
     path, new = next(
         (p, b) for p, b in records(build) if b.run_it and b.line_start == old.line_start
     )
-    assert path.parent.name == new.text_hash_short != old.text_hash_short
+    assert path.parent.name == new.accumulated_text_hash_short != old.accumulated_text_hash_short
     assert (
         identities.find_block_directory(
             build,
@@ -376,7 +424,7 @@ def test_inserting_a_block_does_not_reassign_unselected_output(tmp_path, monkeyp
     assert extract(source, build, monkeypatch) is False
     before = {}
     for path, saved in records(build):
-        (path.parent / "run.log").write_text(f"checked {saved.text_hash_short}\n")
+        (path.parent / "run.log").write_text(f"checked {saved.accumulated_text_hash_short}\n")
         before[path] = {
             item.name: item.read_bytes() for item in path.parent.iterdir()
             if item.is_file() and item.name != "block_info.json"
@@ -414,7 +462,7 @@ def test_generated_configuration_enters_the_extraction_reference(
     assert extract(source, build, monkeypatch) is False
     current_path, current = records(build)[0]
     assert current.text == before.text
-    assert current.text_hash_short != before.text_hash_short
+    assert current.accumulated_text_hash_short != before.accumulated_text_hash_short
     assert current_path != path
     assert not path.exists()
 
@@ -623,7 +671,10 @@ def test_selected_md5_collision_with_a_later_block_preserves_saved_example(
     monkeypatch.setattr(
         extract_projects,
         "hashlib",
-        SimpleNamespace(md5=lambda data: SimpleNamespace(hexdigest=lambda: public)),
+        SimpleNamespace(
+            md5=lambda data: SimpleNamespace(hexdigest=lambda: public),
+            sha512=hashlib.sha512,
+        ),
     )
     source, build = tmp_path / "lesson.rst", tmp_path / "build"
     first = section(simple_program())
@@ -716,7 +767,7 @@ def test_refresh_of_current_unselected_metadata_handles_io_failures(
     prepared.line_start += 20
     prepared.line_end += 20
     encoded = identities.example_bytes(path.parent, saved, list(saved.effective_sources))
-    examples = {saved.text_hash_short: (prepared, encoded)}
+    examples = {saved.accumulated_text_hash_short: (prepared, encoded)}
     if failure == "corrupt-metadata":
         path.write_text("{")
         before["block_info.json"] = path.read_bytes()

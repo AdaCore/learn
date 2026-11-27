@@ -117,9 +117,13 @@ class TestOccurrenceLookup:
     @pytest.fixture
     def sample(self, tmp_path):
         source = tmp_path / "content" / LESSON_NAME
-        block = _block(source)
+        block = _block(
+            source,
+            accumulated_text_hash="a" * 128,
+            accumulated_text_hash_short="a" * 32,
+        )
         root = tmp_path / BUILD_DIRECTORY
-        directory = root / PROJECTS_DIRECTORY / block.project / block.text_hash_short
+        directory = root / PROJECTS_DIRECTORY / block.project / block.accumulated_text_hash_short
         _write_record(directory, block)
         return root, source, block, directory
 
@@ -127,25 +131,25 @@ class TestOccurrenceLookup:
         root, source, block, directory = sample
         second = copy.deepcopy(block)
         second.line_start, second.line_end = 20, 25
-        second.text_hash_short = "b" * 32
-        secondary = directory.with_name(second.text_hash_short)
+        second.accumulated_text_hash_short = "b" * 32
+        secondary = directory.with_name(second.accumulated_text_hash_short)
         _write_record(secondary, second)
 
         assert (
             identities.find_block_directory(
-                root, PROJECT_NAME, str(source), 4, block.text_hash_short
+                root, PROJECT_NAME, str(source), 4, block.accumulated_text_hash_short
             )
             == directory
         )
         assert (
             identities.find_block_directory(
-                root, PROJECT_NAME, str(source), 24, second.text_hash_short
+                root, PROJECT_NAME, str(source), 24, second.accumulated_text_hash_short
             )
             == secondary
         )
         assert (
             identities.find_block_directory(
-                root, PROJECT_NAME, str(source), 25, second.text_hash_short
+                root, PROJECT_NAME, str(source), 25, second.accumulated_text_hash_short
             )
             is None
         )
@@ -162,7 +166,7 @@ class TestOccurrenceLookup:
         directory.rename(destination)
         assert identities.find_block_directory(
             root, PROJECT_NAME, str(source), 5,
-            block.text_hash_short if known_reference else None,
+            block.accumulated_text_hash_short if known_reference else None,
         ) is None
 
     @pytest.mark.parametrize(
@@ -171,7 +175,7 @@ class TestOccurrenceLookup:
     def test_wrong_identity_never_falls_back_to_legacy_record(self, sample, mismatch):
         root, source, block, _ = sample
         filename = source
-        project, text_hash, line = PROJECT_NAME, block.text_hash_short, 5
+        project, text_hash, line = PROJECT_NAME, block.accumulated_text_hash_short, 5
         if mismatch == "source":
             filename = source.with_name(OTHER_SOURCE_NAME)
         elif mismatch == "basename":
@@ -193,8 +197,8 @@ class TestOccurrenceLookup:
     def test_ambiguous_records_are_rejected(self, sample):
         root, source, block, directory = sample
         other = copy.deepcopy(block)
-        other.text_hash_short = "b" * 32
-        _write_record(directory.with_name(other.text_hash_short), other)
+        other.accumulated_text_hash_short = "b" * 32
+        _write_record(directory.with_name(other.accumulated_text_hash_short), other)
 
         assert (
             identities.find_block_directory(
@@ -202,6 +206,50 @@ class TestOccurrenceLookup:
             )
             is None
         )
+
+    @pytest.mark.parametrize("damage", ["strong-hash", "source-bytes", "missing-source", "generated-file", "extra-config"])
+    def test_saved_complete_hash_must_match_actual_named_files(self, sample, damage):
+        root, source, block, directory = sample
+        metadata = directory / constants.BLOCK_INFO_FILENAME
+        if damage == "strong-hash":
+            data = json.loads(metadata.read_text())
+            data["accumulated_text_hash"] = "b" * 128
+            metadata.write_text(json.dumps(data))
+        elif damage == "source-bytes":
+            (directory / "main.c").write_text("changed dependency or client bytes\n")
+        elif damage == "missing-source":
+            (directory / "main.c").unlink()
+        else:
+            (directory / ("main.gpr" if damage == "generated-file" else "extra.adc")).write_text("unexpected input\n")
+
+        assert identities.find_block_directory(
+            root, PROJECT_NAME, str(source), 5,
+            accumulated_text_hash_short=block.accumulated_text_hash_short,
+        ) is None
+
+    def test_checking_logs_do_not_change_complete_content_lookup(self, sample):
+        root, source, block, directory = sample
+        (directory / "run.log").write_text("actual output\n")
+        (directory / "main.o").write_bytes(b"generated object")
+        (directory / "b__main.adb").write_text("generated binder source\n")
+        (directory / "b__main.ads").write_text("generated binder declaration\n")
+
+        assert identities.find_block_directory(
+            root, PROJECT_NAME, str(source), 5,
+            accumulated_text_hash_short=block.accumulated_text_hash_short,
+        ) == directory
+
+    @pytest.mark.parametrize("field", ["accumulated_text_hash", "accumulated_text_hash_short"])
+    def test_missing_accumulated_hash_never_uses_the_local_digest(self, sample, field):
+        root, source, block, directory = sample
+        metadata = directory / constants.BLOCK_INFO_FILENAME
+        data = json.loads(metadata.read_text())
+        del data[field]
+        metadata.write_text(json.dumps(data))
+
+        assert identities.find_block_directory(
+            root, PROJECT_NAME, str(source), 5, None
+        ) is None
 
     def test_relative_legacy_source_is_anchored_at_build_directory(
         self, sample, monkeypatch
@@ -217,7 +265,7 @@ class TestOccurrenceLookup:
                 PROJECT_NAME,
                 str(Path("content") / LESSON_NAME),
                 5,
-                block.text_hash_short,
+                block.accumulated_text_hash_short,
             )
             == directory
         )
@@ -242,31 +290,37 @@ class TestOccurrenceLookup:
                 "end": "line_end",
                 "source": "rst_file",
                 "project": "project",
-                "hash": "text_hash_short",
+                "hash": "accumulated_text_hash_short",
             }[damage]
             data[field] = "wrong identity" if damage in ("project", "hash") else None
             path.write_text(json.dumps(data))
 
         assert (
             identities.find_block_directory(
-                root, PROJECT_NAME, str(source), 5, block.text_hash_short
+                root, PROJECT_NAME, str(source), 5, block.accumulated_text_hash_short
             )
             is None
         )
 
     def test_custom_root_dotted_project_and_irrelevant_entries(self, tmp_path):
-        block = _block(tmp_path / LESSON_NAME, project="One.Two")
+        block = _block(
+            tmp_path / LESSON_NAME,
+            project="One.Two",
+            accumulated_text_hash="a" * 128,
+            accumulated_text_hash_short="a" * 32,
+        )
         root = tmp_path / BUILD_DIRECTORY
-        directory = root / "custom" / "One" / "Two" / block.text_hash_short
+        assert block.accumulated_text_hash_short is not None
+        directory = root / "custom" / "One" / "Two" / block.accumulated_text_hash_short
         _write_record(directory, block)
         (directory.parent / "unrelated").mkdir()
-        (directory.parent / (block.text_hash_short + "-file")).write_text(
+        (directory.parent / (block.accumulated_text_hash_short + "-file")).write_text(
             "not a directory"
         )
 
         assert (
             identities.find_block_directory(
-                root, "One.Two", block.rst_file, 5, block.text_hash_short, "custom"
+                root, "One.Two", block.rst_file, 5, block.accumulated_text_hash_short, "custom"
             )
             == directory
         )
@@ -294,7 +348,7 @@ class TestOccurrenceLookup:
 
         assert (
             identities.find_block_directory(
-                root, PROJECT_NAME, str(source), 5, block.text_hash_short
+                root, PROJECT_NAME, str(source), 5, block.accumulated_text_hash_short
             )
             is None
         )
@@ -321,10 +375,10 @@ class TestAccumulatedOccurrences:
         first, second = clients
 
         assert first[1].text == second[1].text
-        assert first[1].text_hash_short != second[1].text_hash_short
-        assert first[0].parent.name == first[1].text_hash_short
+        assert first[1].accumulated_text_hash_short != second[1].accumulated_text_hash_short
+        assert first[0].parent.name == first[1].accumulated_text_hash_short
         assert first[0].parent != second[0].parent
-        assert second[0].parent.name == second[1].text_hash_short
+        assert second[0].parent.name == second[1].accumulated_text_hash_short
         assert first[1].effective_sources != second[1].effective_sources
 
         dependency = "values.ads" if language == "ada" else CONTEXT_HEADER_NAME
@@ -339,11 +393,15 @@ class TestAccumulatedOccurrences:
                     block.project,
                     str(source),
                     block.line_start + 1,
-                    block.text_hash_short,
+                    block.accumulated_text_hash_short,
                 )
                 == path.parent
             )
             assert check_code_block.check_block(block, str(path)) is expected_error
+            assert identities.find_block_directory(
+                build, block.project, str(source), block.line_start + 1,
+                block.accumulated_text_hash_short,
+            ) == path.parent
 
             checked = BlockCheck.from_json_file(
                 str(path.parent / constants.BLOCK_CHECKS_FILENAME)
@@ -351,6 +409,8 @@ class TestAccumulatedOccurrences:
 
             assert checked is not None and checked.status_ok is (not expected_error)
             assert checked.checks["RUN"].status_ok is (not expected_error)
+            for name in ("text_hash", "text_hash_short", "accumulated_text_hash", "accumulated_text_hash_short"):
+                assert getattr(checked, name) == getattr(block, name)
 
         assert source.read_text() == _context_source(language)
 
@@ -397,7 +457,7 @@ class TestAccumulatedOccurrences:
         moved_path, moved = _clients(build)[0]
 
         assert moved_path == path
-        assert moved.text_hash_short == block.text_hash_short
+        assert moved.accumulated_text_hash_short == block.accumulated_text_hash_short
         assert moved.line_start > block.line_start
         assert check_path.read_bytes() == saved
 
@@ -419,7 +479,7 @@ class TestAccumulatedOccurrences:
         refreshed_path, refreshed = _clients(build)[0]
 
         assert refreshed_path != path
-        assert refreshed.text_hash_short != block.text_hash_short
+        assert refreshed.accumulated_text_hash_short != block.accumulated_text_hash_short
         assert not path.parent.exists()
         assert not check_path.exists()
         assert refreshed.effective_sources != block.effective_sources
@@ -518,10 +578,11 @@ class TestAccumulatedOccurrences:
         path, block = _clients(build)[0]
         outside = tmp_path / "outside"
         obsolete = copy.deepcopy(block)
-        obsolete.text_hash_short = "a" * 32
-        _write_record(outside, obsolete)
+        obsolete.accumulated_text_hash_short = "a" * 32
+        shutil.copytree(path.parent, outside)
+        obsolete.to_json_file(str(outside / constants.BLOCK_INFO_FILENAME))
         (outside / "sentinel").write_text("keep external bytes")
-        linked = path.parent.parent / obsolete.text_hash_short
+        linked = path.parent.parent / obsolete.accumulated_text_hash_short
         linked.symlink_to(outside, target_is_directory=True)
         foreign_alias = path.parent.parent / "arbitrary-alias"
         foreign_alias.symlink_to(outside, target_is_directory=True)
@@ -658,7 +719,7 @@ class TestAccumulatedOccurrences:
         (selected,) = _records(partial)
         selected_path, selected_block = selected
 
-        assert selected_block.text_hash_short == full_block.text_hash_short
+        assert selected_block.accumulated_text_hash_short == full_block.accumulated_text_hash_short
         assert selected_path.relative_to(partial) == full_path.relative_to(full)
         assert _source_bytes(*selected) == _source_bytes(full_path, full_block)
         assert selected_block.effective_sources == full_block.effective_sources
@@ -745,7 +806,7 @@ class TestAccumulatedOccurrences:
 
         assert current_path != selected_path
         assert not selected_path.parent.exists()
-        assert current.text_hash_short != selected.text_hash_short
+        assert current.accumulated_text_hash_short != selected.accumulated_text_hash_short
         assert current.effective_sources != selected.effective_sources
         assert b"VALUE 2" in (current_path.parent / CONTEXT_HEADER_NAME).read_bytes()
 
