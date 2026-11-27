@@ -2,11 +2,11 @@
     "schema": 1,
     "sources": {
         "__SOURCE__": {
-            "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+            "source_hash": "11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111",
             "complete": true,
             "records": {
                 "projects/Example/fixture/block_info.json": {
-                    "metadata_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+                    "metadata_hash": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
                     "text_hash": "d7e4298f06a41d315f1f6b00c885bd7474e845d2dd37b6965d219a4d16376cf509b81690063db4c074fd2e1f09239839494967aea0222d79dff2bf5a9fca7a81",
                     "block": {
                         "rst_file": "__SOURCE__",
@@ -29,16 +29,16 @@
                         "accumulated_text_hash_short": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                     },
                     "files": {
-                        "main.c": "2ad75d95660563887d8d3f1d0ae1dcf18c2379cbd83a5c72f5ab276351ee6949",
-                        "example.gpr": "f36c745bba02785e243c6890b450a4ddc4b5d3a3704b83e68c044e3010da27f6",
-                        "gnat.adc": "7e8c33fa414c4d4fa74dac5ce5222ffc4837d308af4005251356e5807e7558c4"
+                        "main.c": "cc9601ed9dcf365002c4c86d4b5953b38d3f53f2861a89291d5aeca975e5b62eba91ad97611f6bd882cfd0ce72c880c81b5437300a89985e344f8364fb6e26c6",
+                        "example.gpr": "caf106d8ba85e08b686f609d7f062e24bafe14c2e4784ac82144ab564b4f0c041cc04e841798efe5dbbf0f71f5d530c432c166d1c0d7409b835474623cf3a784",
+                        "gnat.adc": "d60dcb4a7dc308f3cf8d7e343f80153d0d561f8c44e993a90998ea903dba3edd7223e03b109b12539cce3555af5d1a61b2fa10d23c0a5d232d80735b1d1142fa"
                     },
-                    "fingerprint": "1ccf0cf02a31dec9883a18d378a3635080c0f3cf0161ab566dc78c46c70c3bd6",
+                    "fingerprint": "e1cc20197d08cb04029a5fb64ab7b3f198c58c0f846aec113360ee7e2d24a122825bdf300ecf4d54de6712d4cf3c8fe0b9bb437391d34e2037917126ebd96254",
                     "check": null
                 }
             },
             "projects": {
-                "Example": "a08524edca9c12ee6eeb3372fba5e062e0aed4e202188dcfa1c908e5b4896c96"
+                "Example": "0f952e35826f4d0406bbacb481b0bace03f084e0251d2b51a8b4bfb46a403bb70b706bd5f04f5d6b3a4fcb75321a74b08fb59013aa1771cd4611c07e12c0dead"
             }
         }
     }

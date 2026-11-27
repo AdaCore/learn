@@ -110,7 +110,7 @@ def write_record(root, current, suffix="", subtree="projects"):
 
 
 def sha(text):
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return hashlib.sha512(text.encode("utf-8")).hexdigest()
 
 
 def text_hash(text):

@@ -94,7 +94,7 @@ def test_unchanged_inputs_have_repeatable_strong_identity(inputs):
     block, versions = inputs
     first = cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions)
 
-    assert first is not None and len(first) == 64
+    assert first is not None and len(first) == 128
     assert (
         cache.input_fingerprint(
             copy.deepcopy(block), DEFAULT_COLUMN_LIMIT, dict(versions)

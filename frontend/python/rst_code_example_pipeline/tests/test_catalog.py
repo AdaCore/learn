@@ -83,7 +83,7 @@ class TestCatalogExport:
             "schema": 1,
             "sources": {
                 str(source): {
-                    "sha256": None,
+                    "source_hash": None,
                     "complete": False,
                     "records": {},
                     "projects": {},
@@ -371,7 +371,7 @@ class TestCanonicalEvidence:
         record = inventory.Inventory(root).record(reference, str(source))
         entries = {
             str(source): {
-                "sha256": None,
+                "source_hash": None,
                 "complete": False,
                 "records": {reference: record},
                 "projects": inventory.project_fingerprints({reference: record}),
@@ -740,7 +740,7 @@ class TestCatalogTransactions:
         first, stale = inventory.Inventory(store.root), inventory.Inventory(store.root)
         first.sources[str(source)]["complete"] = False
         first.save()
-        stale.sources[str(source)]["sha256"] = "d" * 64
+        stale.sources[str(source)]["source_hash"] = "d" * 128
         with pytest.raises(catalog.ConflictError, match="reload"):
             stale.save()
 
@@ -748,11 +748,11 @@ class TestCatalogTransactions:
 
         assert reloaded.sources[str(source)]["complete"] is False
 
-        reloaded.sources[str(source)]["sha256"] = "d" * 64
+        reloaded.sources[str(source)]["source_hash"] = "d" * 128
         reloaded.save()
 
         assert (
-            inventory.Inventory(store.root).sources[str(source)]["sha256"] == "d" * 64
+            inventory.Inventory(store.root).sources[str(source)]["source_hash"] == "d" * 128
         )
 
     def test_failed_multisource_transaction_rolls_back_every_prior_row(
@@ -997,7 +997,7 @@ class TestRawWarmPublication:
 
 class TestFreshPublicationIdentity:
     @pytest.mark.parametrize(
-        "identity", ["legacy", "F" * 64, "f" * 63, "f" * 65, "g" * 64]
+        "identity", ["legacy", "f" * 64, "F" * 128, "f" * 127, "f" * 129, "g" * 128]
     )
     def test_fresh_invalid_fingerprint_is_rejected_before_any_committed_change(
         self, tmp_path, identity
@@ -1026,7 +1026,7 @@ class TestFreshPublicationIdentity:
             metadata.with_name(constants.BLOCK_CHECKS_FILENAME).read_bytes(),
         ) == before
 
-    @pytest.mark.parametrize("identity", [None, "f" * 64])
+    @pytest.mark.parametrize("identity", [None, "f" * 128])
     def test_fresh_known_or_explicitly_unknown_identity_keeps_inventory_readable(
         self, tmp_path, identity
     ):
@@ -1061,7 +1061,7 @@ class TestFirstInitialization:
         reference, metadata, block = _write_record(root, source)
         record = inventory.Inventory(root).record(reference, str(source))
         entry = {
-            "sha256": None,
+            "source_hash": None,
             "complete": False,
             "records": {reference: record},
             "projects": inventory.project_fingerprints({reference: record}),
@@ -1155,7 +1155,7 @@ class TestConditionalWarmEvidence:
             if mutation == "status":
                 loaded.status_ok = False
             elif mutation == "identity":
-                loaded.fingerprint = "d" * 64
+                loaded.fingerprint = "d" * 128
             elif mutation == "phase_status":
                 vars(loaded.checks["SYNTAX"])["status_ok"] = 1
             elif mutation == "phase_command":
@@ -1303,7 +1303,7 @@ class TestLegacyMigrationBoundaries:
             entry = store.catalog.sources()[0][str(source)]
             record = entry["records"][reference]
 
-            assert entry["sha256"] is None
+            assert entry["source_hash"] is None
             assert entry["complete"] is False
             assert record["files"] == {
                 name: inventory.digest((metadata.parent / name).read_bytes())
@@ -1438,7 +1438,7 @@ class TestCatalogFailureBoundaries:
         assert store.catalog_path.read_bytes() == before
 
     @pytest.mark.parametrize(
-        "field,value", [("generation", 999), ("metadata_sha256", "d" * 64)]
+        "field,value", [("generation", 999), ("metadata_hash", "d" * 128)]
     )
     def test_retired_result_binding_is_an_error_even_with_valid_export(
         self, tmp_path, field, value
@@ -1480,7 +1480,7 @@ class TestInitializationOwnershipAndExports:
         record = store.record(reference, str(source))
         records = {reference: record}
         entry = {
-            "sha256": None,
+            "source_hash": None,
             "complete": False,
             "records": records,
             "projects": inventory.project_fingerprints(records),
@@ -1506,7 +1506,7 @@ class TestInitializationOwnershipAndExports:
             different["block"]["rst_file"] = str(other)
             other_records = {reference: different}
             sources[str(other)] = {
-                "sha256": None,
+                "source_hash": None,
                 "complete": False,
                 "records": other_records,
                 "projects": inventory.project_fingerprints(other_records),
@@ -1529,7 +1529,7 @@ class TestInitializationOwnershipAndExports:
         store = inventory.Inventory(root)
         record = store.record(reference, str(source))
         entry = {
-            "sha256": None,
+            "source_hash": None,
             "complete": False,
             "records": {reference: record},
             "projects": inventory.project_fingerprints({reference: record}),
@@ -1556,7 +1556,7 @@ class TestInitializationOwnershipAndExports:
         store = inventory.Inventory(root)
         record = store.record(reference, str(source))
         entry = {
-            "sha256": None,
+            "source_hash": None,
             "complete": False,
             "records": {reference: record},
             "projects": inventory.project_fingerprints({reference: record}),
@@ -1725,9 +1725,9 @@ class TestCatalogDiscoveryFailures:
             assert skipped == [str(metadata)]
             assert "Block has no project" in capsys.readouterr().out
         else:
-            expected = {str(metadata): {"metadata_sha256": "d" * 64}}
+            expected = {str(metadata): {"metadata_hash": "d" * 128}}
 
-            assert inventory.digest(metadata.read_bytes()) != "d" * 64
+            assert inventory.digest(metadata.read_bytes()) != "d" * 128
             assert (
                 check_projects.get_blocks(
                     [str(metadata)], literal=True, expected_records=expected
@@ -1755,7 +1755,7 @@ class TestStandaloneSessionOwnershipAndTimes:
         store = inventory.Inventory(root)
         record = store.record(reference, str(source))
         entry = {
-            "sha256": None,
+            "source_hash": None,
             "complete": False,
             "records": {reference: record},
             "projects": inventory.project_fingerprints({reference: record}),
@@ -1893,10 +1893,10 @@ class TestCatalogSourceLifetimes:
             assert not removed.directory_exists
             assert {
                 key: stage.token[key]
-                for key in ("source", "metadata_sha256", "fingerprint")
+                for key in ("source", "metadata_hash", "fingerprint")
             } == {
                 key: case.old_token[key]
-                for key in ("source", "metadata_sha256", "fingerprint")
+                for key in ("source", "metadata_hash", "fingerprint")
             }
             assert stage.token["generation"] > stage.prior_generation
             assert stage.independent == case.independent
@@ -1957,7 +1957,7 @@ class TestCatalogSourceLifetimes:
                 current.path.read_bytes(),
             ) == before
             assert inventory.Inventory(current.root).sources[str(source)] == expected
-            assert expected["sha256"] == inventory.digest(source.read_bytes())
+            assert expected["source_hash"] == inventory.digest(source.read_bytes())
             assert current.catalog.sources([str(unrelated.source)]) == independent
 
         reloaded = inventory.Inventory(store.root)
@@ -1993,7 +1993,7 @@ class TestFilesystemProjectIdentity:
         store = inventory.Inventory(root)
         record = store.record(reference, str(source))
         entry = {
-            "sha256": inventory.digest(source.read_bytes()),
+            "source_hash": inventory.digest(source.read_bytes()),
             "complete": True,
             "records": {reference: record},
             "projects": inventory.project_fingerprints({reference: record}),
@@ -2030,8 +2030,8 @@ class TestFilesystemProjectIdentity:
         current = inventory.Inventory(root).sources[str(source)]
 
         assert current["complete"] is (mode != "legacy_metadata")
-        assert current["sha256"] == (
-            None if mode == "legacy_metadata" else entry["sha256"]
+        assert current["source_hash"] == (
+            None if mode == "legacy_metadata" else entry["source_hash"]
         )
         assert current["records"][reference]["block"]["project"] == project
         assert set(store.catalog.records(projects=[project])) == {reference}
@@ -2158,7 +2158,7 @@ class TestGuardedPhysicalCleanup:
         newer["complete"] = False
         store.catalog.apply({str(second[0]): newer}, baseline, generations, {}, {}, {})
         requested = copy.deepcopy(baseline[str(second[0])])
-        requested["sha256"] = "d" * 64
+        requested["source_hash"] = "d" * 128
         changes = {str(first.source): None, str(second[0]): requested}
         before_files = _owned_file_state(store)
         before = (
@@ -2250,7 +2250,7 @@ class TestGuardedPhysicalCleanup:
         if operation == "remove":
             entry = current.sources[str(source)]
 
-            assert entry["sha256"] is None
+            assert entry["source_hash"] is None
             assert entry["complete"] is False
             assert entry["records"] == {}
             assert set(entry["retained_records"]) == {reference}
@@ -2454,7 +2454,7 @@ class TestSerializedProjectionIdentity:
         record = store.record(reference, str(source))
         sources = {
             str(source): {
-                "sha256": inventory.digest(source.read_bytes()),
+                "source_hash": inventory.digest(source.read_bytes()),
                 "complete": True,
                 "records": {reference: record},
                 "projects": inventory.project_fingerprints({reference: record}),
@@ -2584,7 +2584,7 @@ class TestFirstLegacyCleanupRecovery:
         case = invalidated_cleanup
         entry = case.entry
 
-        assert entry["sha256"] is None
+        assert entry["source_hash"] is None
         assert entry["complete"] is False
         assert entry["records"] == {}
         assert entry["projects"] == {}

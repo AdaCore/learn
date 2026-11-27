@@ -121,7 +121,7 @@ def _initialize_raw_evidence(tmp_path, mode, field=None, value=None, omitted=Fal
     record = store.record(reference, str(source))
     sources = {
         str(source): {
-            "sha256": inventory.digest(source.read_bytes()),
+            "source_hash": inventory.digest(source.read_bytes()),
             "complete": True,
             "records": {reference: record},
             "projects": inventory.project_fingerprints({reference: record}),

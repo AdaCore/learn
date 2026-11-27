@@ -320,9 +320,9 @@ class TestPersistentSourceLifetime:
             current = _entry(build, source)
 
             assert (
-                current["sha256"]
-                == hashlib.sha256(source.read_bytes()).hexdigest()
-                != first["sha256"]
+                current["source_hash"]
+                == hashlib.sha512(source.read_bytes()).hexdigest()
+                != first["source_hash"]
             )
             assert (
                 current["records"][reference]["fingerprint"]
@@ -777,7 +777,7 @@ class TestInventoryFailureVisibility:
         current = _entry(build, source)
 
         assert current["complete"] is False
-        assert current["sha256"] is None
+        assert current["source_hash"] is None
         assert current["records"] == {}
 
     @pytest.mark.parametrize("shape", ["missing", "directory", "unreadable"])
@@ -1026,7 +1026,7 @@ class TestRetainedOwnershipLifetime:
 
             current = _entry(build, source)
 
-            assert current["sha256"] is None
+            assert current["source_hash"] is None
             assert current["complete"] is False
             assert current["records"] == {}
             assert current["projects"] == {}
@@ -1320,7 +1320,7 @@ class TestInstalledAliasedSelections:
         selected["records"][str(source)].append(alias)
         entry = selected["sources"][str(source)]
         entry["records"][alias] = copy.deepcopy(entry["records"][reference])
-        entry["records"][alias]["metadata_sha256"] = "0" * 64
+        entry["records"][alias]["metadata_hash"] = "0" * 128
         entry["projects"] = inventory.project_fingerprints(entry["records"])
         selection.write_text(json.dumps(selected))
         before = selection.read_bytes()

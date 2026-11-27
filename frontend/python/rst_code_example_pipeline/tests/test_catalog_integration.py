@@ -67,7 +67,7 @@ class TestConcurrentSnapshots:
                     "operation": operation,
                     "source": str(source),
                     "entry": {
-                        "sha256": _sha(source.read_bytes()),
+                        "source_hash": _sha(source.read_bytes()),
                         "complete": True,
                         "records": {reference: record},
                         "projects": inventory.project_fingerprints({reference: record}),
@@ -178,7 +178,7 @@ class TestConcurrentSnapshots:
         current = inventory.Inventory(store.root).sources[str(source)]
 
         assert current["complete"] is False
-        assert current["sha256"] != "d" * 64
+        assert current["source_hash"] != "d" * 128
 
     def test_source_update_merges_a_new_summary_published_after_snapshot_load(
         self, tmp_path
@@ -831,7 +831,7 @@ class TestDeletedAndRecreatedSourceProcesses:
             ) == before
 
         assert store.catalog.sources([str(values[1][0])]) == unrelated
-        assert inventory.Inventory(store.root).sources[str(source)]["sha256"] == _sha(
+        assert inventory.Inventory(store.root).sources[str(source)]["source_hash"] == _sha(
             source.read_bytes()
         )
 

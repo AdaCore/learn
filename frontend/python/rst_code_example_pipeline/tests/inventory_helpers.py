@@ -19,7 +19,7 @@ PRAGMA_FILENAME = "gnat.adc"
 
 
 def sha(data):
-    return hashlib.sha256(data).hexdigest()
+    return hashlib.sha512(data).hexdigest()
 
 
 def schema_sources(source):
@@ -49,7 +49,7 @@ def write_record(root, source, project=PROJECT_NAME, ordinal=0, legacy=False):
         project_filename=PROJECT_FILENAME,
         project_main_file=SOURCE_NAME,
         effective_sources={SOURCE_NAME: sha(source_text.encode())},
-        extraction={"key": "a" * 64, "inputs": {"example": "provenance"}},
+        extraction={"key": "a" * 128, "inputs": {"example": "provenance"}},
         accumulated_text_hash_short="a" * 32,
     )
     directory = root / extract_projects.get_project_dir(project) / f"fixture-{ordinal}"

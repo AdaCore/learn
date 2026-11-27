@@ -65,8 +65,8 @@ class TestSourceIdentity:
 
         assert list(snapshot) == ["a.h", "b.c"]
         assert snapshot == {
-            "a.h": "cdbe2f91977a7ed7200542a41072651f70af2673cea4e9a9f68692284c073ed7",
-            "b.c": "fad937724c3c8ed9d7a00459eadd08aac794fd43e473b921af3271b459a7a8d1",
+            "a.h": "3db952ddf4b1643b438b5c90385a1451eb1a28b0c59a0146b97966f75b603929de2e8936e6cad598287d1621a0754635d3ed43f681f6763ae156c26a98dc17ff",
+            "b.c": "02789a5045731b8023505c087c74b2e168d162df97b77c9f63b063f7d9fe224eaacbb4826ba60df40e5a3bf0c1d1e7f1499cbf8da870d27cfd8242b093323539",
         }
 
         (tmp_path / "a.h").write_bytes(b"first\n")

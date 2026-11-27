@@ -84,7 +84,7 @@ class TestContributionStorage:
         assert not fresh.reused
         assert fresh.sources is own
         assert fresh.key is not None
-        assert len(fresh.key) == 64
+        assert len(fresh.key) == 128
         assert fresh.provenance is not None
         assert fresh.provenance["inputs"]["text_hash"] == block.text_hash
         assert block.text_hash == hashlib.sha512(block.text.encode("utf-8")).hexdigest()
@@ -201,7 +201,7 @@ class TestContributionStorage:
             pytest.param(("schema",), 2, id="unknown-schema"),
             pytest.param(("schema",), True, id="boolean-schema"),
             pytest.param(("schema",), 1.0, id="float-schema"),
-            pytest.param(("key",), "0" * 64, id="wrong-key"),
+            pytest.param(("key",), "0" * 128, id="wrong-key"),
             pytest.param(("inputs", "text_hash"), "changed", id="wrong-text-digest"),
             pytest.param(("inputs", "schema"), True, id="boolean-input-schema"),
             pytest.param(("sources",), {}, id="sources-not-a-list"),
@@ -213,8 +213,8 @@ class TestContributionStorage:
                 ("sources", 0, "name"), "values.txt", id="unsupported-extension"
             ),
             pytest.param(("sources", 0, "content"), None, id="content-not-text"),
-            pytest.param(("sources", 0, "sha256"), "wrong", id="wrong-source-digest"),
-            pytest.param(("sources", 0, "sha256"), DELETE, id="absent-source-digest"),
+            pytest.param(("sources", 0, "content_hash"), "wrong", id="wrong-source-digest"),
+            pytest.param(("sources", 0, "content_hash"), DELETE, id="absent-source-digest"),
         ],
     )
     def test_damaged_entry_regenerates_instead_of_supplying_sources(
@@ -316,11 +316,11 @@ class TestContributionStorage:
         assert contribution.provenance is not None
 
         if damage in {"short", "upper", "path"}:
-            contribution.key = {"short": "abc", "upper": "A" * 64, "path": "../escape"}[
+            contribution.key = {"short": "abc", "upper": "A" * 128, "path": "../escape"}[
                 damage
             ]
         elif damage == "mismatch":
-            contribution.provenance["key"] = "0" * 64
+            contribution.provenance["key"] = "0" * 128
         elif damage == "inputs":
             contribution.provenance["inputs"]["text_hash"] = "wrong"
         elif damage == "missing_inputs":
@@ -736,7 +736,7 @@ class TestExtractionReuse:
                 / (block.extraction["key"] + ".json")
             )
             record = json.loads(entry.read_text())
-            record["sources"][0]["sha256"] = "damaged"
+            record["sources"][0]["content_hash"] = "damaged"
             entry.write_text(json.dumps(record))
 
         _extract(source, build, monkeypatch)

@@ -1,6 +1,6 @@
 {
     "__SOURCE__": {
-        "sha256": null,
+        "source_hash": null,
         "complete": false,
         "records": {},
         "projects": {},
