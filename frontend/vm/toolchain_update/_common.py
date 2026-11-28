@@ -423,6 +423,24 @@ def toolchain_summary(example: dict) -> str:
     return f"REF: {fmt('ref')}   DUT: {fmt('dut')}"
 
 
+CHANGE_KIND_TEXT = {
+    "regression": "regression -- the checker passed the block under REF and fails it under DUT",
+    "improvement": "IMPROVEMENT -- the checker failed the block under REF and passes it under DUT "
+                   "(a previously broken or needlessly pinned example now works)",
+    "output_differs": "output differs -- the checker is satisfied on both sides",
+    "still_failing": "still failing -- the checker fails the block on both sides, output differs",
+    "unknown": "unknown -- no checker record on one side",
+}
+
+
+def change_summary(example: dict) -> str | None:
+    """One line on how the checker's verdict moved, for the review tools."""
+    kind = example.get("change_kind")
+    if not kind:
+        return None
+    return f"Change: {CHANGE_KIND_TEXT.get(kind, kind)}"
+
+
 def record_review_decision(example: dict, reviewer: str, decision: str, note: str) -> None:
     """Apply a human's review decision to one example record, in place.
 

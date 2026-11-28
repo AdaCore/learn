@@ -1,0 +1,9 @@
+# Dependencies for toolchain_update_review_gui.py only -- not part of the
+# pipeline's own requirements (frontend/requirements.txt), since this runs
+# on your own machine, not the VM. A venv built from just this file has
+# nothing else to fall back on for PyYAML (which _common.py needs too), so
+# it's listed explicitly here even though PySide6 doesn't depend on it.
+#
+# Install with: pip install -r frontend/vm/toolchain_update/requirements-gui.txt
+PySide6
+PyYAML
