@@ -406,35 +406,79 @@ automatically.
 
 ## Checking for a newer version
 
-Before updating, it's worth seeing what's actually available:
-`toolchain_update_check_versions.py` queries the releases of
-`alire-project/GNAT-FSF-builds` (<https://github.com/alire-project/GNAT-FSF-builds/releases>)
-and proposes the latest stable release of each tool (`gnat`, `gnatprove`,
-`gprbuild`), skipping drafts, pre-releases, `-rc`, `-snapshot`, and
-anything not built for `x86_64-linux`.
-[`vm_cache_gnat_fetch.sh`](../vm_cache_gnat_fetch.sh) is what downloads a
-release, and [`vm_cache_gnat_install.sh`](../vm_cache_gnat_install.sh)
-installs it on the VM.
+The DUT versions must be able to run on the VM. By default, we use the
+latest stable version of each tool. The
+[version script](toolchain_update_check_versions.py) reads the
+[GNAT-FSF-builds releases](https://github.com/alire-project/GNAT-FSF-builds/releases)
+and proposes the latest stable GNAT, GNATprove, and GPRbuild versions.
+
+It excludes:
+
+- Drafts and pre-releases.
+    - Release candidates (`-rc` tags) are excluded.
+    - Snapshots are excluded.
+- Releases without an `x86_64-linux` build.
+
+The [fetch script](../vm_cache_gnat_fetch.sh) downloads a release, and
+the [install script](../vm_cache_gnat_install.sh) installs it on the VM.
 
 ## Switching the default
 
-On the VM, "the default toolchain" is two things that have to agree: the
-`[default_version]` lines in `toolchain.ini`, which the Python pipeline
-reads, and the `/opt/ada/default/<tool>` symlinks, which the VM's `PATH`
-goes through for every block without a pin. Provisioning creates the links
-once; nothing re-points them afterwards on its own. Every step of this
-process that changes the default (the provisional switch to DUT,
-the restore, and the final bump) goes through
-`toolchain_update_set_default.py`, which does both, and every test run
-starts with `toolchain_update_preflight.py`, which refuses to run if the
-compiler on `PATH` is not the one `toolchain.ini` names.
+When we change the default toolchain, we change both the configuration
+and the VM's links. If we change only the configuration, the VM may
+still run the old compiler even though the configuration names DUT.
+
+Two settings must be updated together:
+
+- The `[default_version]` entries in `toolchain.ini` tell the Python
+  pipeline which versions to use.
+- For blocks without a pin, the VM finds the tools through the
+  `/opt/ada/default/<tool>` links on `PATH`.
+
+Provisioning creates the links when the VM is first set up. When we
+switch to DUT, return to REF, or apply the update, we use the
+[default-setting script](toolchain_update_set_default.py). It changes
+both the configuration and the links.
+
+Each test run starts with the
+[preflight check](toolchain_update_preflight.py), which refuses to run
+if the compiler on `PATH` is not the one `toolchain.ini` names.
 
 ## Shrinking the toolchain list
 
-Once an update has gone through, the toolchain list can be tidied up:
-`toolchain_update_prune_ini.py` removes a version from `toolchain.ini`'s
-`[toolchains]` once nothing pins it and it isn't the current default, and
-`toolchain_update_vm_cleanup.sh` then removes the now-unlisted installs
-from `/opt/ada` — after checking that none of them is still the target of a
-`default` or `selected` link, in which case it removes nothing and says
-why. Both only run after a successful, applied update.
+After the update has been applied and checked, we keep only the default
+versions and those that code examples still need. We first remove unused
+versions from the configuration. Deleting their installed files needs a
+separate approval.
+
+### Configuration pruning
+
+The update may still need some of the listed versions. We keep a version
+if:
+
+- It is the current default for its tool; or
+- At least one code example still pins it.
+
+The [pruning script](toolchain_update_prune_ini.py) removes the unused
+versions from the `[toolchains]` entries in `toolchain.ini`. It changes
+the configuration but leaves the installed files in place.
+
+### Installed toolchain removal
+
+Before deleting any installed versions, we show the final report to the
+user and ask for approval. The report must list exactly which versions
+would be removed; see
+[runbook step 12](RUNBOOK.md#12-present-the-report-then-clean-up-the-vm).
+
+The [cleanup script](toolchain_update_vm_cleanup.sh) reads the version
+lists in the configuration and finds installed versions that are no
+longer listed.
+
+- A dry run lists the proposed removals without deleting them.
+- Before deleting anything, the script checks the entire removal list.
+    - If a `default` or `selected` link still points to a version on
+      that list, the script stops and reports the conflict.
+    - The script removes nothing until the conflict is resolved.
+
+After approval, the script can remove these unused toolchain versions
+from the epub VM.
