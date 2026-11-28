@@ -21,9 +21,10 @@ versions from the configuration and, after approval, from the VM.
 
 ## Execution requirements
 
-Run the toolchain commands on the **epub VM**. It has `gnat`,
-`gnatprove`, and `gprbuild`; the web VM only has `gnat`. Host-side
-review and Git commands are identified below.
+Run the toolchain commands in a login shell on the **epub VM**, which
+has `gnat`, `gnatprove`, and `gprbuild`. Of those tools, the web VM
+provides only `gnat`. The steps below identify the review and Git
+commands to run on the host.
 
 `VM_WORK_DIR` names the VM directory containing the synced `frontend/`
 and `content/` directories. Define it once using the current layout in
@@ -74,6 +75,9 @@ TC=frontend/vm/toolchain_update
 INI=frontend/python/rst_code_example_pipeline/src/rst_code_example_pipeline/data/toolchain.ini
 
 export LEARN_VM_CACHE_GNAT=/vagrant_cache/gnat   # the shared download cache, as in the Vagrantfile
+
+LEARN_VM_TOOLCHAIN_ROOT=$(crudini --get "$INI" toolchain_path root)
+export LEARN_VM_TOOLCHAIN_ROOT
 ```
 
 ### Version selection
@@ -84,6 +88,18 @@ what is available:
 ```bash
 python3 $TC/toolchain_update_check_versions.py --toolchain-ini "$INI"
 ```
+
+- **Release lookup.** The [version script](toolchain_update_check_versions.py)
+  needs network access and requests all release pages without GitHub
+  authentication.
+    - It excludes drafts, pre-releases, release candidates, snapshots,
+      and releases without an `x86_64-linux` build. See
+      [Checking for a newer version](PROCESS.md#checking-for-a-newer-version).
+    - If a request fails, resolve the network or rate limit error before
+      selecting versions.
+- **Listed versions.** A `*` means the version appears in `[toolchains]`.
+    - That marker does not verify installation on this VM. Complete
+      [DUT installation](#dut-installation) even for listed versions.
 
 Confirm the proposal (normally the latest stable release of each tool)
 with the user, or substitute a specific version they named. Then record
@@ -110,7 +126,8 @@ RUN_DIR=$(mktemp -d "$TC/.runs/$(date +%Y-%m-%d_%H%M%S).XXXXXX")
 printf 'RUN_DIR=%s\n' "$RUN_DIR"
 
 declare -p VM_WORK_DIR TC INI REF_GNAT REF_GNATPROVE REF_GPRBUILD \
-  DUT_GNAT DUT_GNATPROVE DUT_GPRBUILD RUN_DIR > "$RUN_DIR/environment.sh"
+  DUT_GNAT DUT_GNATPROVE DUT_GPRBUILD RUN_DIR \
+  LEARN_VM_TOOLCHAIN_ROOT > "$RUN_DIR/environment.sh"
 
 tar -czf "$RUN_DIR/before.tar.gz" content "$INI"
 
@@ -148,11 +165,12 @@ can read it:
 
 - `RUN_DIR` lives in `frontend/vm/toolchain_update/.runs/`, which the
   folder's `.gitignore` excludes from Git.
-- The Vagrantfile syncs only `./frontend` and `./content` into the VM
-  and disables syncing the repository root itself.
-- Output outside those paths stays on the VM's disk and is invisible
-  from the host. The review GUI in
-  [step 8](#8-ai-analysis-and-human-review) runs on the host.
+- Vagrant disables syncing the repository root and maps the source
+  folders `./frontend` and `./content` separately. It also mounts the
+  download caches. See [Vagrantfile](../../../Vagrantfile).
+- Keep review output under `frontend/` so the host review tools can
+  open it. Those tools translate the VM paths for `frontend/` and
+  `content/`. See [Host GUI](#host-gui).
 
 ### DUT installation
 
@@ -167,25 +185,76 @@ bash $TC/../vm_cache_gnat_install.sh gnatprove "$DUT_GNATPROVE"
 bash $TC/../vm_cache_gnat_install.sh gprbuild "$DUT_GPRBUILD"
 ```
 
+The [installer](../vm_cache_gnat_install.sh) handles each tool version
+separately.
+
+- It leaves an already installed version in place.
+- For a version that needs installing, it performs two steps.
+    - It downloads and verifies the release archive in the shared cache
+      using the [fetch script](../vm_cache_gnat_fetch.sh).
+    - It extracts the archive on the VM's disk next to the destination.
+      This keeps temporary extraction out of the shared folder and the
+      VM's small, quota-limited `/tmp`.
+
+The setup command sets `LEARN_VM_TOOLCHAIN_ROOT` from the
+`[toolchain_path]` section of `toolchain.ini`. It is normally `/opt/ada`.
+
 ## 1. REF test run
 
 **Goal**: Record the behavior of the published code examples with their
 existing pins.
 
-The REF run respects existing pins, matching what is published. The run
-script:
+### Running the REF suite
 
-- Checks that the compiler on `PATH` is the one `toolchain.ini` names
-  and stops if it is not.
-- Runs `make cleanall`, which deletes all of `frontend/dist/`, including
-  any local website build.
-- Runs `make -k` so that one failing course does not hide the others.
-- Records make's exit status in `$RUN_DIR/ref.run.yaml` rather than
-  stopping on it, and moves `dist/test_output` into `$RUN_DIR/ref/`.
+The REF run uses the defaults and pins in the starting configuration.
+
+> **Warning**
+>
+> The run removes all of `frontend/dist/`, including any local website
+> build. Preserve any output you still need before running it.
 
 ```bash
 bash $TC/toolchain_update_run.sh ref --run-dir "$RUN_DIR"
 ```
+
+The [run script](toolchain_update_run.sh) invokes
+`make -k HIDDEN_BOOKS="" HIDDEN_CONTENTS="" cleanall test_all_content`
+from `frontend/`. The `test_all_content` target includes published and
+hidden courses.
+
+- **Coverage.** Clearing `HIDDEN_CONTENTS` includes individually hidden
+  chapters within published courses. See
+  [how comparison classifies hidden content](#comparison-records).
+- **Progress and output.** With `make -k`, a failed course does not stop
+  testing the other courses.
+    - Follow progress in the terminal or in `$RUN_DIR/ref.make.log`.
+    - After the run, the script saves make's exit status and moves
+      `dist/test_output` to `$RUN_DIR/ref/`.
+
+### Preflight and run records
+
+The [preflight check](toolchain_update_preflight.py) verifies all three
+tools before make starts. Resolve any reported problems before rerunning.
+
+- **Installation and default link.** Each configured default link must
+  resolve to the installed version named in `[default_version]`.
+    - Install a missing version using the commands in
+      [DUT installation](#dut-installation) with the intended version.
+    - Correct an incorrect default link using the
+      [default-setting command](#3-dut-activation) with the intended REF
+      or DUT versions.
+- **Selected link.** Preflight rejects a leftover `selected/<tool>`
+  link because the VM's `PATH` lists it before the default links.
+    - Confirm that no other checker is using the link before
+      investigating it.
+- **Executable on `PATH`.** The executable must resolve inside the
+  expected installation directory.
+    - The check also saves the executable's `--version` output.
+
+The detailed findings are saved in `$RUN_DIR/ref.toolchain.yaml`.
+`ref.run.yaml` saves the tool versions, start and finish times, make's
+exit status, and output location. DUT produces the corresponding `dut`
+files in [step 4](#4-dut-test-run).
 
 Inspect `ref.run.yaml` and `ref.make.log` before unpinning. A zero exit
 from the wrapper does not mean make passed.
@@ -208,6 +277,12 @@ python3 $TC/toolchain_update_unpin.py \
   --manifest "$RUN_DIR/unpin_manifest.yaml"
 ```
 
+The [unpin script](toolchain_update_unpin.py) saves each affected file,
+directive line, original and unpinned directive text, removed versions,
+and block-body checksum. Restoration uses those records to put back
+only this run's edits; resetting the content with Git could discard
+unrelated local changes.
+
 Confirm the manifest exists and accounts for the removed pins before
 [step 3](#3-dut-activation). If unpinning fails:
 
@@ -229,6 +304,11 @@ compiling with the REF toolchain.
 python3 $TC/toolchain_update_set_default.py --toolchain-ini "$INI" \
   --gnat "$DUT_GNAT" --gnatprove "$DUT_GNATPROVE" --gprbuild "$DUT_GPRBUILD"
 ```
+
+The [default-setting script](toolchain_update_set_default.py) can update
+the INI alone when the configured default-link directory is missing.
+If it reports that no links were updated, restore the VM's toolchain
+layout and rerun the command before testing DUT.
 
 ## 4. DUT test run
 
@@ -264,6 +344,14 @@ python3 $TC/toolchain_update_restore.py \
   --ref-gnat "$REF_GNAT" --ref-gnatprove "$REF_GNATPROVE" --ref-gprbuild "$REF_GPRBUILD"
 ```
 
+The [restore script](toolchain_update_restore.py) restores a directive
+only if it still matches the manifest's `unpinned_line`. A missing or
+changed directive is skipped, and any skipped entry makes the command
+exit nonzero. A changed body checksum produces a warning but does not
+prevent restoration of a matching directive. That warning means the
+comparison may no longer describe the current code; resolve it before
+trusting the comparison.
+
 Verify the saved starting bytes and the active toolchain on the VM:
 
 ```bash
@@ -289,6 +377,15 @@ later application.
 The linter flags blocks that may need, or no longer need, the
 `ada-run-expect-variable-output` class. Its findings are independent of
 this specific update.
+
+The [linter](toolchain_update_lint_variable_output.py) examines source
+code, including the preceding blocks of the same project. It looks for
+constructs such as printed addresses, random numbers, clock readings,
+task identifiers, and output from concurrent tasks. It does not infer
+variability from differing numeric output alone. A suggestion to remove
+the class means no recognized construct was found; check the code before
+accepting it, since the linter's rules do not recognize every possible
+source of variable output.
 
 ```bash
 python3 $TC/toolchain_update_lint_variable_output.py \
@@ -324,15 +421,78 @@ python3 $TC/toolchain_update_compare.py \
   --content-dir content
 ```
 
-Every code example whose output is not bit-identical is escalated for
-review. Even a difference that looks benign, such as a pointer address
-or random number, needs a judgment in
+The comparison sends a code example for review when logs differ as text
+or a log exists on only one side. Even a difference that looks benign,
+such as a pointer address or random number, needs a judgment in
 [step 8](#8-ai-analysis-and-human-review). A comparison decision is
 meaningful only after checking its inputs and coverage.
 
 A comparison result of `pass` means the recorded logs match. Check the
 checker results separately: the code example may have failed in both
 runs.
+
+### Comparison records
+
+The [comparison script](toolchain_update_compare.py) reads
+`block_info.json` beside each block's logs. It matches REF and DUT using
+the normalized absolute source filename and the parser's `line_start`
+from that file. In `examples.yaml`, it saves the filename as `rst_file`
+and puts the 1-based `.. code::` directive line in `line`. The `key`
+combines those two fields and is the value to use for verdicts and fixes.
+Several blocks can share a project while having separate checks and pin
+decisions.
+
+Each record compares the available `build.log`, `run.log`, and
+`prove.log` files:
+
+| Logs for a stage | Entry in `diffs.<stage>` |
+| --- | --- |
+| Both logs match. | `status: pass`. |
+| Both logs exist and differ. | `status: differs`, a `residual_diff` excerpt, and paths to both full logs. |
+| A log exists on only one side. | `status: differs`, a `reason`, and only the existing log's path; there is no `residual_diff`. |
+| Neither side has a log. | The stage is omitted from `diffs`. |
+
+`failed_stages` lists the stages with differing logs. Any such stage
+makes the initial code-example `status` equal to `failed` and creates a
+pending review record; it does not establish a compiler regression.
+For example, if DUT stops at a build error, REF may have a `run.log`
+while DUT has none. Inspect the build output to explain that missing
+run stage.
+
+The `residual_diff` is limited to 4,000 characters. Read the full logs
+before deciding; the excerpt may omit relevant differences.
+[Step 8](#8-ai-analysis-and-human-review) explains the separate checker
+outcomes and the review fields.
+
+`report.yaml` summarizes the comparison and identifies the runs it used.
+
+- **Run records.** `meta.ref_run` and `meta.dut_run` contain the
+  available REF and DUT run records.
+    - The full preflight details remain in the run's `*.toolchain.yaml`
+      files.
+- **Initial results.** `summary` contains the initial counts and
+  decision.
+    - The script identifies hidden examples using the courses in
+      [`content/hidden.txt`](../../../content/hidden.txt) and the file
+      patterns in
+      [`content/hidden_contents.txt`](../../../content/hidden_contents.txt).
+    - Only published examples count toward the
+      [failure threshold](PROCESS.md#threshold). Hidden differences
+      still need review.
+
+> **Interrupted or repeated comparison**
+>
+> - **Before review.** Complete the comparison and check coverage.
+>     - The script replaces `examples.yaml` after every 50 comparisons
+>       and at the end. A readable file can contain only part of an
+>       interrupted comparison.
+>     - With no blocks to compare, the script writes a report without
+>       updating `examples.yaml`.
+> - **Before rerunning comparison.** Preserve the review records and
+>   restore the comparison inputs.
+>     - A rerun that rebuilds the example records clears saved
+>       decisions, fix snapshots, and diffs. Any edits to code remain
+>       in the source files.
 
 ### Coverage checks
 
@@ -347,6 +507,11 @@ When reconciling coverage:
 
 - Investigate warnings about blocks present on only one side, even when
   the number is small.
+- Resolve warnings about unreadable `block_info.json` or unresolved
+  directive lines.
+    - Unreadable block metadata makes comparison skip the block.
+    - An unresolved directive makes it fall back to the parser's start
+      line, which may not match the unpin manifest.
 - Do not rely on matching counts alone.
     - Both runs can omit the same code examples.
 - Reconcile syntax-only and unchecked blocks separately rather than
@@ -364,29 +529,60 @@ If identical code blocks share a project:
 
 ### Checker results
 
-Matching logs can hide checker failures. Before deciding whether DUT can
-be adopted, check that both runs produced comparison data and inspect
-every failure reported by the pipeline's checker. The comparison reads
-build/run/prove logs, which can remain identical even when a syntax or
-button check fails. Run this check on the VM:
+Matching logs can hide checker failures. A syntax or button check can
+fail without changing any build, run, or proof log. Check both kinds of
+evidence on the VM before deciding whether DUT can be adopted.
+
+#### Comparison data
+
+Confirm that both `$RUN_DIR/ref/` and
+`$RUN_DIR/dut/` contain `block_info.json` files and stage logs. Count the
+entries in `examples.yaml` with the Python environment from
+[Execution requirements](#execution-requirements):
 
 ```bash
-python3 $TC/toolchain_update_check_results.py --run-dir "$RUN_DIR"
+python3 -c 'import sys, yaml
+with open(sys.argv[1], encoding="utf-8") as stream:
+    print(len(yaml.safe_load(stream)["examples"]))' "$RUN_DIR/examples.yaml"
 ```
 
-Interpret the check's result as follows:
+The count must be positive and match the sum of
+`summary.published.total` and `summary.hidden.total` in `report.yaml`.
+Resolve missing or inconsistent records before proceeding.
 
-- The script stops with an error if comparison data is missing or empty,
-  or the report total differs from the number of comparison code
-  examples.
-- Otherwise, it prints the counts and every recorded checker failure.
-    - A listed failure still needs a decision.
-    - A zero exit status does not mean every code example passed.
-- Compare the failures with the code examples sent for review.
-    - If a new checker failure is missing from that list, stop and
-      report it before accepting the update.
-- Verify that the runs covered all intended source files.
-    - Matching counts alone cannot prove that.
+#### Checker failures
+
+Search both output trees, including directories with no stage logs.
+The following query lists every checker record whose overall `status_ok`
+is `false`. See the [pipeline's checker record format](../../python/rst_code_example_pipeline/src/rst_code_example_pipeline/checks.py).
+
+```bash
+python3 -c 'import json, sys
+from pathlib import Path
+for side in ("ref", "dut"):
+    for result in sorted((Path(sys.argv[1]) / side).rglob("block_checks.json")):
+        with result.open(encoding="utf-8") as stream:
+            if json.load(stream)["status_ok"] is False:
+                print(result)' "$RUN_DIR"
+```
+
+- **If the query reports a read or parse error**, investigate it before
+  using the results.
+- **If the failure list is empty**, no failure was found in the saved
+  records.
+    - Check the inventories for missing checker results before
+      treating a run as complete.
+- **For each failure listed**, identify the failed checks and compare
+  them with the accepted baseline and the review list.
+    - Read `block_checks.json` for the failed checks and the sibling
+      `block_info.json` for the source file and block line.
+    - Stop and report any new checker failure missing from the review
+      list.
+    - If a REF failure has no corresponding DUT failure, find the
+      DUT record for that same block and confirm that its checker
+      status is `true`. Note any improvement whose logs match and
+      therefore has no review entry. See
+      [Code examples that now work](PROCESS.md#code-examples-that-now-work).
 
 ## 8. AI analysis and human review
 
@@ -399,7 +595,35 @@ The AI's verdict records its analysis for the human reviewer. For each
 code example that `compare` escalates, `examples.yaml` contains a
 `judgment` block with `ai_verdict`, `ai_confidence`, and `ai_reasoning`
 left `null`. The comparison script deliberately leaves these fields for
-the AI to fill in; see its [docstring](toolchain_update_compare.py).
+the AI to fill in after inspecting the evidence. It never generates an
+`ignored_diff` verdict itself or applies a saved rule for benign output.
+
+This excerpt shows a pending record at an illustrative source location.
+The output evidence and other fields are omitted.
+
+```yaml
+examples:
+  - key: /vagrant/content/example.rst:42
+    rst_file: /vagrant/content/example.rst
+    line: 42
+    project: Example
+    status: failed
+    disposition: escalated_to_human
+    judgment:
+      ai_verdict: null
+      ai_confidence: null
+      ai_reasoning: null
+      human_review:
+        reviewer: null
+        decision: null
+        note: null
+        timestamp: null
+```
+
+The AI fills its three assessment fields through `verdict` or
+[records a checked fix](#checking-and-recording). The human review tool
+separately fills `human_review` and changes `status` to reflect the final
+decision. An AI verdict alone does not resolve the pending human review.
 
 For each code example with `disposition: escalated_to_human` and
 `ai_verdict: null`, read the following evidence before recording a
@@ -407,27 +631,12 @@ verdict:
 
 | Evidence | What to inspect |
 | --- | --- |
-| `failed_stages` and each stage's `residual_diff` | Which stages differ and what changed. |
+| `failed_stages` and `diffs` | Which stages differ, what changed, and whether a log is missing. See [Comparison records](#comparison-records). |
 | `classes` | Which failures the block expects. An `ada-expect-compile-error` or `ada-expect-prove-error` block is meant to fail that stage; a new success under DUT is a regression. |
+| `ref_check_ok` and `dut_check_ok` | Whether each side satisfied the pipeline's checks, including expected failures. `null` means no readable checker result was found. |
 | `ref_toolchain` and `dut_toolchain` | Which tool versions each side actually used. A `selected` entry means a pin. |
 | `expect_variable_output` | Whether the author marked the output as variable. |
 | Referenced REF/DUT logs under `$RUN_DIR` | The complete output behind the comparison. |
-
-Use the following command to record the verdict. It writes
-`examples.yaml` atomically, as the other scripts do; do not edit the
-verdict fields by hand:
-
-```bash
-python3 $TC/toolchain_update_fix.py verdict --examples "$RUN_DIR/examples.yaml" --key "<key>" \
-  --verdict ignored_diff|failed --confidence <0.0-1.0> \
-  --reasoning "<short, concrete: what was compared, what matched, what didn't>"
-```
-
-With more than a handful of code examples, write the verdicts to a JSON
-file
-(`{"<key>": {"verdict": ..., "confidence": ..., "reasoning": ...}, ...}`)
-and record them in one go with `verdict --examples ... --batch <file>`;
-it spares quoting every reasoning text on a command line.
 
 Use the correct line number when identifying a block:
 
@@ -441,8 +650,9 @@ Use the correct line number when identifying a block:
 The actual tool versions and expected failures determine what a change
 means. For a pinned block, REF means the version it was pinned to, not
 the old default (`ref_toolchain` shows `selected`). A pinned block
-decided `ignored_diff` (or `fixed`) loses its pin at apply time — that
-is the point of running it unpinned under DUT.
+decided `ignored_diff` (or `fixed`) is eligible for pin removal at apply
+time, subject to the [checks on the current block](#applied-changes).
+That is the point of running it unpinned under DUT.
 
 Start from the record's `change_kind`, which says how the checker's own
 pass/fail verdict moved between the sides (the checker already accounts
@@ -453,8 +663,9 @@ build newly *succeeds* counts as failing):
 | --- | --- | --- |
 | `output_differs` | Passes under both REF and DUT. | Judge the output difference. Addresses, random values, and reworded messages may be benign. |
 | `regression` | Passes under REF; fails under DUT. | Try a permitted code fix or leave the code example to be pinned. |
-| `improvement` | Fails under REF; passes under DUT. | Usually propose `ignored_diff`: the code example now works, and any old pin is dropped when the update is applied. Explain this in `ai_reasoning`. |
-| `still_failing` | Fails under both; only the failure output differs. | Usually propose `ignored_diff` because nothing changes for the reader. Mention the existing failure in the reasoning so that it gets noticed. |
+| `improvement` | Fails under REF and passes under DUT. | Usually propose `ignored_diff`. Explain the improvement and any pin eligible for removal in `ai_reasoning`. |
+| `still_failing` | Fails under both, with different logs. | Compare the failures. Propose `ignored_diff` if the change is acceptable and explain the existing failure in the reasoning. |
+| `unknown` | At least one checker result is missing or unreadable. | Investigate the run and its coverage before deciding. If unresolved, leave the human decision pending as `needs_investigation`. |
 
 Read the DUT log even for `output_differs`. An
 `ada-expect-compile-error` block is satisfied by *any* build failure,
@@ -465,6 +676,27 @@ For an `improvement`, the code example may have been broken as
 published, or pinned for a failure DUT no longer has. If the prose
 describes the old failure, explain that in the reasoning: only a content
 author can decide what the code example should show.
+
+### Recording a verdict
+
+Set `example_key` to the value of `key` from the comparison record.
+Choose `ignored_diff` for an acceptable difference or `failed` for an
+unacceptable one. Give a confidence between `0.0` and `1.0` and
+describe what changed and what stayed the same. For example, if only
+a printed address changed, use the following command:
+
+```bash
+python3 $TC/toolchain_update_fix.py verdict \
+  --examples "$RUN_DIR/examples.yaml" --key "$example_key" \
+  --verdict ignored_diff --confidence 0.9 \
+  --reasoning "Only the printed address changed. Both runs passed their checks."
+```
+
+The `verdict` command saves the assessment in `examples.yaml` by
+replacing the file. Use the command to write the assessment fields.
+For a batch, use `verdict --examples "$RUN_DIR/examples.yaml" --batch FILE`.
+`FILE` is a JSON object whose keys are the examples' `key` values and
+whose values contain `verdict`, `confidence`, and `reasoning`.
 
 ### Code fixes
 
@@ -511,46 +743,82 @@ python3 $TC/toolchain_update_fix.py check --examples "$RUN_DIR/examples.yaml" --
   --toolchain-ini "$INI" --dut-gnat "$DUT_GNAT" --dut-gnatprove "$DUT_GNATPROVE" --dut-gprbuild "$DUT_GPRBUILD"
 ```
 
-The `check` command runs the pipeline's own checker with DUT and prints
-its logs:
+The `check` command runs the pipeline's checker with DUT and prints
+its logs.
 
-- It uses a scratch copy of the file containing the block and the
-  earlier blocks of the same project that it depends on.
-- It reads the course's `MAX_SRC_COLUMNS` value from the corresponding
-  test target in [frontend/Makefile](../../Makefile) and prints the limit
-  it uses.
-- A fix that compiles can still fail on a line that is too long. Wrap
-  the line and check again.
-- It leaves `toolchain.ini` and the VM's links unchanged.
+- **Project sources.** The scratch copy includes the block and the
+  preceding blocks of the same project. It removes their pins and
+  omits later blocks.
+    - Keep these preceding blocks in the check. `--code-block-at`
+      disables them, which can leave the project without required sources.
+    - If the project contains repeated identical blocks, confirm which
+      project sources the checker used. See
+      [Coverage checks](#coverage-checks) in [step 7](#7-refdut-comparison).
+- **Line length.** The command reads and prints the course's
+  `MAX_SRC_COLUMNS` limit from its test target. See
+  [frontend/Makefile](../../Makefile).
+    - If the lookup fails, pass that target's limit with
+      `--max-columns N`.
+    - If the check reports a line that is too long, wrap it and check
+      again. This check can fail even when the code compiles.
+- **Toolchain.** The fix is checked with DUT because a successful
+  update will use DUT. An aborted update restores the original code.
+    - The command clears temporary selected links after checking.
+      `toolchain.ini` and the default links stay as they were.
+- **Saved results.** The command prints the logs and the path to
+  `check.yaml`.
+    - `check.yaml` contains the tool versions, checker exit status,
+      block checks, and log paths.
+    - A missing checker result makes the fix check fail. `record`
+      requires a passing saved check.
 
-The repeated-block limitation in [step 7](#7-refdut-comparison) also
-applies to this scratch check. Confirm the intended project sources
-before accepting its result.
+> **Proof checks across GNATprove versions**
+>
+> The scratch check puts DUT on `PATH` while the parser still reads the
+> restored REF defaults. The checker uses the parsed version to choose
+> the switches for GNATprove 12.x or for newer versions.
+>
+> - When an update crosses that boundary, compare the proof command in
+>   the scratch `block_checks.json` with the command from the DUT run.
+>     - If the proof switches differ, verify the fix in an isolated
+>       environment with DUT defaults active before accepting it.
+>     - If you cannot check it with the correct switches, leave the
+>       fix pending.
 
 When the faulty code is in an earlier block of the same project:
 
 - Use the file named in the error to identify the block that declares
   it.
-- Snapshot *that* block with
-  `--block-line <its directive line, as in the committed file>`.
+- Snapshot *that* block with `--block-line N`, using its directive line
+  from the start of the run.
 - Run the check on the code example's own key.
+    - Keep the earlier block's line count the same. `check` looks for
+      the code example's directive at its saved location. `record`
+      saves a line shift only after `check` passes.
+    - If the edit must move the directive, restore the earlier block
+      and leave the fix pending for a separate check.
+
+`snapshot --block-rst FILE` can select a block in a different file.
+`check` still copies only the example's file. Keep a cross-file fix out
+of this review workflow if the check cannot exercise the edited code.
 
 If the check passes and the block still shows what the prose says it
-shows, record the fix:
+shows, record the fix. Run `check` again after any further code edit:
 
 ```bash
 python3 $TC/toolchain_update_fix.py record --examples "$RUN_DIR/examples.yaml" --key "<key>" \
   --description "<what changed and why>" [--note-for-reviewer "<anything the reviewer should weigh>"]
 ```
 
-The `record` command saves the fix for review:
+The `record` command saves the fix for review.
 
-- It sets the verdict to `fixed`.
-    - The `--confidence` option sets the confidence value; see
+- **Verdict.** It sets the verdict to `fixed`.
+    - The `--confidence` option sets the confidence value. See
       `toolchain_update_fix.py record --help` for its default.
-- It keeps the diff for the reviewer.
-- It appends the earlier first-pass analysis to the reasoning rather than
-  replacing it.
+- **Evidence.** It stores the original and fixed text, the diff, and the
+  DUT check result under `judgment.fix` in `examples.yaml`.
+    - It keeps the earlier first-pass analysis alongside the explanation
+      of the fix.
 
 #### Unsuccessful fixes
 
@@ -561,19 +829,50 @@ A fix must pass its check and leave the prose correct.
 - If no simple fix works, put the block back and leave the verdict at
   `failed` so that the code example will be pinned.
 
-Revert the changed code with:
+#### Before reverting a fix
+
+Check what the revert will replace, especially after a pause or an
+interrupted review.
+
+- **Snapshot only.** In `judgment.fix`, `original_lines` contains the
+  snapshot and `fixed_lines` is `null`. `revert` replaces the current
+  block with the snapshot without checking for intervening edits.
+    - Compare the current block with the snapshot and identify which
+      changes belong to this fix attempt before running `revert`.
+    - If you find unrelated changes or cannot identify the edits,
+      preserve the current file and follow [Recovery](#recovery).
+- **Recorded fix.** `revert` compares the block with `fixed_lines`.
+    - If the current text differs, it reports `not reverted` and
+      leaves the block alone.
+
+After these checks, revert the changed code:
 
 ```bash
 python3 $TC/toolchain_update_fix.py revert --examples "$RUN_DIR/examples.yaml" --key "<key>"
 ```
 
 Code examples that were already pinned and still differ under DUT may be
-fixed too; a fixed one loses its pin at apply time.
+fixed too. Removing their pins still requires the
+[apply checks](#applied-changes) to succeed.
 
 ### Human review
 
 The AI verdict is recorded for the human reviewer, not acted on
 automatically.
+
+> **Accepting a checked fix**
+>
+> Taking a snapshot can make `fixed` available in the review tools
+> before the fix has passed `check`. Use `fixed` only when `record` has
+> saved the changed text, diff, and successful DUT check. Finish or
+> revert any incomplete fix before handing it to the reviewer.
+
+Keep the decision and its explanation in `examples.yaml` through a
+review tool. A decision discussed only in chat is unavailable to apply
+and to a later reviewer. The tools save each submitted decision
+immediately by replacing the YAML file, so review can be interrupted
+and resumed. Close a review tool before another tool or verdict command
+writes the same file; each tool loads its own copy of the records.
 
 - Every code example still goes to the user regardless of confidence.
     - See [Where you come in](README.md#where-you-come-in) and
@@ -621,6 +920,21 @@ frontend/vm/toolchain_update/.venv/bin/python3 \
   --examples "$RUN_DIR/examples.yaml"
 ```
 
+- **Reading logs.** The GUI shows the full REF and DUT logs for each
+  differing stage and highlights the differing lines.
+    - Drag the separators to resize the list and log panes.
+    - Log paths are absolute paths as seen from the VM. The host tools
+      translate `/vagrant/frontend/` and `/vagrant/content/` to this
+      checkout and use other paths as written.
+    - If a log will not open, check that it is in a synced folder and
+      that its recorded VM prefix matches that folder.
+- **Saving a decision.** If saving fails, the GUI reports the error
+  and keeps the example pending.
+    - Resolve the write problem before continuing.
+- **Starting the GUI.** If it reports a missing display or PySide6
+  installation, check the host setup or use a
+  [review fallback](#review-fallbacks).
+
 #### Review fallbacks
 
 The external diff viewer and terminal interface provide alternatives to
@@ -642,6 +956,16 @@ python3 frontend/vm/toolchain_update/toolchain_update_review_difftool.py \
 python3 frontend/vm/toolchain_update/toolchain_update_review.py \
   --examples "$RUN_DIR/examples.yaml" --reviewer "<your name>"
 ```
+
+- The [external-viewer tool](toolchain_update_review_difftool.py) opens
+  one pair of full logs per differing stage.
+    - Close the viewer to reach the terminal decision prompt.
+    - If the viewer is unavailable or either log is missing, the tool
+      prints the available text.
+- The [terminal tool](toolchain_update_review.py) shows the recorded
+  `residual_diff` excerpts.
+    - When an excerpt is incomplete or absent, open the referenced full
+      logs separately.
 
 ### Pending decisions
 
@@ -686,14 +1010,31 @@ python3 $TC/toolchain_update_recompute_report.py \
   --report "$RUN_DIR/report.yaml" --examples "$RUN_DIR/examples.yaml"
 ```
 
+- **Failure percentage.** The summary counts published and hidden
+  examples separately.
+    - Only `failed` counts as a failure. `pass`, `ignored_diff`, and
+      `fixed` all count toward the total.
+    - The script compares the published failure percentage with
+      `meta.threshold_percent`.
+- **Update decision.** An initial `abort` can become `proceed` after
+  review accepts benign differences or checked fixes.
+    - Resolve all pending decisions before applying the update, even
+      if the failure percentage already permits it. See
+      [When the decision is valid](PROCESS.md#when-the-decision-is-valid).
+
 ### Abort restoration
 
 Check `$RUN_DIR/report.yaml`'s `summary.decision`. If it says `abort`,
 the starting setup must be restored. Do not run
 [step 10](#10-update-application-and-validation). `toolchain.ini` should
 still match the state restored in
-[step 5](#5-restoration-of-the-starting-setup); revert the fix attempts
-from [step 8](#8-ai-analysis-and-human-review):
+[step 5](#5-restoration-of-the-starting-setup). Revert the fix attempts
+from [step 8](#8-ai-analysis-and-human-review).
+
+Before running `revert --all`, inspect every snapshot-only fix as
+described in [Before reverting a fix](#before-reverting-a-fix). If any
+current block contains changes you cannot safely revert, preserve the
+file and use [Recovery](#recovery).
 
 ```bash
 python3 $TC/toolchain_update_fix.py revert --examples "$RUN_DIR/examples.yaml" --all
@@ -747,7 +1088,38 @@ reviewed decisions from [steps 8–9](#8-ai-analysis-and-human-review):
   symlinks.
 - It applies confirmed `:class:` edits.
 
-It refuses to run while any code example is pending.
+For each block, the [apply script](toolchain_update_apply.py) uses its
+final status and the unpin manifest as follows:
+
+| Starting pin | Final status | Applied result |
+| --- | --- | --- |
+| Pinned | `pass`, `ignored_diff`, or `fixed` | Attempts to remove the restored pin, subject to the checks below. |
+| Pinned | `failed` | Keeps the restored pin and reports `pin_retained`. |
+| Unpinned | `failed` | Adds pins to the versions REF actually used for every tool whose version differed. |
+| Unpinned | `fixed` | Keeps the accepted code change and leaves the block unpinned. |
+| Unpinned | `pass` or `ignored_diff` | Leaves the block unpinned. |
+
+Apply refuses to run while any code example is pending. Once all
+decisions are final, how it applies edits depends on the decision and
+the current source.
+
+- **Reverting a rejected fix.** The script attempts to revert the fix
+  before applying the decision the reviewer chose instead.
+    - If the current block differs from the saved fixed text, the
+      revert leaves the block alone and reports a failure. Apply can
+      continue with further edits.
+- **Removing a pin.** The script compares the restored directive with
+  `original_line` and the current block body with the manifest's
+  `block_checksum`.
+    - A mismatch leaves the pin in place and reports a failed change.
+      The checksum check also applies to an accepted fix.
+- **Adding a pin.** The script uses the REF version for each tool whose
+  version differed between the runs.
+    - If the comparison gives no version differences, the script pins
+      all three tools to the supplied REF defaults.
+
+The script also adds missing DUT versions to `[toolchains]`. If an edit
+fails, follow [Application failures](#application-failures).
 
 A pin also affects the website buttons and automated checks:
 
@@ -772,9 +1144,10 @@ reports an error:
       VM's default toolchain.
     - The script does not undo completed changes when a later change
       fails.
-- Find the failed changes in `applied.changes`, using the entries with
-  `ok: false`.
-    - The script exits nonzero if any change cannot be applied.
+- Read the diagnostics and inspect the changed files and links. If the
+  script saved `applied.changes`, look for `ok: false` entries.
+    - A failure while updating the defaults can occur before the script
+      saves the `applied` section.
 - Do not run [step 11](#11-toolchain-configuration-pruning) or
   [step 12](#12-final-report-and-vm-cleanup) until the failure is
   understood.
@@ -873,10 +1246,17 @@ python3 $TC/toolchain_update_prune_ini.py --toolchain-ini "$INI" --content-dir c
 
 Inspect the resulting `toolchain.ini`:
 
-- Every retained non-default version must correspond to a remaining
-  content pin whose need was checked during review.
-- If no pins remain, each tool's list should contain only its default
-  version.
+- **Check that required versions are listed.** Every current default and
+  every remaining content pin must appear under `[toolchains]` for its
+  tool.
+    - Add any missing required version before the removal preview. The
+      [pruning script](toolchain_update_prune_ini.py) filters the existing
+      lists, so it cannot add a missing version.
+- **Check that listed versions are required.** Every retained non-default
+  version must correspond to a content pin whose need was checked during
+  review.
+    - If no pins remain, each tool's list should contain only its default
+      version.
 
 This step changes the configuration;
 [step 12](#12-final-report-and-vm-cleanup) removes the unused
@@ -896,6 +1276,23 @@ removed. Run the cleanup without deletion first:
 bash $TC/toolchain_update_vm_cleanup.sh
 ```
 
+The [cleanup script](toolchain_update_vm_cleanup.sh) uses the pruned
+`[toolchains]` lists to determine which versions to keep. It checks the
+complete removal list against both default and selected links before
+deleting any version.
+
+- **If a link points to a proposed removal**, cleanup stops before
+  removing anything. Resolve the reported conflict before retrying.
+    - For an incorrect default link, use the
+      [default-setting command](#3-dut-activation) with the intended
+      versions.
+    - For an unexpected selected link, follow the preflight guidance in
+      [step 1](#1-ref-test-run).
+    - After resolving the conflict, run preflight and the preview again.
+- **If the preview completes**, use its list in the final report. The
+  proposed removals concern VM installations. The shared download
+  cache stays available.
+
 ### Final report and approval
 
 The user needs the final results and the proposed removals before
@@ -914,10 +1311,10 @@ Explain two details when presenting the report:
 - Every line number in `applied` was recorded *before* this run's edits.
     - An inserted `:class:` line or a fix moves later blocks.
     - `$RUN_DIR/line_shifts.yaml` records every shift.
-- A new pin names every tool whose version differed between the runs;
-  see [What a pin costs](PROCESS.md#what-a-pin-costs).
-    - A build or prove regression therefore also pins GPRbuild, keeping
-      that version installed.
+- A new pin names every tool whose version differed between the runs.
+  This includes GPRbuild if its version differed, or if the script fell
+  back to pinning all three REF defaults. See
+  [What a pin costs](PROCESS.md#what-a-pin-costs).
 
 **Stop and present this report to the user before deleting anything.**
 Ask explicitly whether cleanup may run, and wait for approval. This
@@ -927,7 +1324,19 @@ versions.
 ### Approved removal
 
 Run the deletion command only after the user explicitly approves the
-cleanup:
+cleanup. In a resumed shell, source the saved `environment.sh` as in
+[Run records and saved environment](#run-records-and-saved-environment).
+
+- Confirm that `LEARN_VM_TOOLCHAIN_ROOT` matches the current
+  `toolchain.ini` root. The cleanup preview reads the INI and the
+  [removal helper](../vm_cache_gnat_remove.sh) uses the exported value.
+- Run the [removal preview](#removal-preview) again immediately before
+  deletion. Cleanup calculates the list each time it runs.
+    - If there is nothing to remove, stop here.
+    - If the list differs from the approved list, present the revised
+      list and wait for approval before deleting anything.
+    - Keep the configuration and installations stable between the
+      final preview and deletion.
 
 ```bash
 bash $TC/toolchain_update_vm_cleanup.sh --delete
