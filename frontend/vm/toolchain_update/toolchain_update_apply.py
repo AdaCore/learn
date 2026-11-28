@@ -96,15 +96,7 @@ OPTION_LINE_RE = re.compile(r"\s*:[\w-]+:")
 BUTTON_TOKEN_RE = re.compile(r"\s+(\S+?)_button\b")
 DIRECTIVE_INDENT_RE = re.compile(r"^(\s*)\.\. code::")
 
-# A button does two things: it puts a widget on the published page, and it
-# tells the checker what to do with the block (build it, run it, prove it).
-# The checker only allows ``no_button`` on a pinned block, and ``no_button``
-# asks for nothing -- so replacing a button with it silently turns the check
-# off unless the class that asks for the same check is added at the same
-# time. These are the classes the pipeline treats as equivalent to each
-# button (``blocks.py``'s run_it/compile_it/prove_it), and the way every
-# pinned block already in content/ is written (``no_button`` + ``:class:
-# ada-run``, for instance).
+# Pins require no_button. Add the equivalent class to preserve the check.
 BUTTON_EQUIVALENT_CLASS = {
     "run": "ada-run",
     "compile": "ada-compile",
@@ -154,15 +146,9 @@ LEDGER: EditLedger
 
 
 def _body_indent(lines: list[str], directive_index: int) -> str:
-    """The indentation of the block's own content, which a new ``:class:``
-    line has to share.
+    """Return the body indentation required for a new ``:class:`` option.
 
-    An option line indented deeper than the body is not an option to
-    docutils: it becomes part of the directive's arguments and the block
-    fails to parse ("maximum 1 argument(s) allowed, 3 supplied"). The
-    directive's indent plus a fixed four is therefore not safe -- a block
-    whose body is indented by three (they exist) breaks. The body is the
-    first non-blank line after the directive that isn't itself an option.
+    Docutils reads a more deeply indented option as a directive argument.
     """
     for line in lines[directive_index + 1:]:
         if not line.strip():
@@ -281,18 +267,9 @@ def drop_pin(unpin_entry: dict) -> tuple[bool, str | None, list[str]]:
 
 def add_pin(rst_file: str, line_no: int, project: str,
             versions: dict[str, str]) -> tuple[bool, list[str]]:
-    """Add a version pin to the directive at ``rst_file:line_no``.
+    """Pin the block at the recorded directive line.
 
-    ``line_no`` is already the directive line (examples.yaml records it the
-    same way unpin_manifest.yaml does -- see compare.py's ``directive_line``)
-    -- no searching for it by project name, which would be ambiguous
-    whenever a project is built from more than one ``.. code::`` block.
-
-    Returns whether the pin was written and which buttons had to be
-    replaced with ``no_button`` to make the pin legal for the checker. Each
-    replaced button's check is kept alive through its equivalent class (see
-    ``BUTTON_EQUIVALENT_CLASS``); without that, the pinned block would never
-    be built, run or proved again, and a pin nobody checks is worthless.
+    Return whether the pin was written and which buttons were replaced.
     """
     original_line = line_no
     line_no = LEDGER.adjusted(rst_file, line_no)
@@ -329,14 +306,7 @@ def add_pin(rst_file: str, line_no: int, project: str,
 
 
 def set_variable_output_class(rst_file: str, line_no: int, project: str, add: bool) -> bool:
-    """Add or remove the ada-run-expect-variable-output class on a block.
-
-    A block's :class: line (if any) sits on the line immediately after its
-    .. code:: directive -- see Block.get_blocks_from_rst's own handling of
-    `classes_re`. ``line_no`` is that directive's own line as recorded
-    before this script ran (adjusted here for lines inserted above it) --
-    see ``add_pin`` for why this doesn't search by project name.
-    """
+    """Add or remove the variable-output class at the recorded directive."""
     what = f"{'add' if add else 'remove'} the variable-output class for {project}"
     original_line = line_no
     line_no = LEDGER.adjusted(rst_file, line_no)
@@ -372,12 +342,9 @@ def bump_default_version(toolchain_ini: str, versions: dict[str, str]) -> None:
 
 
 def tools_to_pin(example: dict, fallback_ref: dict[str, str]) -> dict[str, str]:
-    """Which tools to pin for a newly failing block, and to which version.
+    """Return the REF versions for tools that differed between runs.
 
-    Every tool whose version differed between the REF and DUT runs of this
-    block, pinned to what REF actually ran under. If the example doesn't
-    carry that information (an examples.yaml from an older compare), pin
-    all three to the REF defaults rather than guess from the stage name.
+    Use all REF defaults if the comparison supplies no version differences.
     """
     ref_tc = example.get("ref_toolchain") or {}
     dut_tc = example.get("dut_toolchain") or {}
@@ -429,11 +396,7 @@ def main() -> int:
         return 1
 
     manifest = load_yaml(args.unpin_manifest, default={"unpinned": []})["unpinned"]
-    # Keyed by (file, line) -- both files are normalized (_common.normalize_path)
-    # and record the .. code:: directive's own line the same way (see
-    # compare.py's directive_line / unpin.py's find_directive_index), so the
-    # two agree on identity for the same block even when a project is built
-    # from more than one .. code:: block.
+    # Match manifest and comparison records by normalized file and directive line.
     by_file_line_unpinned = {(e["file"], e["line"]): e for e in manifest}
 
     ref_versions = {tool: getattr(args, f"ref_{tool}") for tool in TOOLS}

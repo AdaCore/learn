@@ -209,10 +209,7 @@ def revert_example(example: dict, ledger: EditLedger) -> tuple[bool, str | None]
     lines[start:end] = fix["original_lines"]
     with open(rst_file, "w", encoding="utf-8") as f:
         f.writelines(lines)
-    # Only a *recorded* fix put its line delta into the ledger; an edit
-    # abandoned before 'record' never did, so reverting it must not add a
-    # compensating entry either, or every later block in the file would be
-    # looked up at the wrong line.
+    # Only a recorded fix has a line shift to undo in the ledger.
     if fix.get("fixed_lines") is not None:
         ledger.record(rst_file, fixed_block_location(example)[1],
                       len(fix["original_lines"]) - len(current), "fix reverted")
@@ -296,14 +293,8 @@ def check_example(example: dict, ledger: EditLedger, run_dir: str, toolchain_ini
     rst_file, lines, start, end = current_block(
         example, ledger, (normalize_path(example["rst_file"]), example["line"]))
 
-    # The checker is run on a scratch copy of the .rst that holds only this
-    # project's blocks up to and including the example's own, each
-    # separated by a line of prose. A project is built from every block
-    # that shares its ``project=``, in order, so the example's block alone
-    # is not a buildable unit when a declaration block precedes it -- and
-    # the checker's ``--code-block-at`` option deactivates every other
-    # block, which is exactly what makes it unusable here. Blocks after the
-    # example's are left out, as they were when the full run checked it.
+    # Keep the preceding blocks of the same project in the scratch copy.
+    # The checker's --code-block-at option would disable those inputs.
     from rst_code_example_pipeline import blocks as rst_blocks
     own = None
     project_blocks: list[tuple[int, int]] = []
@@ -332,11 +323,7 @@ def check_example(example: dict, ledger: EditLedger, run_dir: str, toolchain_ini
     with open(scratch_rst, "w", encoding="utf-8") as f:
         for i, (b_start, b_end) in enumerate(project_blocks):
             f.write(f"Block {i + 1} of {len(project_blocks)} of this project.\n\n")
-            # Pins come off in the scratch copy, as RUNBOOK step 2 takes
-            # them off for the DUT run: the checker chooses its gnatprove
-            # switches from the version a block *declares*, so a block
-            # still pinned to an old version would be run with that
-            # version's switches against the candidate on PATH.
+            # Remove pins so the scratch check uses DUT for every project block.
             f.write(pin_re.sub("", lines[b_start]))
             f.writelines(lines[b_start + 1:b_end])
             if not lines[b_end - 1].endswith("\n"):

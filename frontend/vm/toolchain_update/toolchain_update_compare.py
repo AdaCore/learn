@@ -112,24 +112,12 @@ FLUSH_EVERY = 50
 
 
 def block_key(rst_file: str, line_start: int) -> str:
-    """The stable identifier for one checked block: its own source location.
-
-    Used as the key throughout -- in examples.yaml, and by
-    toolchain_update_apply.py to act on the exact block a record describes,
-    with no re-matching by project name required.
-    """
+    """Identify one checked block by its source location."""
     return f"{rst_file}:{line_start}"
 
 
 def load_hidden_markers(content_dir: str) -> tuple[list[str], list[str]]:
-    """Read hidden.txt (whole hidden courses) and hidden_contents.txt
-    (individual hidden files/globs within otherwise-published courses).
-
-    Mirrors the Makefile's own HIDDEN_BOOKS/HIDDEN_CONTENTS handling
-    (frontend/Makefile's rst_hidden_files/filter_rst_files) closely enough
-    to classify examples correctly, without reimplementing Make's exact
-    shell-glob semantics line for line.
-    """
+    """Read the course names and file patterns that mark hidden content."""
     def read_lines(path: str) -> list[str]:
         if not os.path.isfile(path):
             return []
@@ -156,16 +144,10 @@ def is_hidden_rst_file(rst_file: str, content_dir: str,
 
 
 def directive_line(rst_file: str, line_start: int, file_cache: dict[str, list[str]]) -> int:
-    """The actual ``.. code::`` line number (1-based) for a block.
+    """Return the 1-based directive line for a checked block.
 
-    ``block.line_start`` (from ``block_info.json``) is not that line itself
-    -- see ``_common.find_directive_index``. Resolving it here, against the
-    live file, is what makes this number match exactly what
-    ``toolchain_update_unpin.py`` recorded in ``unpin_manifest.yaml`` for
-    the same block (both scan backward from the same anchor against files
-    whose *line numbers* are identical before and after unpinning, even
-    though a pinned line's *text* differs) -- which is what lets
-    ``toolchain_update_apply.py`` match the two by plain (file, line).
+    Use the same directive lookup as the unpin manifest so the two records
+    can be matched by file and line.
     """
     if rst_file not in file_cache:
         with open(rst_file, "r", encoding="utf-8") as f:
@@ -174,15 +156,7 @@ def directive_line(rst_file: str, line_start: int, file_cache: dict[str, list[st
 
 
 def find_checked_blocks(run_root: str) -> dict[str, dict]:
-    """Map each checked block's key (see ``block_key``) to its info.
-
-    A checked block's directory holds its own ``block_info.json`` (written
-    by the extraction step) right next to its logs -- the authoritative
-    record of which project, file, and line it came from, and what
-    toolchain version was actually resolved for it. Reading that is what
-    lets two blocks that happen to share a project name stay distinct here,
-    rather than one silently overwriting the other's entry.
-    """
+    """Read block metadata and index the blocks by source location."""
     mapping: dict[str, dict] = {}
     file_cache: dict[str, list[str]] = {}
     for log_name in LOG_NAMES:
@@ -195,10 +169,7 @@ def find_checked_blocks(run_root: str) -> dict[str, dict]:
                       f"{rst_constants.BLOCK_INFO_FILENAME} -- skipping it, "
                       f"it can't be matched to a source location.")
                 continue
-            # Normalized so this matches toolchain_update_unpin.py's manifest
-            # ("file") and toolchain_update_lint_variable_output.py's
-            # candidates ("rst_file") for the same source file -- see
-            # _common.normalize_path.
+            # Normalize paths so comparison and unpin records can match.
             rst_file = normalize_path(block.rst_file)
             key = block_key(rst_file, block.line_start)
             if key in mapping:
@@ -225,10 +196,7 @@ def find_checked_blocks(run_root: str) -> dict[str, dict]:
                     tool: list(getattr(block, f"{tool}_version")) for tool in TOOLS
                 },
                 "classes": list(block.classes or []),
-                # The checker's own verdict for the block on this side, read
-                # from block_checks.json: status_ok already folds in what
-                # the block *expects* (an ada-expect-compile-error block
-                # whose build fails is ok; one whose build succeeds is not).
+            # The checker outcome already accounts for expected failures.
                 "check_ok": _check_status(block_dir),
             }
     return mapping
@@ -246,17 +214,9 @@ def _check_status(block_dir: str) -> bool | None:
 
 
 def change_kind(ref_ok: bool | None, dut_ok: bool | None) -> str:
-    """How the checker's verdict moved between the two sides.
+    """Classify the change in checker outcomes between REF and DUT.
 
-    ``regression``: passed under REF, fails under DUT. ``improvement``:
-    failed under REF, passes under DUT -- an example that was broken as
-    published (or pinned for a failure that the candidate no longer has)
-    and now works; the diff is good news, not a regression, unless the
-    prose describes the old failure. ``output_differs``: the checker is
-    satisfied on both sides and only the recorded output differs (the usual
-    case: addresses, reworded messages). ``still_failing``: the checker
-    fails on both sides and the output differs. ``unknown``: no checker
-    record on at least one side.
+    Return ``unknown`` if either side lacks a checker outcome.
     """
     if ref_ok is None or dut_ok is None:
         return "unknown"
@@ -397,7 +357,7 @@ def compare_block(key: str, info: dict, ref_info: dict | None, dut_info: dict | 
 
 
 def load_run_info(output_dir: str, explicit: str | None) -> dict | None:
-    """``<kind>.run.yaml`` as written by toolchain_update_run.sh, if present."""
+    """Read the available run metadata, excluding the full preflight details."""
     path = explicit or (os.path.abspath(output_dir).rstrip(os.sep) + ".run.yaml")
     info = load_yaml(path, default=None)
     if info is None:

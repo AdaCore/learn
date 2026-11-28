@@ -90,11 +90,7 @@ echo "Running make (log: ${log_file}) ..."
 started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 echo "${started}"
 
-# make's own exit status is data here, not a reason to stop: a DUT run with
-# regressions exits non-zero by design. Capture it and carry on.
-# The test driver is a Python program writing to a pipe (tee), so its
-# output would be block-buffered and the log would stay empty for minutes
-# at a time; unbuffered output makes the log usable as a progress indicator.
+# Stream the test log and record make's exit status even if a test fails.
 export PYTHONUNBUFFERED=1
 set +e
 (

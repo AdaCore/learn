@@ -47,10 +47,7 @@ PIN_PATTERNS = {
 
 
 def find_rst_files(content_dir: str) -> list[str]:
-    # Normalized so the manifest's "file" always matches what
-    # toolchain_update_compare.py reads back out of block_info.json
-    # (an absolute path, via the Makefile's own $(abspath)), regardless of
-    # whether --content-dir was given as relative or absolute here.
+    # Normalize paths to match the block metadata, even for relative inputs.
     return sorted(
         normalize_path(p)
         for p in glob.glob(os.path.join(content_dir, "**", "*.rst"), recursive=True)

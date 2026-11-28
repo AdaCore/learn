@@ -1,19 +1,7 @@
-"""Shared helpers for the toolchain-update scripts.
+"""Shared helpers for the toolchain update scripts.
 
-Nothing here is a CLI entry point -- this module exists so the individual
-``toolchain_update_*`` scripts do not each reimplement the same small pieces:
-reading and (crash-safely) writing the run's YAML files, and hashing a code
-block's text for the unpin manifest.
-
-Crash safety: every write in this process goes through ``atomic_write_yaml``,
-which writes the new content to a temporary file in the same directory and
-then renames it over the target. A rename within one filesystem is atomic,
-so a reader (including a human looking at the file, or a crash partway
-through a run) never observes a half-written file -- it sees either the
-previous complete snapshot or the new one, never something in between. This
-is what lets ``report.yaml``/``examples.yaml``/``unpin_manifest.yaml`` be
-rewritten after every single unit of work without ever risking an invalid
-file on disk.
+Read and write run records, locate code blocks, and manage toolchain
+defaults and review decisions.
 """
 
 from __future__ import annotations
@@ -33,29 +21,15 @@ DIRECTIVE_RE = re.compile(r"\s*\.\. code::")
 
 TOOLS = ("gnat", "gnatprove", "gprbuild")
 
-# The class a content author puts on a block whose runtime output is known to
-# vary between runs (a printed address, a random number, a clock read). The
-# pipeline itself does not interpret it; toolchain_update_compare.py records
-# it per example and the review tools show it, so a reviewer looking at a
-# run-stage difference knows the content already expected one.
+# Record the author's expectation of variable runtime output for reviewers.
 VARIABLE_OUTPUT_CLASS = "ada-run-expect-variable-output"
 
 
 def find_directive_index(lines: list[str], before: int) -> int:
-    """Locate the ``.. code::`` line a block's ``line_start`` descends from.
+    """Find the directive before the parser's recorded block start.
 
-    ``CodeBlock.line_start`` (from ``blocks.py``) is not a fixed offset from
-    the directive line: ``Block.get_blocks_from_rst`` advances it again when
-    it passes a ``:class:`` line, so the directive sits one line further
-    back for a block that has one than for a block that doesn't. Scanning
-    backward for the directive itself is what stays correct either way --
-    and it's the one piece of line-location logic every script here that
-    edits or re-locates a ``.. code::`` block needs, so it lives here once
-    rather than being redefined per script.
-
-    Raises ``ValueError`` if no directive line is found, which signals a
-    caller is working from a stale line number (e.g. the file has changed
-    since whatever produced ``before`` was recorded).
+    A class option can change the offset from that start. Raise
+    ``ValueError`` if no directive is found.
     """
     for i in range(before - 1, -1, -1):
         if DIRECTIVE_RE.match(lines[i]):
@@ -69,38 +43,19 @@ def utc_now_iso() -> str:
 
 
 def normalize_path(path: str) -> str:
-    """Canonicalize a source file path for use as a cross-script match key.
-
-    ``toolchain_update_unpin.py`` is typically invoked with a relative
-    ``--content-dir``, while ``block_info.json`` (read by
-    ``toolchain_update_compare.py``) records whatever path the Makefile's
-    own ``CONTENT_DIR`` resolved to, which is always absolute (it is built
-    with ``$(abspath ...)``). Without normalizing both to the same form,
-    ``unpin_manifest.yaml`` and ``examples.yaml`` would record the same file
-    under two different-looking paths and never match as the same block.
-    """
+    """Resolve a source path so records can match across the update scripts."""
     return os.path.realpath(path)
 
 
 def sha256_text(text: str) -> str:
-    """A stable content hash for a code block's body.
-
-    Used only to let a later step notice that a block's content has changed
-    since it was recorded -- not compared against any hash computed
-    elsewhere in the pipeline, so the algorithm is a free choice here.
-    """
+    """Hash a code block's body to detect changes after it was recorded."""
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def block_checksum_at(rst_file: str, directive_line: int) -> str | None:
-    """The body checksum of the block whose ``.. code::`` is at ``directive_line``.
+    """Parse the file and hash the block body at the given directive line.
 
-    Re-parses the file with the pipeline's own block parser and returns
-    ``sha256_text`` of the matching block's body, or ``None`` if no block
-    starts at that line. This is what lets ``toolchain_update_apply.py``
-    confirm that the block it is about to act on still has the body the
-    comparison was run against, and lets ``toolchain_update_restore.py``
-    warn when it doesn't.
+    Return ``None`` if the directive does not identify a block.
     """
     from rst_code_example_pipeline import blocks as rst_blocks  # local: heavy import
 
@@ -183,13 +138,9 @@ def read_ini(path: str | Path) -> configparser.ConfigParser:
 
 
 def set_ini_values(path: str | Path, section: str, values: dict[str, str]) -> None:
-    """Rewrite ``key = value`` lines under ``[section]``, touching nothing else.
+    """Replace values in one INI section in place.
 
-    ``configparser.write`` was the first version of this: it drops the
-    file's empty ``[DEFAULT]`` header and the column alignment of every key,
-    so a run that changed nothing of substance still left ``toolchain.ini``
-    showing as modified. Editing the value in place keeps the diff limited
-    to the values that actually changed.
+    Preserve the file's section headers and key alignment.
     """
     path = Path(path)
     with open(path, "r", encoding="utf-8") as f:
@@ -227,23 +178,10 @@ def ini_toolchain_list(config: configparser.ConfigParser, tool: str) -> list[str
 
 def relink_default_toolchains(toolchain_ini: str | Path,
                               versions: dict[str, str]) -> dict[str, str] | None:
-    """Point ``<default>/<tool>`` at ``<root>/<tool>/<version>`` for each tool.
+    """Point each default link at the requested installed version.
 
-    The VM finds a block's compiler through ``PATH``, which the Vagrantfile
-    builds from ``<selected>/<tool>/bin`` (set per block, only for pinned
-    blocks) followed by ``<default>/<tool>/bin``. ``<default>/<tool>`` is a
-    symlink created once, at provisioning time, from the ``[default_version]``
-    of that moment. Changing ``[default_version]`` in ``toolchain.ini`` alone
-    therefore changes which version the *Python* side believes is the
-    default, but not which compiler an unpinned block actually runs under.
-    Every step that changes ``[default_version]`` has to re-point these links
-    too, or the DUT run silently runs under the REF toolchain.
-
-    Returns the new link targets, or ``None`` when the ``<default>``
-    directory does not exist on this machine (a host without the toolchain
-    tree, where only the ``.ini`` edit is meaningful). A version whose
-    install directory is missing is an error, not a skip -- running without
-    the toolchain installed would make the run meaningless.
+    Return the link targets, or ``None`` if there is no default-link directory.
+    A missing version is an error.
     """
     targets = check_toolchains_installed(toolchain_ini, versions, quiet=True)
     if targets is None:
@@ -288,13 +226,9 @@ def check_toolchains_installed(toolchain_ini: str | Path, versions: dict[str, st
 
 
 def set_default_versions(toolchain_ini: str | Path, versions: dict[str, str]) -> None:
-    """Change ``[default_version]`` and re-point the VM's default symlinks.
+    """Update the configured defaults and the VM's default links.
 
-    The single entry point every step that changes the default goes
-    through (the provisional switch to the DUT, the restore to REF, and
-    the permanent bump at apply time), so that none of them can forget the
-    symlink half. The install check runs first, so a missing toolchain
-    leaves the ``.ini`` untouched.
+    Verify installation before changing the configuration.
     """
     check_toolchains_installed(toolchain_ini, versions)
     set_ini_values(toolchain_ini, "default_version", versions)
@@ -302,25 +236,13 @@ def set_default_versions(toolchain_ini: str | Path, versions: dict[str, str]) ->
     relink_default_toolchains(toolchain_ini, versions)
 
 
-# The C-accelerated loader/dumper where PyYAML has them (libyaml): an
-# examples.yaml for a full content run is well over a megabyte, and the pure
-# Python implementation needs several seconds for it on every review decision
-# and every compare flush. The output is the same YAML either way.
+# Use PyYAML's C loader and dumper when available to speed up run records.
 _BaseLoader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 _BaseDumper = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
 
 
 class _ReadableDumper(_BaseDumper):  # type: ignore[misc,valid-type]
-    """A YAML dumper that renders multi-line strings as readable `|` blocks.
-
-    Without this, a residual diff or an instructions paragraph with embedded
-    newlines comes out as one folded, quoted scalar -- technically valid
-    YAML, but unreadable for exactly the fields a human (or a cold-start AI
-    reviewer) most needs to read clearly. Anchors/aliases are disabled too:
-    a list that happens to be referenced from two places would otherwise
-    come out as ``&id001`` / ``*id001``, which is correct YAML and
-    unreadable.
-    """
+    """Render multiline YAML strings as blocks and omit aliases."""
 
     def ignore_aliases(self, data: Any) -> bool:  # noqa: D102
         return True
@@ -335,14 +257,7 @@ _ReadableDumper.add_representer(str, _str_representer)
 
 
 def atomic_write_yaml(path: str | Path, data: Any) -> None:
-    """Write ``data`` as YAML to ``path``, never leaving a partial file.
-
-    Writes to a sibling temporary file first, flushes and fsyncs it, then
-    renames it over the target. The rename is what provides atomicity; the
-    flush+fsync beforehand is what makes sure the temporary file's content
-    actually reached disk before the rename makes it visible under the real
-    name.
-    """
+    """Write YAML to a sibling temporary file and sync it before replacement."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -374,12 +289,7 @@ def atomic_write_yaml(path: str | Path, data: Any) -> None:
 
 
 def load_yaml(path: str | Path, default: Any = None) -> Any:
-    """Read a YAML file, returning ``default`` if it does not exist yet.
-
-    A missing file is the ordinary state before the first write in a run,
-    not an error -- every script that reads one of these files starts from
-    whatever ``default`` makes sense for it (an empty list, an empty dict).
-    """
+    """Read YAML, returning the supplied default if the file is missing."""
     path = Path(path)
     if not path.is_file():
         return default
@@ -389,12 +299,9 @@ def load_yaml(path: str | Path, default: Any = None) -> Any:
 
 
 def pending_examples(examples: list[dict]) -> list[dict]:
-    """Examples compare.py escalated that still need a final decision.
+    """Return escalated examples that still need a decision.
 
-    Shared by every review tool (terminal, GUI, ...) and by
-    ``toolchain_update_apply.py`` so "what's still pending" is defined
-    exactly once. ``needs_investigation`` counts as pending: it parks an
-    example rather than deciding it, and apply must not act on it.
+    Include examples marked ``needs_investigation``.
     """
     return [
         e for e in examples
@@ -442,27 +349,19 @@ def change_summary(example: dict) -> str | None:
 
 
 def record_review_decision(example: dict, reviewer: str, decision: str, note: str) -> None:
-    """Apply a human's review decision to one example record, in place.
-
-    Shared by every review tool so each one updates ``status`` by the same
-    rule rather than risking two slightly different ideas of what a
-    decision means.
-    """
+    """Save the review decision and update the example's final status."""
     example["judgment"]["human_review"].update({
         "reviewer": reviewer, "decision": decision, "note": note,
         "timestamp": utc_now_iso(),
     })
-    # The example's overall status reflects the human's call, not the raw
-    # diff status anymore -- that's the whole point of escalation.
+    # The final status reflects the review decision.
     if decision == "ignored_diff":
         example["status"] = "ignored_diff"
     elif decision == "failed":
         example["status"] = "failed"
     elif decision == "fixed":
         example["status"] = "fixed"
-    # "needs_investigation" leaves status as "failed" (it counts against the
-    # threshold until resolved) and keeps the example pending, so the review
-    # tools bring it back and apply refuses to run while it's open.
+    # "needs_investigation" keeps the example pending and counted as failed.
 
 
 DECISIONS = ["ignored_diff", "fixed", "failed", "needs_investigation"]
@@ -476,8 +375,7 @@ DECISION_LABELS = {
 
 
 def fix_record(example: dict) -> dict | None:
-    """The fix recorded for an example by toolchain_update_fix.py, if any
-    (and not yet reverted)."""
+    """Return the example's recorded fix if it has not been reverted."""
     fix = example.get("judgment", {}).get("fix")
     if fix and not fix.get("reverted"):
         return fix
@@ -545,11 +443,7 @@ def prompt_decision(example: dict | None = None) -> tuple[str, str] | None:
     return (index_by_choice[choice], note)
 
 
-# The two directories the Vagrantfile actually syncs between host and VM
-# (see Vagrantfile's synced_folder lines) -- the repo root itself is not
-# synced, which is also why a run's artifacts live under frontend/, not the
-# repo root. Order matters only in that both are checked; neither is a
-# prefix of the other.
+# VM and host paths for the synced directories declared in Vagrantfile.
 SYNCED_DIRS = [
     ("/vagrant/frontend", "frontend"),
     ("/vagrant/content", "content"),
@@ -567,15 +461,9 @@ def repo_root(from_file: str) -> str:
 
 
 def vm_path_to_host(path: str | None, root: str) -> str | None:
-    """Translate a path as the VM sees it back to this machine's path.
+    """Translate paths under the VM's synced directories to host paths.
 
-    Log paths in examples.yaml are recorded as seen from the VM (e.g.
-    ``/vagrant/frontend/...``), since toolchain_update_compare.py runs
-    there. Any review tool meant to run on the host (a GUI needs a
-    display, which a plain SSH session into the VM doesn't have) needs
-    this translation to actually open the files it's pointed at. A path
-    not under either synced prefix is assumed to already be a host path
-    (e.g. the whole pipeline was run locally, without a VM at all).
+    Return other paths unchanged.
     """
     if path is None:
         return None
@@ -615,18 +503,9 @@ def counts_line(counts: dict) -> str:
 
 
 def summarize_examples(examples: list[dict], threshold_percent: float) -> dict:
-    """The full ``report.yaml`` ``summary`` block: counts, split by
-    published/hidden, plus the proceed/abort decision.
+    """Count published and hidden examples and apply the failure threshold.
 
-    Shared between ``toolchain_update_compare.py`` (the first computation,
-    right after comparing) and ``toolchain_update_recompute_report.py`` (run
-    again after review resolves escalated examples) so both compute the
-    decision the same way. They differ only in which ``examples`` list goes
-    in -- every example compare.py couldn't resolve on its own starts
-    ``status: failed`` and counts against the threshold until a review
-    decision changes it to ``ignored_diff``, which is exactly why a decision
-    made *after* compare.py ran has to be recomputed through here rather
-    than trusted from compare.py's own first pass.
+    Both comparison and review use the same decision rules.
     """
     published = [e for e in examples if not e["hidden"]]
     hidden = [e for e in examples if e["hidden"]]

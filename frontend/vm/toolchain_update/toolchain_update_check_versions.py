@@ -36,9 +36,7 @@ from _common import TOOLS, ini_toolchain_list, read_ini  # noqa: E402
 RELEASES_URL = "https://api.github.com/repos/alire-project/GNAT-FSF-builds/releases"
 PER_PAGE = 100
 
-# Tags look like "gnat-16.1.0-1", "gnatprove-16.1.0-1", "gprbuild-26.0.0-1".
-# These are excluded outright, not just deprioritized -- they are not
-# candidates for the published default under any circumstance.
+# Exclude unstable and macOS release tags.
 EXCLUDE_RE = re.compile(r"-rc\d*$|-snapshot$|-pre\d*$|-macos", re.IGNORECASE)
 LINUX_ASSET_RE = re.compile(r"-x86_64-linux-")
 

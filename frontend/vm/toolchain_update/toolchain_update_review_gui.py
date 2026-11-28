@@ -71,18 +71,7 @@ except ImportError:
 
 
 def _diff_format(edit: QPlainTextEdit) -> QTextCharFormat:
-    """A highlight format with readable contrast against this widget's theme.
-
-    Setting only a background color and leaving the foreground untouched
-    (the original approach here) keeps whatever text color the environment
-    was already using -- invisible when that happens to be light text (a
-    dark theme) under a light highlight background, which is exactly what
-    was reported. The fix the Qt docs point at for "what are this widget's
-    actual colors" is QWidget.palette()
-    (https://doc.qt.io/qt-6/qpalette.html) -- reading the editor's own
-    QPalette.Base color and picking a contrasting pair from that, rather
-    than assuming either a light or a dark theme ahead of time.
-    """
+    """Choose contrasting diff colors from the editor's background."""
     base = edit.palette().color(QPalette.ColorRole.Base)
     # Perceived brightness (ITU-R BT.601 luma weights) of the editor's own
     # background -- a generic light/dark test, not tied to one theme.
@@ -99,13 +88,9 @@ def _diff_format(edit: QPlainTextEdit) -> QTextCharFormat:
 
 def _line_selections(edit: QPlainTextEdit, fmt: QTextCharFormat,
                       line_start: int, line_end: int) -> list:
-    """ExtraSelections covering lines [line_start, line_end) of edit's document.
+    """Create full-width selections for the requested log lines.
 
-    Each selection spans the whole text block (one log line), not just the
-    part of it that fits on one screen line: ``LineUnderCursor`` stops at
-    the wrap boundary, so a long differing line was only shaded up to its
-    first wrap. ``FullWidthSelection`` additionally extends the shading to
-    the pane's full width, the way tkdiff/meld highlight a whole row.
+    Select whole text blocks so highlighting includes wrapped lines.
     """
     selections = []
     doc = edit.document()
@@ -127,15 +112,7 @@ def _line_selections(edit: QPlainTextEdit, fmt: QTextCharFormat,
 
 def highlight_differences(ref_edit: QPlainTextEdit, dut_edit: QPlainTextEdit,
                            ref_text: str, dut_text: str) -> None:
-    """Shade the lines that differ between ref_text and dut_text in each pane.
-
-    The point of showing REF and DUT side by side instead of just the
-    unified diff is to let a reviewer see the differing lines in their full
-    context -- but a wall of identical text with the one differing line
-    buried in it defeats that unless the differing lines are actually
-    visually distinct, the way tkdiff/meld do it. SequenceMatcher's opcodes
-    give exactly the line ranges that changed on each side.
-    """
+    """Highlight the line ranges that differ between the two logs."""
     ref_lines = ref_text.splitlines()
     dut_lines = dut_text.splitlines()
     matcher = difflib.SequenceMatcher(None, ref_lines, dut_lines, autojunk=False)
@@ -158,20 +135,10 @@ def highlight_differences(ref_edit: QPlainTextEdit, dut_edit: QPlainTextEdit,
 
 
 class AiAssessmentCard(QFrame):
-    """A compact, theme-safe display of the AI's first-pass verdict.
+    """Display the first-pass verdict, confidence, and reasoning.
 
-    Deliberately not the obvious "one QLabel with two lines of text"
-    approach -- that read as crowded, with no visual separation between a
-    short, structured fact (verdict + confidence) and a longer free-text
-    one (the reasoning). Two rows instead: a compact strip for the
-    verdict/confidence, and the reasoning spanning the full width below it.
-
-    Every color rule here is palette()-relative (``palette(mid)``,
-    ``palette(button)``, ``palette(button-text)``) rather than a hardcoded
-    value, and the "no verdict yet" state is rendered by disabling the
-    whole card so Qt's own Disabled color group handles the muted look --
-    both specifically to not repeat the white-on-white contrast bug a
-    hardcoded color caused earlier in this same file (see _diff_format).
+    Use Qt's palette for contrast across themes and its disabled colors
+    when there is no verdict.
     """
 
     def __init__(self) -> None:
@@ -267,10 +234,7 @@ class ReviewWindow(QMainWindow):
         data = load_yaml(examples_path, default={"examples": []})
         self.examples: list[dict] = data["examples"]
 
-        # A QSplitter (rather than a plain QHBoxLayout) so the boundary
-        # between the list and the detail pane has an actual draggable
-        # handle -- a layout stretch factor alone resizes both panes when
-        # the window resizes, but gives no way to adjust the split by hand.
+        # Let the reviewer resize the list and the detail pane independently.
         outer_split = QSplitter(Qt.Orientation.Horizontal)
         self.setCentralWidget(outer_split)
 
@@ -288,29 +252,19 @@ class ReviewWindow(QMainWindow):
         outer_split.setStretchFactor(1, 3)
         outer_split.setSizes([350, 1250])
 
-        # Project name and file location get their own lines -- one label
-        # trying to hold both read as a wall of text, and the location is
-        # secondary information, not something that needs the same weight
-        # as the name.
+        # Show the project name above its file location.
         self.project_name_label = QLabel()
         self.project_name_label.setStyleSheet("font-weight: bold; font-size: 14px;")
         self.project_name_label.setWordWrap(True)
         right.addWidget(self.project_name_label)
 
         self.project_path_label = QLabel()
-        # A couple of points smaller, and muted via the Disabled palette
-        # group (see AiAssessmentCard's own note on why: it's the
-        # theme-safe way to get a secondary/muted look without picking a
-        # color by hand).
+        # Use the theme's disabled colors for the secondary label.
         path_font = self.project_path_label.font()
         path_font.setPointSize(max(path_font.pointSize() - 1, 1))
         self.project_path_label.setFont(path_font)
         self.project_path_label.setEnabled(False)
-        # Without word-wrap, a QLabel's minimum size hint is wide enough to
-        # fit its entire text on one line -- and this label's text is a
-        # full file path, whose length varies from one example to the
-        # next. That varying minimum is what was pushing the splitter's
-        # boundary around on every selection change, not a splitter bug.
+        # Wrap paths so long labels don't change the splitter's minimum size.
         self.project_path_label.setWordWrap(True)
         right.addWidget(self.project_path_label)
 
@@ -475,11 +429,7 @@ class ReviewWindow(QMainWindow):
         self.dut_text.setPlainText(dut_full)
         highlight_differences(self.ref_text, self.dut_text, ref_full, dut_full)
 
-        # Both decision inputs start fresh for every example. Leaving the
-        # previous example's choice pre-selected made it one accidental
-        # click away from being recorded against the next one. The choices
-        # themselves depend on the example: "fixed" is only offered when a
-        # fix was recorded for it.
+        # Reset both inputs so a decision cannot carry over to the next example.
         self.decision_box.clear()
         for d in decisions_for(e):
             self.decision_box.addItem(DECISION_LABELS[d], d)
@@ -503,14 +453,8 @@ class ReviewWindow(QMainWindow):
         decision = self.decision_box.currentData()
         note = self.note_field.toPlainText().strip()
 
-        # The decision is applied to the in-memory record first and only
-        # then written out. If the write fails, the record is put back the
-        # way it was: otherwise the example would silently drop out of the
-        # pending list in memory while the file still shows it pending,
-        # the list rows would no longer line up with the GUI's own idea of
-        # what is pending, and the next Submit would act on an example the
-        # reviewer never looked at. Qt swallows exceptions raised in a
-        # slot, so the failure is reported explicitly as well.
+        # Restore the previous record if saving fails so the pending list
+        # still matches the file. Report the error in the GUI.
         saved_status = e.get("status")
         saved_review = dict(e["judgment"]["human_review"])
         record_review_decision(e, reviewer, decision, note)

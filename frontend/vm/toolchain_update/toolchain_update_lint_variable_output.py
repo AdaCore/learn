@@ -160,16 +160,7 @@ TASK_BODY_RE = re.compile(r"^\s*task\s+body\s+(\w+)\s+is\b", re.IGNORECASE | re.
 
 
 def task_output_interleaved(text: str) -> bool:
-    """More than one thread of control prints, so line order can vary.
-
-    Each ``task body X is ... end X;`` is cut out of the text; a body that
-    contains a ``Put``/``'Image`` counts as a printing task, and whatever
-    remains outside every task body (the main program, ordinary
-    subprograms) counts as one more printing context if it prints too.
-    Interleaving is possible when two task bodies print, when a task body
-    and the remainder both print, or when the printing task body belongs to
-    a ``task type`` (declared to be instantiated more than once).
-    """
+    """Flag potentially interleaved output from task bodies and other code."""
     printing_task = 0
     remainder = text
     for m in list(TASK_BODY_RE.finditer(text))[::-1]:
@@ -215,9 +206,7 @@ class Finding:
 
 
 def find_rst_files(content_dir: str) -> list[str]:
-    # Normalized so a confirmed candidate's rst_file matches what
-    # toolchain_update_apply.py (and examples.yaml) use for the same file --
-    # see _common.normalize_path.
+    # Use the same normalized paths as the comparison records.
     return sorted(
         normalize_path(p)
         for p in glob.glob(os.path.join(content_dir, "**", "*.rst"), recursive=True)
@@ -228,9 +217,7 @@ COMMENT_RE = re.compile(r"--[^\n]*")
 
 
 def matching_constructs(text: str, language: str = "ada") -> list[str]:
-    """The rules see the code without its comments: a comment ending in a
-    colon followed by a declaration on the next line read as a declaration
-    of the comment's last word, which hid the real one."""
+    """Find matching constructs, excluding Ada source comments."""
     if language == "ada":
         text = COMMENT_RE.sub("", text)
     rules = CONSTRUCTS if language == "ada" else C_CONSTRUCTS
