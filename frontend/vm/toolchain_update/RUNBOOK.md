@@ -539,7 +539,8 @@ python3 $TC/toolchain_update_fix.py record --examples "$RUN_DIR/examples.yaml" -
 The `record` command saves the fix for review:
 
 - It sets the verdict to `fixed`.
-    - `--confidence` defaults to 0.9.
+    - The `--confidence` option sets the confidence value; see
+      `toolchain_update_fix.py record --help` for its default.
 - It keeps the diff for the reviewer.
 - It appends the earlier first-pass analysis to the reasoning rather than
   replacing it.

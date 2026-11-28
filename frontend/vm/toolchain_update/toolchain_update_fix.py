@@ -441,7 +441,8 @@ def main() -> int:
                           help="what was changed and why, for the reviewer and the record")
     p_record.add_argument("--note-for-reviewer",
                           help="e.g. prose nearby that may need a matching edit by hand")
-    p_record.add_argument("--confidence", type=float, default=0.9)
+    p_record.add_argument("--confidence", type=float, default=0.9,
+                          help="confidence in the proposed fix (default: %(default)s)")
     p_verdict = sub.add_parser("verdict", help="record first-pass verdicts (one, or a batch)")
     common(p_verdict, key_required=False)
     p_verdict.add_argument("--verdict", choices=["ignored_diff", "failed"])
