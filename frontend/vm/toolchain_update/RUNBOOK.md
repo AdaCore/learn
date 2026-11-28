@@ -468,9 +468,10 @@ python3 frontend/vm/toolchain_update/toolchain_update_review.py \
 Keep going until nothing is left pending (each review tool reports how
 many remain). A code example marked "needs investigation" stays pending
 and comes back the next time a review tool runs, with the note that was
-left; step 10 refuses to run while any code example is pending. A
-recorded `ignored_diff` or `failed` is final as far as the tools go; to
-change one, edit `examples.yaml` by hand.
+left; step 10 refuses to run while any code example is pending. The
+review tools skip recorded `ignored_diff`, `fixed`, and `failed`
+decisions. Reopening one is described under
+[Changing a saved decision](PROCESS.md#changing-a-saved-decision).
 
 ## 9. Recompute the decision, then check it
 

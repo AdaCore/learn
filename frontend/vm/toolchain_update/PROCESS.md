@@ -272,49 +272,101 @@ described in
 
 ## Threshold
 
-The comparison is bounded by a threshold: if too many published code examples
-fail, the update is aborted outright — no `toolchain.ini` change, no
-`content/` change, nothing applied. That threshold lives at
-`toolchain_update_compare.py`'s `--threshold-percent` option; run the
-script with `--help` to see the current default. Hidden content is
-reported separately and doesn't count toward it.
+If too many published code examples still fail after review, we abort
+the update. The threshold sets the highest failure percentage we allow.
 
-`toolchain_update_compare.py` itself counts every unresolved difference as
-a failure, since nothing has been decided about it yet at that point.
-`toolchain_update_recompute_report.py`, run once judgment calls are made
-(see below), brings the threshold check up to date with what was actually
-decided — check the decision only after running it. A code example parked as
-"needs investigation" keeps counting as a failure until it is decided, and
-the apply step refuses to run while any code example is undecided or parked.
+### Which code examples count
+
+We count published and hidden code examples separately because only
+published code examples affect the update decision:
+
+- We use the published code examples to calculate the failure
+  percentage.
+- The report lists hidden code examples separately; they don't count
+  toward the threshold.
+
+The [comparison script](toolchain_update_compare.py)'s
+`--threshold-percent` option sets the limit. Its `--help` output gives
+the current default.
+
+### When the decision is valid
+
+When the comparison script first runs, it counts every difference as a
+failure. A reviewer may later accept a difference or a fix, so we must
+recalculate the failure percentage after review.
+
+- The [report script](toolchain_update_recompute_report.py) recalculates
+  the percentage and updates the decision in the report.
+- If a code example is marked `needs_investigation`, it still counts as
+  a failure.
+- If any code example is undecided or marked `needs_investigation`, the
+  apply script refuses to run, even if the failure percentage is within
+  the threshold.
+
+### If the update is rejected
+
+If the update is rejected, we skip the apply step. We put back the
+original code for any attempted fixes and restore the starting content,
+configuration, and toolchain links. We then check that they match the
+saved starting state. The commands for restoring and checking them are
+in [runbook step 9](RUNBOOK.md#9-recompute-the-decision-then-check-it).
 
 ## Judgment calls
 
-Every difference gets an AI first-pass verdict and confidence score.
-Regardless of that confidence, though, it's always sent on to a human for
-the final call. Three tools can do this, all run on your own machine rather
-than the VM: `toolchain_update_review_gui.py` (the primary one),
-`toolchain_update_review_difftool.py` (launches `meld`/`tkdiff`/etc. per
-code example if a GUI toolkit isn't wanted), and `toolchain_update_review.py`
-(plain terminal text, the last resort). This is the one point in the whole
-process that always needs you — see README.md's "Where you come in."
+A reviewer must decide what to do with every output difference. The AI
+suggests a verdict and explains why. You make the final decision,
+however confident the AI is.
 
-Four decisions are possible: `ignored_diff` (benign, the code example passes),
-`fixed` (offered only when a fix was recorded for the code example: accept the
-change to its code, no pin), `failed` (a real regression; the code example gets
-pinned, with the button cost described above, and a recorded fix is
-reverted first), and `needs_investigation` (park it; the code example stays
-pending and comes back in the review tools, with the note that was left,
-until it gets one of the others). A recorded `ignored_diff`, `fixed` or
-`failed` is final as far as the tools are concerned; changing one means
-editing `examples.yaml` by hand.
+### Review decisions
 
-Each code example's record also says which toolchain versions each side
-actually ran under (a block that already carried a pin ran under that pin
-on the REF side and under DUT on the DUT side, and that matters
-when reading a prove-stage difference), which stages differ
-(`failed_stages`), and the block's `:class:`
-values (`classes`), so a reviewer can tell an `ada-expect-compile-error`
-block, which is supposed to fail to build, from one that is not.
+Your decision tells the apply script what to do with the code example.
+The reviewer has four choices:
+
+| Decision | Meaning | What the apply script does |
+| --- | --- | --- |
+| `ignored_diff` | You accept the difference. | Uses DUT and removes any pin the code example no longer needs. |
+| `fixed` | You accept the checked fix. | Keeps the changed code and removes any pin the code example no longer needs. |
+| `failed` | The code example doesn't give the expected result under DUT. | Puts back the original code if a fix was attempted, then adds or keeps a pin. |
+| `needs_investigation` | You need to investigate before deciding. | Refuses to apply the update while the code example is pending. |
+
+The tools offer `fixed` only if a fix has been recorded. If you leave a
+code example pending, they show it again with your saved notes the next
+time you review the results.
+
+### Changing a saved decision
+
+Sometimes we need to revisit a decision. What happens when we rerun a
+script depends on which decision we want to change:
+
+| Script | What rerunning it does |
+| --- | --- |
+| The [review tools](#review-tools) | Show code examples that are still pending, including those marked `needs_investigation`. They skip finalized human decisions. |
+| The [fix script](toolchain_update_fix.py)'s `verdict` command | Changes the AI's proposed verdict, confidence, and reasoning. It does not change the human decision. |
+| The [report script](toolchain_update_recompute_report.py) | Recalculates the overall proceed/abort decision from the saved review results. It does not change individual review decisions. |
+
+Before applying the update, we can put a finalized code example back
+into review by setting its `judgment.human_review.decision` to `null` and
+its `status` to `failed` in `examples.yaml`. A review tool then shows it
+again. (The current tools have no command-line option to make this reset.)
+
+After the new review decision is saved, we rerun the report script so
+that the update decision uses the changed result.
+
+### Evidence available to the reviewer
+
+An error may be the result the code example is supposed to produce. To
+decide whether a run is correct, we look at which tool versions ran and
+what result the code example is supposed to produce. The comparison
+script saves this information in `examples.yaml`:
+
+| Information | What it tells the reviewer |
+| --- | --- |
+| `ref_toolchain` and `dut_toolchain` | Which tool versions each run used, including any pin in REF. |
+| `classes` | Which checks the block requests and which failures it expects, such as `ada-expect-compile-error`. |
+| `ref_check_ok` and `dut_check_ok` | Whether each run passed the requested checks, including checks for expected errors. |
+| `change_kind` | Whether the code example started passing, started failing, kept failing, or passed with different output. It is `unknown` if a checker result is missing. |
+| `failed_stages` and `diffs` | Which stages have different logs and what changed in each one. |
+| `expect_variable_output` | Whether the author marked the output as variable. |
 
 The log files determine what the comparison script saves for each stage:
 
@@ -327,12 +379,30 @@ The log files determine what the comparison script saves for each stage:
 For example, if a build failed under REF but succeeds under DUT, its
 logs differ, so the stage is marked `differs`.
 
-Nothing here is looked up from a stored list of "known" differences —
-recognizing a printed pointer address or a random number is a judgment an
-AI session can make fresh, correctly, every time it comes up, which is
-also why there's no persisted registry of ignorable patterns to maintain
-(and nothing that can drift out of sync with content that moves or
-changes, the way such a registry did when this was tried).
+### Review tools
+
+The three review tools show the same comparison data and save the same
+decisions. They differ in how they display the logs. All run on your own
+machine:
+
+- The [GUI](toolchain_update_review_gui.py) is the primary interface.
+- The [external diff viewer](toolchain_update_review_difftool.py)
+  launches tools such as meld or tkdiff if you don't want to install the
+  GUI toolkit.
+- The [terminal interface](toolchain_update_review.py) provides plain
+  text as a fallback.
+
+The README's
+[review section](README.md#decide-how-to-handle-differences) explains
+your role, and its [prerequisites](README.md#prerequisites) explain the
+GUI setup.
+
+### Differences are judged afresh
+
+We check the logs again for each update, even if a difference looks
+familiar or the code example has the variable-output class. There is no
+saved list of patterns that the comparison script can ignore
+automatically.
 
 ## Checking for a newer version
 
