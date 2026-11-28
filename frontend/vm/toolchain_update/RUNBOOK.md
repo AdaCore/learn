@@ -28,6 +28,7 @@ the venv and use `/vagrant` as the working directory:
 
 ```bash
 source /vagrant/venv/bin/activate
+
 cd /vagrant
 ```
 
@@ -62,7 +63,9 @@ comparison and recovery.
 
 ```bash
 TC=frontend/vm/toolchain_update
+
 INI=frontend/python/rst_code_example_pipeline/src/rst_code_example_pipeline/data/toolchain.ini
+
 export LEARN_VM_CACHE_GNAT=/vagrant_cache/gnat   # the shared download cache, as in the Vagrantfile
 ```
 
@@ -82,22 +85,31 @@ versions):
 
 ```bash
 REF_GNAT=$(crudini --get "$INI" default_version gnat)
+
 REF_GNATPROVE=$(crudini --get "$INI" default_version gnatprove)
+
 REF_GPRBUILD=$(crudini --get "$INI" default_version gprbuild)
 
 DUT_GNAT=<confirmed gnat version>
+
 DUT_GNATPROVE=<confirmed gnatprove version>
+
 DUT_GPRBUILD=<confirmed gprbuild version>
 
 mkdir -p "$TC/.runs"
+
 RUN_DIR=$(mktemp -d "$TC/.runs/$(date +%Y-%m-%d_%H%M%S).XXXXXX")
+
 printf 'RUN_DIR=%s\n' "$RUN_DIR"
 
 declare -p TC INI REF_GNAT REF_GNATPROVE REF_GPRBUILD \
   DUT_GNAT DUT_GNATPROVE DUT_GPRBUILD RUN_DIR > "$RUN_DIR/environment.sh"
+
 tar -czf "$RUN_DIR/before.tar.gz" content "$INI"
+
 find content -type f -name '*.rst' -print0 | sort -z | \
   xargs -0 sha256sum > "$RUN_DIR/before.sha256"
+
 sha256sum "$INI" >> "$RUN_DIR/before.sha256"
 ```
 
@@ -141,7 +153,9 @@ The confirmed tool versions must be installed before
 
 ```bash
 bash $TC/../vm_cache_gnat_install.sh gnat "$DUT_GNAT"
+
 bash $TC/../vm_cache_gnat_install.sh gnatprove "$DUT_GNATPROVE"
+
 bash $TC/../vm_cache_gnat_install.sh gprbuild "$DUT_GPRBUILD"
 ```
 
@@ -246,6 +260,7 @@ Verify the saved starting bytes and the active toolchain on the VM:
 
 ```bash
 sha256sum --quiet --check "$RUN_DIR/before.sha256"
+
 python3 $TC/toolchain_update_preflight.py --toolchain-ini "$INI"
 ```
 
@@ -482,7 +497,9 @@ versions, or a missing named association:
 
 ```bash
 python3 $TC/toolchain_update_fix.py snapshot --examples "$RUN_DIR/examples.yaml" --key "<key>"
+
 #   ... edit the block in content/ ...
+
 python3 $TC/toolchain_update_fix.py check --examples "$RUN_DIR/examples.yaml" --key "<key>" \
   --toolchain-ini "$INI" --dut-gnat "$DUT_GNAT" --dut-gnatprove "$DUT_GNATPROVE" --dut-gprbuild "$DUT_GPRBUILD"
 ```
@@ -583,6 +600,7 @@ Create the host GUI venv and install its dependencies once:
 
 ```bash
 python3 -m venv frontend/vm/toolchain_update/.venv
+
 frontend/vm/toolchain_update/.venv/bin/pip install \
   -r frontend/vm/toolchain_update/requirements-gui.txt
 ```
@@ -670,7 +688,9 @@ from [step 8](#8-ai-analysis-and-human-review):
 
 ```bash
 python3 $TC/toolchain_update_fix.py revert --examples "$RUN_DIR/examples.yaml" --all
+
 sha256sum --quiet --check "$RUN_DIR/before.sha256"
+
 python3 $TC/toolchain_update_preflight.py --toolchain-ini "$INI"
 ```
 
@@ -800,6 +820,7 @@ python3 frontend/tests/compile_blocks.py --keep_files \
   --max-columns <course-limit> \
   --build-dir "$RUN_DIR/validation/<distinct-file-or-group>" \
   <whole-changed-rst-file-or-files>
+
 python3 $TC/toolchain_update_preflight.py --toolchain-ini "$INI"
 ```
 
@@ -954,6 +975,7 @@ current content:
 
 ```bash
 RECOVERY_DIR=$(mktemp -d "$RUN_DIR/recovery.XXXXXX")
+
 tar -xzf "$RUN_DIR/before.tar.gz" -C "$RECOVERY_DIR"
 ```
 
@@ -966,7 +988,9 @@ live links explicitly to the saved REF versions and verify both halves:
 ```bash
 python3 $TC/toolchain_update_set_default.py --toolchain-ini "$INI" \
   --gnat "$REF_GNAT" --gnatprove "$REF_GNATPROVE" --gprbuild "$REF_GPRBUILD"
+
 sha256sum --quiet --check "$RUN_DIR/before.sha256"
+
 python3 $TC/toolchain_update_preflight.py --toolchain-ini "$INI"
 ```
 
