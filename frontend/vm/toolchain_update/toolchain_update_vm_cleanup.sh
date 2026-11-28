@@ -13,7 +13,7 @@ set -o pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "${here}/../../.." && pwd)
 toolchain_ini="${repo}/frontend/python/rst_code_example_pipeline/src/rst_code_example_pipeline/data/toolchain.ini"
-remove_script="${repo}/frontend/vm/vm_cache_gnat_remove.sh"
+remove_script="${here}/../vm_cache_gnat_remove.sh"
 
 delete=false
 [ "${1:-}" = "--delete" ] && delete=true
