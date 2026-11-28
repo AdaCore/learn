@@ -99,87 +99,154 @@ must decide how to change the code block and its explanation.
 
 ## Fixing instead of pinning
 
-A fix is a change to the code example's code block only (the lines between the
-`.. code::` directive and the next paragraph), made by the AI session
-during RUNBOOK.md's step 8 through `toolchain_update_fix.py`: `snapshot`
-records the block's current text, the block is edited, `check` runs the
-pipeline's checker on that one block with DUT, and
-`record` stores the fixed text, the diff and the check result in
-`examples.yaml` and sets the first-pass verdict to `fixed`. A fix that does
-not pass the check is not recorded; it is reverted and the code example falls
-back to a pin.
+A small change to a code block may let its code example run with the new
+default toolchain. We can make that change only if the code example
+still teaches the same thing and the surrounding explanation is still
+correct. If it would change what the code example teaches, we must keep
+it on an older toolchain.
 
-A fix is only acceptable when the prose around the block stays correct
-word for word. The prose is the course; the code block illustrates it, and
-rewriting the illustration so that the text no longer matches it is not a
-fix. So a code example is **pinned, not fixed**, whenever:
+### Acceptable changes
 
-- its point is a diagnostic (a compile error, a flow or proof message, a
-  runtime failure) that DUT no longer produces -- no code change
-  brings back an error the compiler has stopped reporting, and the prose
-  describing that error has to stay as it is until a content author
-  rewrites the code example;
-- the change would need the prose to be updated to stay true (it names a
-  construct, a declaration place, or a message that the fix changes), or
-  the prose quotes or paraphrases the old compiler message;
-- the change would alter what the code example demonstrates: an annotation the
-  prose does not explain, a workaround that is not the idiom being taught,
-  or a restructuring that changes what the reader is shown. Moving a
-  declaration without changing it (into a package, so that a function is a
-  primitive) keeps the demonstration and is allowed; replacing the
-  construct the prose talks about is not. The test is always the same:
-  does the prose still describe the block as it now reads?
+An acceptable fix changes only the code block. We leave the surrounding
+prose as it is, so it must still describe the changed code correctly.
+The code must still show the construct or idiom that the text explains.
 
-In every such case the pin keeps the code example exactly as published, under
-the older toolchain, and the fix record's note (or the review note) says
-what a content author would have to decide later. A fix that keeps the
-prose true -- a named association where the Ada reference manual requires
-one, a declaration moved so that it is a primitive, an initialization the
-prover asks for and the text does not contradict -- is what this path is
-for.
+If the code example is built from several code blocks, the faulty code
+may be in an earlier block of the same project. We can fix that block
+while keeping what the code example teaches and its surrounding prose
+unchanged.
 
-The check is against DUT only: if the update goes through, DUT is the
-default the fixed code example runs under; if it is aborted, every fix is
-reverted with everything else (RUNBOOK.md step 9), so nothing
-the old default never saw survives. A code example that was pinned before and
-is fixed now loses its pin at apply time like any pin no longer needed.
+For example, a fix may:
 
-The reviewer sees the fix next to the REF/DUT output and decides `fixed`
-(accept it; no pin) or anything else, in which case the apply step reverts
-the change before doing whatever that other decision means -- the
-reviewer's decision is what ends up in `content/`, never the attempt.
+- Use a named association where one is required.
+- Move a declaration into a package so that a function is a primitive,
+  while still showing what the surrounding text describes.
+- Initialize a variable when that agrees with the existing explanation.
 
+### When a code block must keep a pin
+
+Sometimes DUT changes the code example's result, and a content author
+must decide how to change the code block and its explanation. Until
+then, we use a pin to keep the code example working with the older
+toolchain. This applies when:
+
+- The code example shows an error or message that DUT no longer reports.
+    - This includes compile errors, flow or proof messages, and runtime
+      failures described in the surrounding text.
+    - Adding a different mistake to get another error would change the
+      point of the code example.
+- The fix would make the explanation incorrect.
+    - The text may name a construct or declaration location that the fix
+      changes.
+    - The text may quote or paraphrase a diagnostic that would change.
+- The fix would change what the code example teaches.
+    - It may add an annotation that the surrounding text doesn't
+      explain.
+    - It may replace the construct or idiom that the code example is
+      meant to show.
+
+In these cases, we leave the published code block as it is. The fix note
+or review note explains what a content author needs to decide.
+
+### Checking and recording a fix
+
+A reviewer needs to see the original code, the proposed fix, and a check
+showing that the fix works with DUT. We also need the original code so
+that we can put it back if the reviewer rejects the fix.
+
+The [fix script](toolchain_update_fix.py) saves this information in
+`examples.yaml`:
+
+- `snapshot` saves the block's original text before any edit.
+- `check` runs the pipeline's checker under DUT.
+    - The check includes the earlier blocks needed by the same project.
+    - If the fix fails the check, we put the original code back and use
+      a pin.
+- `record` saves the fixed text, its diff, and the successful check
+  result, then sets the proposed verdict to `fixed`.
+
+We check the fix with DUT only for these reasons:
+
+- If the update goes ahead, DUT becomes the default and runs the fixed
+  code example.
+- If the update is rejected, we put the original code back along with
+  the other starting files and settings.
+
+[Runbook step 8](RUNBOOK.md#8-render-a-first-pass-verdict-then-review)
+gives the commands. It also explains how to check a code example that
+uses code from earlier blocks.
+
+### Accepted, rejected, and aborted fixes
+
+Even if a fix passes its check, the reviewer must decide whether to keep
+it. The apply script then keeps or reverts the fix as follows:
+
+- If the reviewer chooses `fixed`, the apply script keeps the checked
+  change and removes any older-toolchain pin.
+- If the reviewer chooses another final decision, the apply script puts
+  the original code back before applying that decision.
+- If the entire update is aborted, we put back the original code for
+  every attempted fix.
+  [Runbook step 9](RUNBOOK.md#9-recompute-the-decision-then-check-it)
+  explains how to verify restoration.
 
 ## What a pin costs
 
-The checker only accepts a toolchain pin on a `no_button` block. Pinning a
-code example that has a `run_button`, `compile_button`, or `prove_button`
-therefore means replacing that button with `no_button`. A `no_button` block
-asks the checker for nothing on its own, so the apply step also adds the
-class the pipeline treats as that button's equivalent (`ada-run` for
-`run_button`, `ada-compile` for `compile_button`, `ada-prove`,
-`ada-prove-flow`, `ada-prove-flow-report-all` or `ada-prove-report-all` for
-the prove buttons) -- the same way every pinned block already in `content/`
-is written. The code example keeps building, running and proving in the test
-suite, but stops being interactive on the published page. A new pin names
-every tool whose version differed between the two runs, to the versions
-the REF side actually ran under: a regression seen at the build or prove
-stage cannot be attributed to one tool from the outside, so all three are
-frozen together, which also keeps that gprbuild version installed. That is a
-reader-visible regression, which is why the apply step records every such
-block under `applied.interactivity_lost` in `report.yaml` (flagging the
-ones in hidden content) and prints the list at the end, and why the final
-report in RUNBOOK.md's step 12 has to include it.
+If we pin a code example, we must keep the older toolchain installed.
+The code example may also lose its interactive website buttons. We must
+keep its automated checks enabled so that it continues to be tested.
 
-The reverse happens when a pin is dropped. The website's backend runs only
-the default toolchain, so a pinned block carries `no_button` for one reason
-alone: its toolchain cannot be offered to the reader. Once the pin goes,
-the apply step turns the block's equivalent classes back into the buttons
-they stand for (`ada-run` becomes `run_button`, `ada-compile`
-`compile_button`, the prove classes their prove buttons) and removes those
-classes, so a pin and its removal round-trip a block exactly; every such
-block is listed under `applied.interactivity_restored` and in the step 12
-report.
+### Which tool versions are pinned
+
+A build or proof failure doesn't tell us which changed tool caused the
+problem. The apply script therefore pins every tool whose version
+changed between REF and DUT. It uses the versions that REF actually ran.
+This can keep a GPRbuild version installed as well as GNAT or GNATprove.
+
+If the report doesn't say which tools changed, the
+[apply script](toolchain_update_apply.py) pins all three tools to the
+REF default versions. It doesn't guess which tool caused the failure.
+
+### Keeping automated checks enabled
+
+The website can run code examples only with the default toolchain. A
+pinned block must therefore use `no_button`.
+
+If we simply replace a button with `no_button`, the checker stops
+running the check that the button requested. To keep that check enabled,
+the apply script adds the corresponding class:
+
+| Removed button | Class that keeps the same check enabled |
+| --- | --- |
+| `run_button` | `ada-run` |
+| `compile_button` | `ada-compile` |
+| `prove_button` | `ada-prove` |
+| `prove_flow_button` | `ada-prove-flow` |
+| `prove_flow_report_all_button` | `ada-prove-flow-report-all` |
+| `prove_report_all_button` | `ada-prove-report-all` |
+
+The test suite still builds, runs, or proves the code example, but
+readers can no longer start that action from a button on the website.
+
+### Restoring buttons and reporting changes
+
+If a code example no longer needs its pin, it can use the website's
+default toolchain again. The apply script turns the classes listed above
+back into buttons and removes those classes. If the block has none of
+those classes, the script leaves `no_button` in place.
+
+The final report must show which code examples lost their buttons and
+which got them back:
+
+- `report.yaml` lists interactivity changes under `applied`.
+    - `interactivity_lost` lists code examples whose buttons were
+      removed.
+    - `interactivity_restored` lists code examples whose buttons
+      returned.
+    - Each entry says whether the code example is published or hidden.
+- The apply script also prints these lists.
+- [Runbook step 12](RUNBOOK.md#12-present-the-report-then-clean-up-the-vm)
+  requires both lists in the report presented before cleanup.
 
 ## The variable-output class
 
