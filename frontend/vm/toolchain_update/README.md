@@ -66,7 +66,7 @@ before starting the tests.
 The AI lists the available GNAT, GNATprove, and GPRbuild versions and
 proposes the latest stable release of each by default. You confirm those
 versions or choose others before testing begins. See
-[runbook step 0](RUNBOOK.md#0-set-up).
+[runbook step 0](RUNBOOK.md#0-run-setup).
 
 ### Test the reference toolchain
 
@@ -78,7 +78,7 @@ toolchain (REF), respecting existing version pins. A pin requires a code
 example to use a particular tool version instead of the default. Before
 the run, a preflight check confirms that the compiler the VM will use is
 the one `toolchain.ini` names. See
-[runbook step 1](RUNBOOK.md#1-run-ref).
+[runbook step 1](RUNBOOK.md#1-ref-test-run).
 
 ### Test DUT
 
@@ -89,7 +89,7 @@ The AI temporarily removes the pins, switches both `toolchain.ini` and
 the VM's default toolchain links to DUT, and repeats the tests.
 Afterward, it restores the starting content, configuration, and
 toolchain links before reviewing the results. See
-[runbook steps 2–5](RUNBOOK.md#2-unpin-every-code-example).
+[runbook steps 2–5](RUNBOOK.md#2-removal-of-version-pins).
 
 ### Compare the results
 
@@ -100,7 +100,7 @@ The AI compares the REF and DUT output for each code example and
 collects every difference for review. It also checks the recorded
 checker results and source coverage: matching logs can include matching
 failures, and both runs can omit the same code examples. See
-[runbook step 7](RUNBOOK.md#7-compare).
+[runbook step 7](RUNBOOK.md#7-refdut-comparison).
 
 ### Review differences and try fixes
 
@@ -119,7 +119,7 @@ You
 [decide how to handle each difference](#decide-how-to-handle-differences),
 including whether to accept a proposed fix. If no outputs differ, no
 code examples need this review. See
-[runbook step 8](RUNBOOK.md#8-render-a-first-pass-verdict-then-review).
+[runbook step 8](RUNBOOK.md#8-ai-analysis-and-human-review).
 
 ### Apply or skip the update
 
@@ -135,7 +135,7 @@ are restored.
 Otherwise, it applies the accepted fixes and required pins, drops
 obsolete pins, and sets the new defaults. It then validates the changed
 content and removes unused versions from the configuration. See
-[runbook steps 9–11](RUNBOOK.md#9-recompute-the-decision-then-check-it).
+[runbook steps 9–11](RUNBOOK.md#9-update-decision).
 
 Pinning an interactive code example removes its website button while
 retaining the equivalent automated checks. Dropping an obsolete pin
@@ -152,7 +152,7 @@ script without deleting anything to identify unused installations. It
 presents the final report and
 [asks for your approval](#approve-toolchain-removal) before removing
 them. See
-[runbook step 12](RUNBOOK.md#12-present-the-report-then-clean-up-the-vm).
+[runbook step 12](RUNBOOK.md#12-final-report-and-vm-cleanup).
 
 ## Where you come in
 

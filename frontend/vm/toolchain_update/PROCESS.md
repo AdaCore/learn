@@ -19,7 +19,7 @@ changed. The comparison script marks the code example as `pass`.
 
 Both runs may still have failed in the same way. Therefore, we check the
 results from the pipeline's checker as well, as described in
-[runbook step 7](RUNBOOK.md#7-compare).
+[runbook step 7](RUNBOOK.md#7-refdut-comparison).
 
 ### Output differences
 
@@ -64,7 +64,7 @@ pin. A code example may no longer need its old pin if it works with DUT.
 The REF run uses the pinned version. Before the DUT run, the pins are
 temporarily removed so that each code example uses DUT.
 
-When [applying the update](RUNBOOK.md#10-apply) — i.e. after we've
+When [applying the update](RUNBOOK.md#10-update-application-and-validation) — i.e. after we've
 checked the REF/DUT results for all code examples, resolved every review
 decision, and confirmed that the update can proceed — the apply script:
 
@@ -172,7 +172,7 @@ We check the fix with DUT only for these reasons:
 - If the update is rejected, we put the original code back along with
   the other starting files and settings.
 
-[Runbook step 8](RUNBOOK.md#8-render-a-first-pass-verdict-then-review)
+[Runbook step 8](RUNBOOK.md#8-ai-analysis-and-human-review)
 gives the commands. It also explains how to check a code example that
 uses code from earlier blocks.
 
@@ -187,7 +187,7 @@ it. The apply script then keeps or reverts the fix as follows:
   the original code back before applying that decision.
 - If the entire update is aborted, we put back the original code for
   every attempted fix.
-  [Runbook step 9](RUNBOOK.md#9-recompute-the-decision-then-check-it)
+  [Runbook step 9](RUNBOOK.md#9-update-decision)
   explains how to verify restoration.
 
 ## What a pin costs
@@ -245,7 +245,7 @@ which got them back:
       returned.
     - Each entry says whether the code example is published or hidden.
 - The apply script also prints these lists.
-- [Runbook step 12](RUNBOOK.md#12-present-the-report-then-clean-up-the-vm)
+- [Runbook step 12](RUNBOOK.md#12-final-report-and-vm-cleanup)
   requires both lists in the report presented before cleanup.
 
 ## The variable-output class
@@ -268,7 +268,7 @@ the reviewer. Every difference still needs
 The [variable-output linter](toolchain_update_lint_variable_output.py)
 finds blocks that may need this class. We review its suggestions as
 described in
-[runbook step 6](RUNBOOK.md#6-lint-for-variable-output-suggestions).
+[runbook step 6](RUNBOOK.md#6-variable-output-annotations).
 
 ## Threshold
 
@@ -309,7 +309,7 @@ If the update is rejected, we skip the apply step. We put back the
 original code for any attempted fixes and restore the starting content,
 configuration, and toolchain links. We then check that they match the
 saved starting state. The commands for restoring and checking them are
-in [runbook step 9](RUNBOOK.md#9-recompute-the-decision-then-check-it).
+in [runbook step 9](RUNBOOK.md#9-update-decision).
 
 ## Judgment calls
 
@@ -468,7 +468,7 @@ the configuration but leaves the installed files in place.
 Before deleting any installed versions, we show the final report to the
 user and ask for approval. The report must list exactly which versions
 would be removed; see
-[runbook step 12](RUNBOOK.md#12-present-the-report-then-clean-up-the-vm).
+[runbook step 12](RUNBOOK.md#12-final-report-and-vm-cleanup).
 
 The [cleanup script](toolchain_update_vm_cleanup.sh) reads the version
 lists in the configuration and finds installed versions that are no
