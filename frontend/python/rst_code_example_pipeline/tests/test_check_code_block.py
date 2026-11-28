@@ -16,7 +16,7 @@ Covers:
 - a failing Ada compile reports its diagnostics against the RST file, with the block's start line added
 - C run path: valid C that exits 0 → False (requires the Ada toolchain)
 - gnatprove path: C + prove_it → True (requires the Ada toolchain)
-- gnatprove path: a pinned, genuinely installed legacy toolchain version still proves cleanly
+- gnatprove path: a pinned, genuinely installed non-default toolchain version still proves cleanly
 - each prove button, and each prove class an author writes, selects the gnatprove
   switches it names and no others -- read off the recorded command line, since the
   fixture block proves cleanly under any switches at all; the plain prove button and
@@ -86,6 +86,7 @@ import ast
 import json
 import os
 import re
+import subprocess
 
 import pytest
 
@@ -167,21 +168,15 @@ def _installed_version(tool: str) -> str:
     return info.TOOLCHAINS[tool][0]
 
 
-def _legacy_gnatprove_version() -> str:
-    """Return the declared GNATprove version that gets the older command line.
-
-    check_block() builds a pre-14 GNATprove command line for any version whose
-    identifier starts with "12", so a test of that branch needs a declared
-    version of that generation.  Fail with a message naming the branch if none
-    is declared any more, rather than with an obscure lookup error.
-    """
+def _nondefault_gnatprove_version() -> str:
+    """Return an installed GNATprove version different from the default."""
     if not info.TOOLCHAINS:
         info.init_toolchain_info()
-    legacy = [v for v in info.TOOLCHAINS["gnatprove"] if v.startswith("12")]
-    assert legacy, \
-        "No GNATprove version of the 12 generation is declared as installed, " \
-        "so the older-style command line it needs cannot be exercised"
-    return legacy[0]
+    nondefault = [v for v in info.TOOLCHAINS["gnatprove"]
+                  if v != info.DEFAULT_VERSION["gnatprove"]]
+    assert nondefault, \
+        "No non-default GNATprove version is declared as installed"
+    return nondefault[0]
 
 
 def _make_block(project: str = "TestProject",
@@ -968,11 +963,10 @@ end Main;
         assert result is True, \
             "C language with prove_it=True must return True (unsupported)"
 
-    def test_ada_gnatprove_pinned_legacy_version(self, work_dir):
-        """A prove block pinned to a specific, genuinely installed legacy
-        GNATprove version must build the older-style command line that
-        version expects, and a real invocation with it must still prove the
-        example cleanly."""
+    def test_ada_gnatprove_pinned_nondefault_version(self, work_dir):
+        """A prove block pinned to an installed non-default GNATprove
+        version must select it and prove the example with the supported
+        command-line switches."""
         src = work_dir / "main.adb"
         src.write_text(self.SPARK_SOURCE)
 
@@ -982,6 +976,13 @@ end Main;
             spark_mode=True,
         )
 
+        pinned_version = _nondefault_gnatprove_version()
+        expected_banner = subprocess.check_output([
+            os.path.join(info.TOOLCHAIN_PATH["root"], "gnatprove",
+                         pinned_version, "bin", "gnatprove"),
+            "--version",
+        ], text=True).partition("\n")[0]
+
         block = _make_block(
             buttons=["no"],
             syntax_only=False,
@@ -989,7 +990,7 @@ end Main;
             compile_it=False,
             run_it=False,
             source_files=["main.adb"],
-            gnatprove_version=["selected", _legacy_gnatprove_version()],
+            gnatprove_version=["selected", pinned_version],
         )
         block.project_filename = None
         block.spark_project_filename = spark_project_filename
@@ -1001,20 +1002,22 @@ end Main;
 
         result = ccb.check_block(block, json_file, force_checks=True)
         assert result is False, \
-            "A provable SPARK block must prove cleanly under a pinned legacy GNATprove version"
+            "A provable SPARK block must prove cleanly under a pinned non-default GNATprove version"
 
         recorded = json.loads(
             _check_record(work_dir, json_file).read_text())["checks"]
+        assert recorded["PROVE"]["version"] == expected_banner, \
+            "The proof must use the selected GNATprove version"
         proved_with = ast.literal_eval(recorded["PROVE"]["cmdline"])
-        assert "--no-axiom-guard" in proved_with, \
-            "the older command line must ask for the switch only that " \
-            "generation understands: {}".format(proved_with)
-        assert "--checks-as-errors" in proved_with, \
-            "the older command line must spell the checks-as-errors switch " \
-            "the way that generation accepts it: {}".format(proved_with)
-        assert "--function-sandboxing=off" not in proved_with, \
-            "the older command line must not carry a switch introduced " \
-            "after it: {}".format(proved_with)
+        assert "--function-sandboxing=off" in proved_with, \
+            "the supported command line must disable function sandboxing: " \
+            "{}".format(proved_with)
+        assert "--checks-as-errors=on" in proved_with, \
+            "the supported command line must enable checks as errors: " \
+            "{}".format(proved_with)
+        assert "--no-axiom-guard" not in proved_with, \
+            "the supported command line must not carry a legacy switch: " \
+            "{}".format(proved_with)
 
 
 # ---------------------------------------------------------------------------
