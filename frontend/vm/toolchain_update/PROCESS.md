@@ -1,9 +1,9 @@
-# The policy, in detail
+# Toolchain update policy
 
-This file explains exactly what the comparison decides and why a given
-code example ends up where it does. For how to actually run an update, see
-[README.md](README.md); for the exact commands, see
-[RUNBOOK.md](RUNBOOK.md).
+This document explains when we can fix a code block, when we must keep
+it on an older toolchain, and when we can go ahead with an update.
+[README.md](README.md) describes the workflow, and
+[RUNBOOK.md](RUNBOOK.md) gives the exact commands.
 
 ## What happens to each code example
 
@@ -12,50 +12,90 @@ what would change. REF is the current setup, including any version pins.
 DUT is the set of toolchain versions selected for this update. A REF run
 tests the current setup; a DUT run tests the selected versions.
 
-Once REF and DUT have both run, every code example's output lands in one of two
-buckets:
+### Matching output
 
-- **It matches exactly.** Nothing more to do — the code example passes.
-- **It differs at all.** The comparison step never auto-explains a
-  difference on its own — even an obviously benign one, like a printed
-  pointer address or a random number. Every difference is escalated and
-  gets an actual verdict (see "Judgment calls" below): if that verdict is
-  that the difference is expected and benign, the code example still ends up
-  passing, recorded as `ignored_diff`; otherwise it's a real failure, and
-  one of two things happens to the code example: it is **fixed**, or it is
-  **pinned**. A fix comes first: a newer compiler often rejects something an
-  older one accepted (Ada 2022 syntax it only now checks properly, a formal
-  package actual that needs named notation, a literal function that has to
-  be a primitive), and the right answer to that is a small change to the
-  code example's code, not freezing it on an old compiler. The AI session
-  attempts such a fix, checks the changed block under DUT with
-  the pipeline's own checker, and records it for the reviewer with a diff
-  (see "Fixing instead of pinning" below). Only when no simple fix exists
-  does the code example get (or keep) a `gnat=`/`gnatprove=`/`gprbuild=` pin to
-  whichever version is already known to produce correct output for it.
+If the REF and DUT log files are bit-identical, the output hasn't
+changed. The comparison script marks the code example as `pass`.
 
-A block that already carried a pin runs under that pin on the REF side and
-under DUT on the DUT side (step 2 removes every pin for the DUT
-run). If the two agree, or differ only benignly (`ignored_diff`), or the
-code example is fixed, the pin has served its purpose and is dropped at apply
-time; only a pin whose code example still fails under DUT is kept
-(`pin_retained`).
+Both runs may still have failed in the same way. Therefore, we check the
+results from the pipeline's checker as well, as described in
+[runbook step 7](RUNBOOK.md#7-compare).
+
+### Output differences
+
+If the output differs, a reviewer must decide whether the change is
+acceptable. Even a difference that looks harmless must be reviewed.
+
+- The code example may still work as intended.
+    - Printed addresses or random numbers can change while the code
+      example still behaves as intended.
+    - The reviewer can accept such a difference as `ignored_diff`.
+- The code example may no longer work as the surrounding text describes.
+  This is a regression.
+    - The AI first tries a small
+      [code-only fix](#fixing-instead-of-pinning) if the code example
+      still shows what the surrounding text explains.
+    - If no such fix works, the code example gets or keeps a
+      [pin](#existing-pins) to an older toolchain that gives the
+      required result.
+
+### Existing pins
+
+A pin makes a code block use a particular tool version instead of the
+default. We specify it with `gnat=`, `gnatprove=`, or `gprbuild=` in the
+code block's directive.
+
+For example, this code block header selects GNAT 15.1.0-2:
+
+```rst
+.. code:: ada no_button gnat=15.1.0-2 project=Example
+    :class: ada-compile
+```
+
+The checker compiles the code that follows this header with GNAT
+15.1.0-2, even if the default is another version. `no_button` means that
+the code block has no interactive website button; `ada-compile` keeps
+its automated compilation check enabled.
+[What a pin costs](#what-a-pin-costs) explains these settings in more
+detail.
+
+The [reviewer decides](#judgment-calls) whether the code example needs a
+pin. A code example may no longer need its old pin if it works with DUT.
+The REF run uses the pinned version. Before the DUT run, the pins are
+temporarily removed so that each code example uses DUT.
+
+When [applying the update](RUNBOOK.md#10-apply) — i.e. after we've
+checked the REF/DUT results for all code examples, resolved every review
+decision, and confirmed that the update can proceed — the apply script:
+
+- Removes the pin when the logs match, the reviewer accepts a benign
+  difference (`ignored_diff`), or a checked fix is accepted (`fixed`).
+- Keeps the pin when the code example still fails under DUT (`failed`).
+  It lists this result in the report as `pin_retained`.
+
+Even if the logs match, we check the checker results as described under
+[Matching output](#matching-output).
 
 ### Code examples that now work
 
-The opposite movement exists too: a code example that failed under the old
-toolchain and passes under DUT -- because it was broken as
-published (the checker reports it, but a hidden chapter is not blocking),
-or because it was pinned to an older version for a failure DUT
-no longer has. The comparison tells these apart from regressions by the
-checker's own verdict on each side (`change_kind: improvement`, derived
-from `block_checks.json`, which already accounts for what a block expects:
-an `ada-expect-compile-error` block whose build newly succeeds is a
-*regression* of the code example's point, not an improvement). An improvement
-is reviewed like any other difference, and the normal decision is
-`ignored_diff`: the code example passes from now on, and a pin it carried is
-dropped at apply time like any pin no longer needed. Only prose that
-describes the old failure turns it into a content author's decision.
+If a code example failed its checks under REF but passes them under DUT,
+the comparison script calls this an improvement
+(`change_kind: improvement`). It gets the checker results from
+`block_checks.json`.
+
+Some published code examples already fail their checks, including code
+examples in hidden content. DUT may fix those failures. It may also let
+us remove pins that were needed for an older compiler problem.
+
+The checker takes expected failures into account. For example, an
+`ada-expect-compile-error` block is expected to produce a compiler
+error. If DUT compiles it successfully, the expected-error check fails
+because the compiler did not report the expected error.
+
+A reviewer must check improvements too. The usual decision is
+`ignored_diff`, so the code example can use DUT and lose any pin it no
+longer needs. If the prose describes the old failure, a content author
+must decide how to change the code block and its explanation.
 
 ## Fixing instead of pinning
 
@@ -109,15 +149,6 @@ The reviewer sees the fix next to the REF/DUT output and decides `fixed`
 the change before doing whatever that other decision means -- the
 reviewer's decision is what ends up in `content/`, never the attempt.
 
-Each code example's record also says which toolchain versions each side
-actually ran under (a block that already carried a pin ran under that pin
-on the REF side and under DUT on the DUT side, and that matters
-when reading a prove-stage difference), which stages differ
-(`failed_stages`; per stage, `diffs.<stage>.status` is `pass`, `differs`
-or `absent` -- "differs", because a build that used to fail and now
-compiles differs just as much as the reverse), and the block's `:class:`
-values (`classes`), so a reviewer can tell an `ada-expect-compile-error`
-block, which is supposed to fail to build, from one that is not.
 
 ## What a pin costs
 
@@ -152,16 +183,25 @@ report.
 
 ## The variable-output class
 
-`toolchain_update_lint_variable_output.py` flags blocks that likely need
-the `ada-run-expect-variable-output` class — a durable, content-visible
-note from the author that *this* code example's run output is known to vary
-(a printed address, a random number, a clock read). The pipeline itself
-does not interpret the class. Within this process, the comparison records
-it per code example (`expect_variable_output`) and the review tools show it, so
-whoever decides a run-stage difference knows it was expected all along.
-The class never says *what* varies in a specific comparison; that judgment
-is made fresh every time a difference actually shows up, not looked up from
-anything stored.
+Some code examples print values that change from one run to the next.
+The author can add the `ada-run-expect-variable-output` class to tell
+the reviewer to expect this.
+
+- For example, printed addresses, random numbers, and clock readings may
+  change between runs.
+- The class doesn't say which differences are acceptable. The reviewer
+  still needs to look at each difference and decide whether to accept
+  it.
+
+The pipeline itself doesn't act on this class. The comparison script
+saves it as `expect_variable_output`, and the review tools show it to
+the reviewer. Every difference still needs
+[human review](#judgment-calls).
+
+The [variable-output linter](toolchain_update_lint_variable_output.py)
+finds blocks that may need this class. We review its suggestions as
+described in
+[runbook step 6](RUNBOOK.md#6-lint-for-variable-output-suggestions).
 
 ## Threshold
 
@@ -200,6 +240,25 @@ pending and comes back in the review tools, with the note that was left,
 until it gets one of the others). A recorded `ignored_diff`, `fixed` or
 `failed` is final as far as the tools are concerned; changing one means
 editing `examples.yaml` by hand.
+
+Each code example's record also says which toolchain versions each side
+actually ran under (a block that already carried a pin ran under that pin
+on the REF side and under DUT on the DUT side, and that matters
+when reading a prove-stage difference), which stages differ
+(`failed_stages`), and the block's `:class:`
+values (`classes`), so a reviewer can tell an `ada-expect-compile-error`
+block, which is supposed to fail to build, from one that is not.
+
+The log files determine what the comparison script saves for each stage:
+
+| Log files | Saved result |
+| --- | --- |
+| The REF and DUT logs match. | `diffs.<stage>.status` is `pass`. |
+| The logs differ, or a log exists in only one run. | `diffs.<stage>.status` is `differs`. |
+| Neither run has a log for the stage. | The stage is left out of `diffs`. |
+
+For example, if a build failed under REF but succeeds under DUT, its
+logs differ, so the stage is marked `differs`.
 
 Nothing here is looked up from a stored list of "known" differences —
 recognizing a printed pointer address or a random number is a judgment an
