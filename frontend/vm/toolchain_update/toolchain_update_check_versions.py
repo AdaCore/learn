@@ -95,7 +95,7 @@ def main() -> int:
         elif latest == current:
             marker = "  <- already current"
         elif latest in listed:
-            marker = "  <- candidate (already in [toolchains], so already installed)"
+            marker = "  <- candidate (listed in [toolchains])"
         else:
             marker = "  <- candidate"
         print(f"{tool:<10} {current:<20} {(latest or '?'):<25}{marker}")
