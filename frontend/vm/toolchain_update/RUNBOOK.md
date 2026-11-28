@@ -23,19 +23,26 @@ versions from the configuration and, after approval, from the VM.
 
 Run the toolchain commands on the **epub VM**. It has `gnat`,
 `gnatprove`, and `gprbuild`; the web VM only has `gnat`. Host-side
-review and Git commands are identified below. In the VM shell, activate
-the venv and use `/vagrant` as the working directory:
+review and Git commands are identified below.
+
+`VM_WORK_DIR` names the VM directory containing the synced `frontend/`
+and `content/` directories. Define it once using the current layout in
+[Vagrantfile](../../../Vagrantfile), then activate the venv and change to
+that directory:
 
 ```bash
-source /vagrant/venv/bin/activate
+export VM_WORK_DIR=/vagrant
 
-cd /vagrant
+source "$VM_WORK_DIR/venv/bin/activate"
+
+cd "$VM_WORK_DIR"
 ```
 
-All paths below are relative to the repository root unless stated
-otherwise. `TC=frontend/vm/toolchain_update` is used as shorthand. Run
-shell scripts with `bash <script>` so they do not depend on executable
-permissions.
+Use `$VM_WORK_DIR` only for VM commands. Host commands use the host
+checkout. Relative paths start from the appropriate working directory
+unless stated otherwise. `TC=frontend/vm/toolchain_update` is used as
+shorthand. Run shell scripts with `bash <script>` so they do not depend
+on executable permissions.
 
 Before starting the comparison:
 
@@ -102,7 +109,7 @@ RUN_DIR=$(mktemp -d "$TC/.runs/$(date +%Y-%m-%d_%H%M%S).XXXXXX")
 
 printf 'RUN_DIR=%s\n' "$RUN_DIR"
 
-declare -p TC INI REF_GNAT REF_GNATPROVE REF_GPRBUILD \
+declare -p VM_WORK_DIR TC INI REF_GNAT REF_GNATPROVE REF_GPRBUILD \
   DUT_GNAT DUT_GNATPROVE DUT_GPRBUILD RUN_DIR > "$RUN_DIR/environment.sh"
 
 tar -czf "$RUN_DIR/before.tar.gz" content "$INI"
@@ -127,8 +134,10 @@ manifest.
 
 In a new VM shell, restore the run's environment:
 
-- Activate the same venv.
-- Return to `/vagrant`.
+- Set `VM_WORK_DIR` as defined in
+  [Execution requirements](#execution-requirements).
+- Activate the venv at `$VM_WORK_DIR/venv`.
+- Return to `$VM_WORK_DIR`.
 - Source that run's `environment.sh`.
     - Do not re-read the REF versions from a provisionally changed
       `.ini`.
@@ -139,9 +148,8 @@ can read it:
 
 - `RUN_DIR` lives in `frontend/vm/toolchain_update/.runs/`, which the
   folder's `.gitignore` excludes from Git.
-- The Vagrantfile syncs only `./frontend` and `./content` into the VM.
-  `config.vm.synced_folder '.', '/vagrant', disabled: true` disables
-  syncing the repository root itself.
+- The Vagrantfile syncs only `./frontend` and `./content` into the VM
+  and disables syncing the repository root itself.
 - Output outside those paths stays on the VM's disk and is invisible
   from the host. The review GUI in
   [step 8](#8-ai-analysis-and-human-review) runs on the host.
@@ -268,8 +276,7 @@ Also verify restoration on the host before continuing:
 
 - Check `git status` for `content/` and `toolchain.ini`, including added
   or removed files.
-    - `/vagrant` on the VM is a pair of synced folders, not a Git
-      checkout.
+    - `$VM_WORK_DIR` contains synced folders, not a Git checkout.
 - Confirm that both paths match their starting state.
 - Resolve any skipped restore, checksum mismatch, or changed toolchain
   link first.
@@ -581,7 +588,7 @@ automatically.
 The GUI needs a display and a separate Python environment. **Run it on
 the host machine, where the display is available.** It needs a host
 Python virtual environment with PySide6 and PyYAML installed. The VM's
-`/vagrant/venv` is used for compilation and checking; it is not the
+venv is used for compilation and checking; it is not the
 GUI's Python environment.
 
 In a host Bash shell, change to the repository directory and load the
@@ -659,8 +666,10 @@ update to proceed.
 
 Return to the VM shell before this step:
 
-- Activate `/vagrant/venv`.
-- Change to `/vagrant`.
+- Set `VM_WORK_DIR` as defined in
+  [Execution requirements](#execution-requirements).
+- Activate the venv at `$VM_WORK_DIR/venv`.
+- Change to `$VM_WORK_DIR`.
 - Source the run's `environment.sh` to restore the run variables if
   necessary.
 
@@ -804,7 +813,7 @@ records:
 #### VM checks
 
 Validation must include later blocks of shared projects as well as the
-blocks directly edited. On the VM, from `/vagrant` in the activated
+blocks directly edited. On the VM, from `$VM_WORK_DIR` in the activated
 venv, check every file on that list in full:
 
 - For each course, read `MAX_SRC_COLUMNS` from its test target in
@@ -935,8 +944,10 @@ Before starting recovery:
 - Stop all commands that read the synced content before changing it on
   the host.
 - Restore the run's environment in a VM login shell:
-    - Activate the venv.
-    - Change to `/vagrant`.
+    - Set `VM_WORK_DIR` as defined in
+      [Execution requirements](#execution-requirements).
+    - Activate the venv at `$VM_WORK_DIR/venv`.
+    - Change to `$VM_WORK_DIR`.
     - Source this run's saved `environment.sh` to recover its REF/DUT
       versions.
 
