@@ -1,20 +1,14 @@
 #! /usr/bin/env python3
 
-"""Lint for the ``ada-run-expect-variable-output`` class, in both directions.
+"""Suggest additions or removals of ``ada-run-expect-variable-output``.
 
-A random numeric value and a correct deterministic one are textually
-indistinguishable -- both are just digits in a `Put_Line` line. So this
-script never tries to infer *from the output* that an example's result is
-expected to vary; instead it looks at the *source*, for the handful of
-constructs known to produce output that changes from one run to the next:
+Look for constructs that can change runtime output between runs.
 
 - ``'Image`` applied to an access object or access type (a raw pointer
-  prints as ``(access 7fff64b23988)``, see
-  content/courses/whats-new-in-ada-2022/chapters/image_attribute.rst)
+  prints as ``(access 7fff64b23988)``)
 - ``'Address`` being printed (``System.Address_Image``, ``To_Integer`` of
   an address, or ``'Address`` on a ``Put``/``'Image`` line)
-- ``Ada.Numerics.Float_Random`` / ``Discrete_Random`` (see
-  content/courses/intro-to-ada/chapters/standard_library_numerics.rst)
+- ``Ada.Numerics.Float_Random`` / ``Discrete_Random``
 - a ``Clock`` read from ``Ada.Calendar`` / ``Ada.Real_Time``
 - ``Ada.Task_Identification`` image of a task, or ``'Image`` of a task
   object or task type
@@ -23,36 +17,10 @@ constructs known to produce output that changes from one run to the next:
 - output written from more than one task at once (two task bodies that
   print, or a task body and the main program both printing; also a task
   *type* whose body prints, since such a type exists to be instantiated
-  more than once) -- see
-  content/courses/Ada_For_The_Embedded_C_Developer/chapters/03_Concurrency.rst,
-  whose prose itself says the output "may be interspersed"
+  more than once).
 
-A block is judged on the text of every block of the same project that
-precedes it in the file, plus its own: blocks that share a ``project=`` are
-built as one program, so a procedure that prints an address in the first
-block makes every later block of that project that calls it print one too.
-
-The rules look at what is *printed* (or at least at which objects are
-declared as access values), not at whether a word occurs anywhere in the
-block: a first version flagged every block that merely declared an access
-type and printed an integer, which is most of the access-types chapters,
-and a lint that is wrong nine times in ten gets ignored.
-
-A match here is still a *candidate*, not a verdict -- this heuristic can
-only say "this block probably needs a closer look," never "this is fine to
-ignore." Deciding what's actually safe to ignore in a given diff happens
-fresh, at review time, for every toolchain update -- the AI verdict step
-(toolchain_update_compare.py's docstring) renders that judgment each time
-rather than consulting anything stored here. The class itself is not
-interpreted by the pipeline; compare.py records it per example and the
-review tools show it, so a reviewer knows a run-stage difference was
-expected by the content author.
-
-Run this any time, independent of an actual toolchain update -- it is a
-recurring lint, meant to catch new content that should carry the class but
-doesn't yet, as well as a class that no longer has anything backing it up
-(the construct it was presumably added for is no longer there, or never
-matched in the first place).
+Inspect each block together with the preceding blocks of its project.
+The lint flags possible variability for review.
 """
 
 from __future__ import annotations
@@ -160,16 +128,7 @@ TASK_BODY_RE = re.compile(r"^\s*task\s+body\s+(\w+)\s+is\b", re.IGNORECASE | re.
 
 
 def task_output_interleaved(text: str) -> bool:
-    """More than one thread of control prints, so line order can vary.
-
-    Each ``task body X is ... end X;`` is cut out of the text; a body that
-    contains a ``Put``/``'Image`` counts as a printing task, and whatever
-    remains outside every task body (the main program, ordinary
-    subprograms) counts as one more printing context if it prints too.
-    Interleaving is possible when two task bodies print, when a task body
-    and the remainder both print, or when the printing task body belongs to
-    a ``task type`` (declared to be instantiated more than once).
-    """
+    """Flag potentially interleaved output from task bodies and other code."""
     printing_task = 0
     remainder = text
     for m in list(TASK_BODY_RE.finditer(text))[::-1]:
@@ -215,9 +174,7 @@ class Finding:
 
 
 def find_rst_files(content_dir: str) -> list[str]:
-    # Normalized so a confirmed candidate's rst_file matches what
-    # toolchain_update_apply.py (and examples.yaml) use for the same file --
-    # see _common.normalize_path.
+    # Use the same normalized paths as the comparison records.
     return sorted(
         normalize_path(p)
         for p in glob.glob(os.path.join(content_dir, "**", "*.rst"), recursive=True)
@@ -228,9 +185,7 @@ COMMENT_RE = re.compile(r"--[^\n]*")
 
 
 def matching_constructs(text: str, language: str = "ada") -> list[str]:
-    """The rules see the code without its comments: a comment ending in a
-    colon followed by a declaration on the next line read as a declaration
-    of the comment's last word, which hid the real one."""
+    """Find matching constructs, excluding Ada source comments."""
     if language == "ada":
         text = COMMENT_RE.sub("", text)
     rules = CONSTRUCTS if language == "ada" else C_CONSTRUCTS

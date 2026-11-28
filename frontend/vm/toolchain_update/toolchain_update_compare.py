@@ -1,91 +1,14 @@
 #! /usr/bin/env python3
 
-"""Compare a REF run's output against a DUT run's, example by example.
+"""Compare the REF and DUT logs for each code block.
 
-Walks the two ``dist/test_output`` trees produced by
-``toolchain_update_run.sh ref`` and ``... dut``. Each is diffed
-``build.log``/``run.log``/``prove.log`` by line. A block whose directory
-holds none of those logs (a syntax-only or unchecked block, for instance)
-produced nothing to compare and is not an example here at all, so the
-example count is lower than the number of extracted blocks.
+Match blocks by source file and directive line. Omit blocks with no
+build, run, or proof logs on either side. Record every log difference
+for human review, including stages that ran on one side only.
+Record the checker outcome separately from the log comparison.
 
-The join key between REF and DUT is **not** the project name. A project
-name can legitimately be shared by several ``.. code::`` blocks in the same
-file -- a common pattern here is showing a declaration in one block and a
-client using it in a later one, both under the same ``project=`` so they
-build as one combined unit, but each gets checked (and can be pinned)
-independently and lands in its own
-``projects/<A>/<B>/<...>/<content-hash>/`` directory. Keying by project name
-alone would silently collapse two unrelated check results into one, or
-match the wrong one of several when adding a pin. The actual join key here
-is each block's own ``(rst_file, line_start)``, read straight out of the
-``block_info.json`` extraction already wrote next to its logs -- the same
-authoritative record ``toolchain_update_apply.py`` can act on directly,
-with no re-searching by name needed.
-
-Each example also records which toolchain versions each side actually ran
-under (``ref_toolchain``/``dut_toolchain``, from the same ``block_info.json``
--- a previously pinned block ran under its pin on the REF side and under
-the candidate on the DUT side, and a reviewer needs to know that), and
-whether the block carries the ``ada-run-expect-variable-output`` class
-(``expect_variable_output``), which is the content author's note that a
-run-stage difference was expected all along. Neither changes the status
-here; both are shown to whoever decides.
-
-Two outcomes per example at this step:
-
-- **Bit-exact** across every log that exists for it -> ``status: pass``.
-- **Anything else** -> ``status: failed``, escalated for a verdict (see the
-  ``judgment`` schema below). Per stage, ``diffs.<stage>.status`` is
-  ``pass``, ``differs`` or ``absent`` -- "differs" and not "failed", because
-  a difference says nothing about which side succeeded: a build that used
-  to fail and now compiles differs just as much as the reverse. The
-  stages that differ are also listed flat under ``failed_stages``. A stage
-  whose log exists on one side only (the other side never ran it, e.g. a
-  run after a build that newly fails) is ``differs`` with a ``reason`` and
-  only that side's log path, and no ``residual_diff``. The
-  block's ``:class:`` values under ``classes`` (an
-  ``ada-expect-compile-error`` block is *supposed* to fail to build), and
-  every log path is absolute, as seen from the machine the comparison
-  ran on, so the host-side review tools can translate it. ``change_kind``
-  says how the checker's own verdict (``block_checks.json``, which already
-  accounts for what the block expects) moved between the sides:
-  ``regression``, ``improvement`` (failed under REF, passes under DUT --
-  a previously broken or needlessly pinned example), ``output_differs``,
-  ``still_failing`` or ``unknown``; see ``change_kind()``. This script does not itself render one --
-  producing ``ai_verdict``/``ai_confidence``/``ai_reasoning`` is deliberately
-  left to whatever is running this step (an AI session following
-  RUNBOOK.md, which can recognize a known-benign shape -- a printed pointer
-  address, a random number -- on sight, the same way every time, with no
-  stored pattern needed), which can fill in a ``judgment`` block before or
-  while running one of the review tools. What this script guarantees is
-  that every difference is surfaced with its full evidence, never silently
-  dropped or auto-explained away by a stored rule that could have gone
-  stale (an earlier version of this script tried exactly that, matching
-  against a hand-maintained registry file keyed by project/line -- dropped
-  because the registry could drift out of sync with content that moved or
-  changed, and because re-recognizing an obvious shape costs an AI session
-  moments, not a meaningful markup of effort, so there was nothing the
-  registry was actually saving by existing).
-
-A human decision recorded later (via a review tool) can still set an
-example's status to ``ignored_diff`` -- that status exists, it's just never
-produced by this script itself. Run ``toolchain_update_recompute_report.py``
-after review finishes, before checking ``report.yaml``'s decision: the
-threshold check here only sees what was known at compare time, which
-treats every review-pending example as ``failed`` -- the recompute step is
-what lets a since-resolved ``ignored_diff`` actually count as one.
-
-The ``<kind>.run.yaml`` files ``toolchain_update_run.sh`` writes next to
-each output tree (make's exit status, start/finish, the toolchain the
-preflight check found) are copied into ``report.yaml``'s ``meta`` so the
-report says what was actually run, not just what was compared.
-
-Writes ``report.yaml`` (summary + decision) and ``examples.yaml`` (per-example
-detail). ``examples.yaml`` is rewritten via atomic replace every 50 examples
-and at the end -- often enough that an interruption loses little, rarely
-enough that ~2000 examples don't turn into a quadratic amount of YAML
-dumping over a synced folder.
+Write the per-block evidence to ``examples.yaml`` and the initial
+update decision to ``report.yaml``.
 """
 
 from __future__ import annotations
@@ -112,24 +35,12 @@ FLUSH_EVERY = 50
 
 
 def block_key(rst_file: str, line_start: int) -> str:
-    """The stable identifier for one checked block: its own source location.
-
-    Used as the key throughout -- in examples.yaml, and by
-    toolchain_update_apply.py to act on the exact block a record describes,
-    with no re-matching by project name required.
-    """
+    """Identify one checked block by its source location."""
     return f"{rst_file}:{line_start}"
 
 
 def load_hidden_markers(content_dir: str) -> tuple[list[str], list[str]]:
-    """Read hidden.txt (whole hidden courses) and hidden_contents.txt
-    (individual hidden files/globs within otherwise-published courses).
-
-    Mirrors the Makefile's own HIDDEN_BOOKS/HIDDEN_CONTENTS handling
-    (frontend/Makefile's rst_hidden_files/filter_rst_files) closely enough
-    to classify examples correctly, without reimplementing Make's exact
-    shell-glob semantics line for line.
-    """
+    """Read the course names and file patterns that mark hidden content."""
     def read_lines(path: str) -> list[str]:
         if not os.path.isfile(path):
             return []
@@ -156,16 +67,10 @@ def is_hidden_rst_file(rst_file: str, content_dir: str,
 
 
 def directive_line(rst_file: str, line_start: int, file_cache: dict[str, list[str]]) -> int:
-    """The actual ``.. code::`` line number (1-based) for a block.
+    """Return the 1-based directive line for a checked block.
 
-    ``block.line_start`` (from ``block_info.json``) is not that line itself
-    -- see ``_common.find_directive_index``. Resolving it here, against the
-    live file, is what makes this number match exactly what
-    ``toolchain_update_unpin.py`` recorded in ``unpin_manifest.yaml`` for
-    the same block (both scan backward from the same anchor against files
-    whose *line numbers* are identical before and after unpinning, even
-    though a pinned line's *text* differs) -- which is what lets
-    ``toolchain_update_apply.py`` match the two by plain (file, line).
+    Use the same directive lookup as the unpin manifest so the two records
+    can be matched by file and line.
     """
     if rst_file not in file_cache:
         with open(rst_file, "r", encoding="utf-8") as f:
@@ -174,15 +79,7 @@ def directive_line(rst_file: str, line_start: int, file_cache: dict[str, list[st
 
 
 def find_checked_blocks(run_root: str) -> dict[str, dict]:
-    """Map each checked block's key (see ``block_key``) to its info.
-
-    A checked block's directory holds its own ``block_info.json`` (written
-    by the extraction step) right next to its logs -- the authoritative
-    record of which project, file, and line it came from, and what
-    toolchain version was actually resolved for it. Reading that is what
-    lets two blocks that happen to share a project name stay distinct here,
-    rather than one silently overwriting the other's entry.
-    """
+    """Read block metadata and index the blocks by source location."""
     mapping: dict[str, dict] = {}
     file_cache: dict[str, list[str]] = {}
     for log_name in LOG_NAMES:
@@ -195,10 +92,7 @@ def find_checked_blocks(run_root: str) -> dict[str, dict]:
                       f"{rst_constants.BLOCK_INFO_FILENAME} -- skipping it, "
                       f"it can't be matched to a source location.")
                 continue
-            # Normalized so this matches toolchain_update_unpin.py's manifest
-            # ("file") and toolchain_update_lint_variable_output.py's
-            # candidates ("rst_file") for the same source file -- see
-            # _common.normalize_path.
+            # Normalize paths so comparison and unpin records can match.
             rst_file = normalize_path(block.rst_file)
             key = block_key(rst_file, block.line_start)
             if key in mapping:
@@ -207,9 +101,8 @@ def find_checked_blocks(run_root: str) -> dict[str, dict]:
                 line = directive_line(rst_file, block.line_start, file_cache)
             except (FileNotFoundError, ValueError) as e:
                 print(f"warning: couldn't resolve the directive line for "
-                      f"{rst_file}:{block.line_start} ({e}) -- falling back to "
-                      f"the raw line_start. toolchain_update_apply.py may not be able "
-                      f"to match this example to an unpin manifest entry.")
+                      f"{rst_file}:{block.line_start} ({e}). Using line_start, which "
+                      f"may not match the directive line in the unpin manifest.")
                 line = block.line_start
             mapping[key] = {
                 # The record's own key uses the directive line, so it reads
@@ -225,10 +118,7 @@ def find_checked_blocks(run_root: str) -> dict[str, dict]:
                     tool: list(getattr(block, f"{tool}_version")) for tool in TOOLS
                 },
                 "classes": list(block.classes or []),
-                # The checker's own verdict for the block on this side, read
-                # from block_checks.json: status_ok already folds in what
-                # the block *expects* (an ada-expect-compile-error block
-                # whose build fails is ok; one whose build succeeds is not).
+            # The checker outcome already accounts for expected failures.
                 "check_ok": _check_status(block_dir),
             }
     return mapping
@@ -246,17 +136,9 @@ def _check_status(block_dir: str) -> bool | None:
 
 
 def change_kind(ref_ok: bool | None, dut_ok: bool | None) -> str:
-    """How the checker's verdict moved between the two sides.
+    """Classify the change in checker outcomes between REF and DUT.
 
-    ``regression``: passed under REF, fails under DUT. ``improvement``:
-    failed under REF, passes under DUT -- an example that was broken as
-    published (or pinned for a failure that the candidate no longer has)
-    and now works; the diff is good news, not a regression, unless the
-    prose describes the old failure. ``output_differs``: the checker is
-    satisfied on both sides and only the recorded output differs (the usual
-    case: addresses, reworded messages). ``still_failing``: the checker
-    fails on both sides and the output differs. ``unknown``: no checker
-    record on at least one side.
+    Return ``unknown`` if either side lacks a checker outcome.
     """
     if ref_ok is None or dut_ok is None:
         return "unknown"
@@ -348,18 +230,11 @@ def compare_block(key: str, info: dict, ref_info: dict | None, dut_info: dict | 
 
     if status == "failed":
         variable_hint = (
-            " This block carries the ada-run-expect-variable-output class, so a "
-            "run-stage difference was expected by the content author; check that "
-            "the difference is of that kind and nothing more." if expect_variable else "")
+            " The author marked this block as having variable runtime output."
+            if expect_variable else "")
         kind_hint = {
-            "regression": " The checker passed this block under REF and fails it under DUT: "
-                          "a regression, to be fixed in the example or pinned.",
-            "improvement": " The checker FAILED this block under REF and passes it under DUT: "
-                           "the example was broken (or pinned for a failure the candidate no "
-                           "longer has) and now works. That is normally 'ignored_diff' -- the "
-                           "example passes from now on, and a pin it had is dropped -- unless "
-                           "the prose describes the old failure, in which case a content "
-                           "author has to decide.",
+            "regression": " The checker passed under REF and failed under DUT.",
+            "improvement": " The checker failed under REF and passed under DUT.",
             "still_failing": " The checker fails this block on both sides; only the output of "
                              "the failure differs.",
             "output_differs": "",
@@ -372,18 +247,8 @@ def compare_block(key: str, info: dict, ref_info: dict | None, dut_info: dict | 
             "ai_reasoning": None,
             "human_review": {
                 "instructions": (
-                    f"Output differs for {project} ({rst_file}:{line}). Compare the "
-                    f"ref/ and dut/ logs under this run's directory side by side (see "
-                    f"the residual_diff recorded under diffs.{first_failed_stage} above "
-                    f"for a start). If the difference is a benign variation (a printed "
-                    f"pointer address, a random number, and so on), record that as the "
-                    f"decision. If it looks like a real regression, record 'failed': the "
-                    f"Apply step then pins the REF version for this block, which also "
-                    f"replaces any button on it with no_button (the checker only allows "
-                    f"pins on no_button blocks), so the example stops being interactive "
-                    f"on the published page. If a fix to the example's code was recorded "
-                    f"(shown above the instructions), 'fixed' accepts it instead of a pin. "
-                    f"Or park it as 'needs investigation'; it stays pending until decided."
+                    f"Output differs for {project} ({rst_file}:{line}). "
+                    f"First differing stage: {first_failed_stage}."
                     + kind_hint + variable_hint
                 ),
                 "reviewer": None,
@@ -397,7 +262,7 @@ def compare_block(key: str, info: dict, ref_info: dict | None, dut_info: dict | 
 
 
 def load_run_info(output_dir: str, explicit: str | None) -> dict | None:
-    """``<kind>.run.yaml`` as written by toolchain_update_run.sh, if present."""
+    """Read the available run metadata, excluding the full preflight details."""
     path = explicit or (os.path.abspath(output_dir).rstrip(os.sep) + ".run.yaml")
     info = load_yaml(path, default=None)
     if info is None:
@@ -480,9 +345,7 @@ def main() -> int:
             if e.get("change_kind"):
                 kinds[e["change_kind"]] = kinds.get(e["change_kind"], 0) + 1
         print("by kind of change: " + ", ".join(f"{k} {n}" for k, n in sorted(kinds.items())))
-        print(f"{total_failed} example(s) need review -- see RUNBOOK.md's step 8, "
-              f"then run toolchain_update_recompute_report.py (step 9) before checking "
-              f"the decision again.")
+        print(f"{total_failed} example(s) need review.")
 
     return 0
 

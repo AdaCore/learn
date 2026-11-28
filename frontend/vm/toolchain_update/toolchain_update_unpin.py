@@ -1,26 +1,10 @@
 #! /usr/bin/env python3
 
-"""Temporarily strip per-example toolchain version pins before a DUT run.
+"""Temporarily remove toolchain pins from code blocks.
 
-A toolchain-update comparison needs every example exercised under the
-candidate (DUT) default version -- including the handful that currently
-carry an explicit ``gnat=``/``gnatprove=``/``gprbuild=`` pin in their
-``.. code::`` line, since the whole point of the comparison is to find out
-whether the new default also works for those. This script removes those
-pins from every ``.rst`` file under a content tree, and records exactly
-what it changed -- file, line number, the original line text verbatim, and
-a checksum of the code block's body -- so ``toolchain_update_restore.py``
-can put everything back precisely afterward.
-
-This does not use `git` for the revert because the content tree may carry
-local, uncommitted changes unrelated to this process; a `git checkout`-based
-revert would discard those too. The manifest-based restore here only ever
-touches the exact lines it itself modified.
-
-Block boundaries and existing pins are found with
-``rst_code_example_pipeline.blocks.Block.get_blocks_from_rst`` -- the same
-parser the rest of the pipeline uses -- rather than a second, possibly
-diverging implementation of the same ``.. code::`` parsing rules.
+Record each original directive and its block checksum in a manifest.
+This lets the restore script put the pins back without discarding
+unrelated edits.
 """
 
 from __future__ import annotations
@@ -47,10 +31,7 @@ PIN_PATTERNS = {
 
 
 def find_rst_files(content_dir: str) -> list[str]:
-    # Normalized so the manifest's "file" always matches what
-    # toolchain_update_compare.py reads back out of block_info.json
-    # (an absolute path, via the Makefile's own $(abspath)), regardless of
-    # whether --content-dir was given as relative or absolute here.
+    # Normalize paths to match the block metadata, even for relative inputs.
     return sorted(
         normalize_path(p)
         for p in glob.glob(os.path.join(content_dir, "**", "*.rst"), recursive=True)

@@ -14,8 +14,8 @@ tests the current setup; a DUT run tests the selected versions.
 
 ### Matching output
 
-If the REF and DUT log files are bit-identical, the output hasn't
-changed. The comparison script marks the code example as `pass`.
+If REF and DUT produced the same logs and their text matches, the
+comparison script marks the code example as `pass`.
 
 Both runs may still have failed in the same way. Therefore, we check the
 results from the pipeline's checker as well, as described in
@@ -68,8 +68,10 @@ When [applying the update](RUNBOOK.md#10-update-application-and-validation) — 
 checked the REF/DUT results for all code examples, resolved every review
 decision, and confirmed that the update can proceed — the apply script:
 
-- Removes the pin when the logs match, the reviewer accepts a benign
-  difference (`ignored_diff`), or a checked fix is accepted (`fixed`).
+- Attempts to remove the pin when the logs match, the reviewer accepts
+  a benign difference (`ignored_diff`), or the reviewer accepts a checked
+  fix (`fixed`). Removal requires the directive and body to match the
+  unpin manifest. See [the apply checks](RUNBOOK.md#applied-changes).
 - Keeps the pin when the code example still fails under DUT (`failed`).
   It lists this result in the report as `pin_retained`.
 
@@ -78,10 +80,12 @@ Even if the logs match, we check the checker results as described under
 
 ### Code examples that now work
 
-If a code example failed its checks under REF but passes them under DUT,
-the comparison script calls this an improvement
-(`change_kind: improvement`). It gets the checker results from
-`block_checks.json`.
+When the stage logs differ and a code example failed its checks under
+REF but passes them under DUT, the comparison script sets
+`change_kind: improvement`. It reads the checker outcomes from
+`block_checks.json`. If the logs match, the comparison marks the example
+as `pass` without a review entry. We inspect its checker outcomes as
+described in [Checker results](RUNBOOK.md#checker-results).
 
 Some published code examples already fail their checks, including code
 examples in hidden content. DUT may fix those failures. It may also let
@@ -92,10 +96,11 @@ The checker takes expected failures into account. For example, an
 error. If DUT compiles it successfully, the expected-error check fails
 because the compiler did not report the expected error.
 
-A reviewer must check improvements too. The usual decision is
-`ignored_diff`, so the code example can use DUT and lose any pin it no
-longer needs. If the prose describes the old failure, a content author
-must decide how to change the code block and its explanation.
+A reviewer assesses a logged improvement like any other difference.
+The usual decision is `ignored_diff`, so the code example can use DUT
+and lose any pin it no longer needs. If the prose describes the old
+failure, a content author must decide how to change the code block and
+its explanation.
 
 ## Fixing instead of pinning
 
@@ -182,9 +187,15 @@ Even if a fix passes its check, the reviewer must decide whether to keep
 it. The apply script then keeps or reverts the fix as follows:
 
 - If the reviewer chooses `fixed`, the apply script keeps the checked
-  change and removes any older-toolchain pin.
-- If the reviewer chooses another final decision, the apply script puts
-  the original code back before applying that decision.
+  change and attempts to remove any older-toolchain pin.
+    - A fix to the pinned block's body changes the checksum used by
+      the removal check, so apply reports a failed change for that pin.
+      See [Application failures](RUNBOOK.md#application-failures).
+- If the reviewer chooses another final decision, the apply script
+  attempts to put back the original code before applying that decision.
+    - If the code no longer matches the saved fix, apply reports a
+      failed revert and can continue applying other edits. See
+      [Application failures](RUNBOOK.md#application-failures).
 - If the entire update is aborted, we put back the original code for
   every attempted fix.
   [Runbook step 9](RUNBOOK.md#9-update-decision)
@@ -285,9 +296,8 @@ published code examples affect the update decision:
 - The report lists hidden code examples separately; they don't count
   toward the threshold.
 
-The [comparison script](toolchain_update_compare.py)'s
-`--threshold-percent` option sets the limit. Its `--help` output gives
-the current default.
+The `--threshold-percent` option sets the limit. The default is 10%.
+See the [comparison script](toolchain_update_compare.py).
 
 ### When the decision is valid
 
@@ -324,14 +334,17 @@ The reviewer has four choices:
 
 | Decision | Meaning | What the apply script does |
 | --- | --- | --- |
-| `ignored_diff` | You accept the difference. | Uses DUT and removes any pin the code example no longer needs. |
-| `fixed` | You accept the checked fix. | Keeps the changed code and removes any pin the code example no longer needs. |
-| `failed` | The code example doesn't give the expected result under DUT. | Puts back the original code if a fix was attempted, then adds or keeps a pin. |
+| `ignored_diff` | You accept the difference. | Uses DUT and attempts to remove any pin for this block. |
+| `fixed` | You accept the checked fix. | Keeps the changed code and attempts to remove any pin for this block. |
+| `failed` | The code example doesn't give the expected result under DUT. | Attempts to restore the original code if there is a saved fix, then adds or keeps a pin. |
 | `needs_investigation` | You need to investigate before deciding. | Refuses to apply the update while the code example is pending. |
 
-The tools offer `fixed` only if a fix has been recorded. If you leave a
-code example pending, they show it again with your saved notes the next
-time you review the results.
+Pin removal is subject to the [apply checks](RUNBOOK.md#applied-changes).
+Choose `fixed` after `record` has saved the change and its successful DUT
+check. A snapshot alone can make `fixed` available. See
+[Human review](RUNBOOK.md#human-review). If you leave a code example
+pending, the tools show it again with your saved notes the next time
+you review the results.
 
 ### Changing a saved decision
 
@@ -368,16 +381,9 @@ script saves this information in `examples.yaml`:
 | `failed_stages` and `diffs` | Which stages have different logs and what changed in each one. |
 | `expect_variable_output` | Whether the author marked the output as variable. |
 
-The log files determine what the comparison script saves for each stage:
-
-| Log files | Saved result |
-| --- | --- |
-| The REF and DUT logs match. | `diffs.<stage>.status` is `pass`. |
-| The logs differ, or a log exists in only one run. | `diffs.<stage>.status` is `differs`. |
-| Neither run has a log for the stage. | The stage is left out of `diffs`. |
-
 For example, if a build failed under REF but succeeds under DUT, its
-logs differ, so the stage is marked `differs`.
+logs differ, so the stage is marked `differs`. See how comparison
+describes each case in [Comparison records](RUNBOOK.md#comparison-records).
 
 ### Review tools
 

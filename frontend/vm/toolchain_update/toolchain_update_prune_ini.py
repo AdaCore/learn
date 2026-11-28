@@ -1,20 +1,9 @@
 #! /usr/bin/env python3
 
-"""Drop toolchain versions from `[toolchains]` that no content pin needs.
+"""Remove unused versions from ``[toolchains]``.
 
-Run after `toolchain_update_apply.py`, once pins have been added, dropped,
-and `[default_version]` bumped for real. A version stays in `[toolchains]`
-only if it is the current default, or at least one `.. code::` line in
-`content/` still pins it. Everything else is a version that was only ever
-installed for examples that no longer need it -- the long-term goal stated
-alongside this whole process is to need as few GNAT toolchains as possible,
-and this is the step that actually shrinks the list rather than only ever
-growing it.
-
-This only edits `toolchain.ini` (in place, keeping its formatting); it does
-not remove anything from disk -- that is `toolchain_update_vm_cleanup.sh`'s
-job, run afterward, driven by whatever this script leaves out of
-`[toolchains]`.
+Keep each tool's default and any version pinned by a code block. Edit
+``toolchain.ini`` in place and preserve its formatting.
 """
 
 from __future__ import annotations

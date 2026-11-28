@@ -1,29 +1,11 @@
 #!/bin/bash
 #
-# Remove installed GNAT toolchains that toolchain.ini no longer lists.
+# Remove installed toolchains absent from the configuration.
 #
-# Run this only after toolchain_update_prune_ini.py has already removed the
-# unneeded versions from toolchain.ini's [toolchains] -- this script trusts
-# that file completely and never makes its own judgment about what is still
-# needed.
+# Check all proposed removals for active symlinks before deleting any.
+# Preview by default. Pass --delete to remove the versions.
 #
-# Before deleting anything it checks every removable version against the
-# /opt/ada/{default,selected}/<tool> symlinks. A removable version that one
-# of those still points at means toolchain.ini and the VM disagree (the
-# default link was never re-pointed after [default_version] changed, or the
-# .ini was edited by hand); the script then lists the conflicts and exits
-# without removing anything, rather than deleting half the list and
-# stopping at the first conflict. toolchain_update_set_default.py re-points
-# the default links.
-#
-# Dry run by default, like vm_cache_gnat.sh clean. Pass --delete to actually
-# remove anything.
-#
-# Usage:
-#   toolchain_update_vm_cleanup.sh [--delete]
-#
-# Run on the VM whose /opt/ada this should operate on -- there is no host
-# equivalent, unlike the download-cache scripts.
+# Usage: toolchain_update_vm_cleanup.sh [--delete]
 
 set -eu
 set -o pipefail
@@ -31,7 +13,7 @@ set -o pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "${here}/../../.." && pwd)
 toolchain_ini="${repo}/frontend/python/rst_code_example_pipeline/src/rst_code_example_pipeline/data/toolchain.ini"
-remove_script="${repo}/frontend/vm/vm_cache_gnat_remove.sh"
+remove_script="${here}/../vm_cache_gnat_remove.sh"
 
 delete=false
 [ "${1:-}" = "--delete" ] && delete=true
@@ -56,8 +38,7 @@ wanted_versions () {
 installed_versions () {
   local tool=$1
   [ -d "${toolchain_root}/${tool}" ] || return 0
-  # Dot-prefixed entries are vm_cache_gnat_install.sh's extraction
-  # directories, not installed versions.
+  # Ignore temporary extraction directories.
   find "${toolchain_root}/${tool}" -mindepth 1 -maxdepth 1 -type d \
     -not -name '.*' -printf '%f\n'
 }
@@ -96,9 +77,7 @@ if [ ${#conflicts[@]} -gt 0 ]; then
     echo "  ${c}" >&2
   done
   echo >&2
-  echo "toolchain.ini's [default_version] and the VM's default links disagree. Re-point" >&2
-  echo "the links with toolchain_update_set_default.py (or re-run provisioning), then" >&2
-  echo "re-run this script. Nothing was removed." >&2
+  echo "Update the conflicting links before retrying. Nothing was removed." >&2
   exit 1
 fi
 

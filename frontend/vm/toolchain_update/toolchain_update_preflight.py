@@ -1,28 +1,10 @@
 #! /usr/bin/env python3
 
-"""Check that the VM will really run under the toolchain toolchain.ini names.
+"""Check the VM's active tools against ``toolchain.ini``.
 
-Run by ``toolchain_update_run.sh`` before every ``make``. For each tool it
-checks three things and refuses to continue if any disagree with
-``[default_version]``:
-
-1. ``<default>/<tool>`` (the symlink ``PATH`` falls through to for every
-   unpinned block) resolves to ``<root>/<tool>/<version>``.
-2. No stale ``<selected>/<tool>`` link is left over from an interrupted
-   check -- ``PATH`` lists ``selected`` first, so a leftover one would
-   override the default for every block until the first pinned block
-   resets it.
-3. The tool found on ``PATH`` (``shutil.which``) lives under the expected
-   install directory, and its ``--version`` output is captured for the
-   record.
-
-The point is to make the failure mode "the DUT run silently used the REF
-compiler" impossible to miss: it is cheap to check, and the comparison is
-worthless if it is wrong. ``--out`` writes what was found as YAML so the run
-directory carries a record of the exact versions each side ran under.
-
-Usage:
-    toolchain_update_preflight.py --toolchain-ini INI [--out FILE]
+Verify the default links and the executables on PATH. Reject selected
+links that would override the defaults. Use ``--out`` to save the findings
+as YAML.
 """
 
 from __future__ import annotations
@@ -109,8 +91,6 @@ def main() -> int:
               file=sys.stderr)
         for p in problems:
             print(f"  - {p}", file=sys.stderr)
-        print("\nFix with toolchain_update_set_default.py (re-points the default links) "
-              "and/or vm_cache_gnat_install.sh, then re-run.", file=sys.stderr)
         return 1
     print("preflight ok")
     return 0

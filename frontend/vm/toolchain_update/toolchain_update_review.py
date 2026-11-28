@@ -1,31 +1,9 @@
 #! /usr/bin/env python3
 
-"""Terminal tool for working through examples escalated for human review.
+"""Review unresolved code examples in the terminal.
 
-**Last-resort fallback, experimental.** `toolchain_update_review_gui.py`
-(PySide6, run on your own machine, not the VM) is the primary review tool;
-`toolchain_update_review_difftool.py` (launches `meld`/`tkdiff`/etc. per
-example) is the first fallback if a GUI toolkit isn't wanted. This plain
-terminal version -- no highlighting at all, just the raw recorded text --
-is for when neither of those is an option either.
-
-Every example `toolchain_update_compare.py` couldn't resolve on its own
-carries a `judgment.human_review` block with `decision: null`. This walks
-those one at a time, shows the generated instructions and the residual
-diff, optionally the AI's own first-pass verdict/confidence/reasoning if one
-has already been filled in, and asks for a decision.
-
-This is deliberately a standalone script, not a live AI conversation: the
-point of the judgment trail is that a *separate*, cold-start AI session has
-to be able to read and evaluate it later, so the record of what was decided
-has to be something written to examples.yaml, not something that only ever
-existed in one session's chat transcript. An AI session can sit alongside
-whoever runs this and discuss each case, but the answer that matters is
-whatever this script writes.
-
-Every decision is recorded immediately (atomic rewrite of examples.yaml), so
-reviewing can be interrupted and resumed without losing progress already
-made.
+Show the comparison and any first-pass verdict. Save each human decision
+in ``examples.yaml`` so review can resume later.
 """
 
 from __future__ import annotations

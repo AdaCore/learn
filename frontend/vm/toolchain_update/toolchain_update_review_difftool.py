@@ -1,25 +1,12 @@
 #! /usr/bin/env python3
 
-"""Terminal tool that launches an external diff viewer per example.
+"""Review differences using an external diff viewer.
 
-Secondary fallback for reviewing escalated examples -- for whoever already
-has, and prefers, an external diff viewer (`meld`, `tkdiff`, or anything
-else that takes two file paths) over `toolchain_update_review_gui.py` (the
-primary tool) or the plain-text `toolchain_update_review.py`. This is
-closest to the original manual process this whole folder replaces: for each
-example, it launches `--diff-tool` once per failed stage with the REF and
-DUT logs, waits for it to close, then asks for a decision on the
-terminal -- the same decision menu and record-keeping as the other two
-tools, just with a real diff viewer doing the actual comparing.
+This screen requires an external diff viewer that needs a display.
+Plain SSH won't work.
 
-Run on your own machine, not the VM: an external diff viewer needs a
-display, which a plain SSH session into the epub VM doesn't have, and log
-paths in `examples.yaml` are recorded as seen from the VM, needing the same
-path translation the GUI uses (see `_common.vm_path_to_host`).
-
-If the chosen `--diff-tool` isn't on PATH, or a stage is missing a log on
-either side, this falls back to printing the recorded text and residual
-diff instead of failing outright.
+If the viewer or a log file is unavailable, show the recorded diff
+in the terminal.
 """
 
 from __future__ import annotations

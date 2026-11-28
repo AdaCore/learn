@@ -1,18 +1,8 @@
 #! /usr/bin/env python3
 
-"""Recompute report.yaml's decision after review has resolved examples.
+"""Refresh the update decision from the saved example statuses.
 
-toolchain_update_compare.py's own summary is a snapshot from the moment it
-ran: every example it couldn't resolve on its own starts out counted as
-``failed`` toward the threshold, including ones a reviewer later marks
-``ignored_diff``. Checking the decision without running this first means
-checking a number that's frozen from before any of that review happened --
-an update could show as ``abort`` at compare time and still genuinely
-deserve ``proceed`` once the real (reviewed) failure rate is in, or the
-other way around if a reviewer decides something is a real regression.
-
-Run this once review has nothing left pending (or whenever you want an
-up-to-date decision mid-review), then check report.yaml's decision again.
+Recalculate the failure rate and compare it with the configured limit.
 """
 
 from __future__ import annotations
@@ -50,8 +40,7 @@ def main() -> int:
 
     remaining = len(pending_examples(examples))
     if remaining:
-        print(f"{remaining} example(s) still pending review -- this decision will "
-              f"change further once they're resolved.")
+        print(f"{remaining} example(s) still pending review.")
 
     return 0
 

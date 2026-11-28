@@ -1,28 +1,10 @@
 #! /usr/bin/env python3
 
-"""Undo the provisional edits made to set up a DUT run.
+"""Restore the pins and defaults that were temporarily changed for DUT.
 
-Two things are changed only temporarily to produce a clean DUT comparison:
-every per-example toolchain pin (removed by ``toolchain_update_unpin.py``)
-and ``[default_version]`` in ``toolchain.ini`` plus the VM's default
-symlinks (switched by ``toolchain_update_set_default.py``). Both get
-reverted here, unconditionally, once the DUT run's output has been captured
--- regardless of whether the update is later accepted or aborted. Only
-``toolchain_update_apply.py``, acting on a human-reviewed decision, is
-allowed to make either change permanent.
-
-Each manifest entry is restored only after re-checking that the line at its
-recorded location still reads exactly as this process left it
-(``unpinned_line``). A mismatch means something else touched that line in
-the meantime, so the entry is reported and skipped rather than overwritten
-blindly -- restoring from a stale manifest must never silently discard an
-unrelated edit. The block body's checksum is also compared against the
-manifest; a mismatch there is only a warning (the directive line is still
-restored), since it says the example's code changed during the run, which
-is worth knowing before trusting the comparison for that block.
-
-``toolchain.ini`` is edited in place, value by value, so that a restore
-leaves no diff at all unless something else changed the file.
+Restore a directive only if it still matches the unpin manifest. Report
+skipped directives and warn if a block's body changed. Restore the REF
+versions in ``toolchain.ini`` and the VM's default links.
 """
 
 from __future__ import annotations
@@ -102,7 +84,7 @@ def restore_pins(manifest_path: str) -> tuple[int, int]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", required=True,
-                        help="Path to the unpin manifest YAML written by toolchain_update_unpin.py")
+                        help="Path to the YAML manifest of removed pins")
     parser.add_argument("--toolchain-ini",
                         help="Path to toolchain.ini to restore [default_version] in "
                              "(omit to skip -- e.g. when only pins need restoring)")
