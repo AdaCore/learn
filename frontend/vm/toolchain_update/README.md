@@ -7,9 +7,10 @@ candidate toolchain (DUT), then compare the output between the two.
 
 ## Prerequisites
 
-Most of this runs on the epub VM, which already has everything it needs.
-The one exception is the review tool (step 5 below), which runs on your own
-machine and needs its own GUI toolkit installed once. Recent Debian/Ubuntu
+Testing and reviewing use separate environments: the epub VM already has
+the tools for the example checks, while the
+[review GUI](#decide-how-to-handle-differences) runs on your own machine.
+Its GUI toolkit needs to be installed once. Recent Debian/Ubuntu
 Python refuses a bare `pip install` system-wide
 ("externally-managed-environment"), so this needs a virtual environment:
 
@@ -32,84 +33,159 @@ depend on executable permissions.
 
 ## How to run an update
 
-[RUNBOOK.md](RUNBOOK.md) has the exact commands, in order, written precisely
-enough that an AI assistant can follow it without having to interpret
-anything — that's the intended way to run an update: hand it RUNBOOK.md and
-let it work through the steps. Nothing stops you from running the same
-commands by hand instead, but that's a fallback, not what it was written
-for.
+The update compares the current and candidate toolchains before applying
+reviewed changes and removing unused versions.
 
-At a high level, running it (RUNBOOK.md's steps 0–12) means, in order:
+[RUNBOOK.md](RUNBOOK.md) provides the exact commands in order. The intended
+workflow is to give it to an AI assistant, which runs the commands and
+pauses for your decisions. You can also follow the same commands by hand.
+The following phases summarize the runbook's steps 0–12.
 
-1. **AI proposes, you confirm:** AI lists the available GNAT/GNATprove/
-   GPRbuild versions (RUNBOOK.md's step 0 points to where) and proposes one
-   — the latest stable release, by default. Confirm it, or ask for a
-   different one if you have a specific version in mind.
-2. **AI runs it:** build, prove, and run everything under today's default
-   toolchain (REF). Before the run, a preflight check confirms that the
-   compiler the VM will actually use is the one `toolchain.ini` names.
-3. **AI runs it:** do the same again under the candidate (DUT), after
-   switching both `toolchain.ini` and the VM's default toolchain links to
-   it.
-4. **AI runs it:** compare the two, example by example (RUNBOOK.md's
-   **Compare** step).
-5. **You decide:** every example whose output differs at all goes to you,
-   regardless of how obvious the difference looks. AI writes a first-pass
-   verdict and its reasoning next to each one, so most decisions are a
-   glance at that and a click, but the decision is recorded by you, in a
-   review tool. Where the difference is a real regression, AI first tries
-   to fix the example's code so it works with the candidate (a newer
-   compiler is often stricter about Ada 2022 syntax, for instance), checks
-   the fix with the pipeline's own checker, and shows you the diff; you
-   accept it or send the example to be pinned instead — a small window showing the REF and DUT output side by
-   side for that one example, with the lines that actually differ
-   highlighted (the same idea as tkdiff or meld). If nothing differs at
-   all, there's nothing to review and this step is empty; that's the
-   expected outcome when the candidate changes nothing, not a sign
-   something broke. See below for more on this step.
-6. **AI performs the update, or skips it:** if too many examples failed,
-   AI skips the update entirely — no files change, nothing to review. If
-   not, AI performs the actual GNAT toolchain update: writing the pins the
-   comparison decided were needed, dropping ones no longer needed, and
-   setting the new default version. A newly pinned example loses its
-   button (the checker only allows a pin on a `no_button` block) but keeps
-   being tested, through the class that stands in for the button; the
-   final report lists every example that stopped being interactive. An
-   example whose pin is no longer needed gets its button back the same
-   way, from that class, and is listed too.
-7. **AI asks, then cleans up:** if the update succeeded, a script removes
-   the GNAT toolchain versions nothing needs anymore from the VM — but only
-   after presenting you the final report and asking whether you're ready.
-   See below.
+### Choose the candidate toolchain
+
+**Goal**: Agree on the GNAT, GNATprove, and GPRbuild versions to assess
+before starting the tests.
+
+The AI lists the available GNAT, GNATprove, and GPRbuild versions and
+proposes the latest stable release of each by default. You confirm those
+versions or choose others before testing begins. See
+[runbook step 0](RUNBOOK.md#0-set-up).
+
+### Test the reference toolchain
+
+**Goal**: Capture the behavior of the published examples before the update,
+including any failures that already exist.
+
+The AI builds, proves, and runs the examples under the reference toolchain
+(REF), respecting existing version pins. A pin requires an example to use
+a particular tool version instead of the default. Before the run, a
+preflight check confirms that the compiler the VM will use is the one
+`toolchain.ini` names. See [runbook step 1](RUNBOOK.md#1-run-ref).
+
+### Test the candidate toolchain
+
+**Goal**: Find out whether the proposed toolchain can build, prove, and run
+the same examples with their expected results.
+
+The AI temporarily removes the pins, switches both `toolchain.ini` and the
+VM's default toolchain links to the candidate (DUT), and repeats the tests.
+Afterward, it restores the starting content, configuration, and toolchain
+links before reviewing the results. See
+[runbook steps 2–5](RUNBOOK.md#2-unpin-every-example).
+
+### Compare the results
+
+**Goal**: Find every output difference that needs a decision before the
+candidate can be adopted.
+
+The AI compares the output example by example and collects every
+difference for review. It also checks the recorded checker results and
+source coverage: matching logs can include matching failures, and both
+runs can omit the same examples. See
+[runbook step 7](RUNBOOK.md#7-compare).
+
+### Review differences and try fixes
+
+**Goal**: Decide whether each difference is acceptable, can be fixed while
+preserving the lesson, or requires a pin to an older toolchain.
+
+The AI supplies a proposed verdict and explanation for every difference.
+For a regression, it first tries a small code-only fix and checks it under
+the candidate with the pipeline's own checker. A fix must preserve the
+lesson and leave the surrounding prose correct; otherwise the example
+needs a pin. See
+[Fixing instead of pinning](PROCESS.md#fixing-instead-of-pinning).
+
+You [decide how to handle each difference](#decide-how-to-handle-differences),
+including whether to accept a proposed fix. If no outputs differ, no
+examples need this review. See
+[runbook step 8](RUNBOOK.md#8-render-a-first-pass-verdict-then-review).
+
+### Apply or skip the update
+
+**Goal**: Apply the reviewed update if the remaining failure rate is within
+the allowed threshold; otherwise restore the starting setup.
+
+The AI recomputes the failure rate after review and checks it against the
+[threshold](PROCESS.md#threshold). If too many published examples still
+fail, it aborts the update, reverts attempted fixes, and verifies that the
+starting content, configuration, and toolchain links are restored.
+
+Otherwise, it applies the accepted fixes and required pins, drops obsolete
+pins, and sets the new defaults. It then validates the changed content and
+removes unused versions from the configuration. See
+[runbook steps 9–11](RUNBOOK.md#9-recompute-the-decision-then-check-it).
+
+Pinning an interactive example removes its website button while retaining
+the equivalent automated checks. Dropping an obsolete pin restores the
+corresponding buttons. The final report lists both kinds of change; see
+[What a pin costs](PROCESS.md#what-a-pin-costs).
+
+### Remove unused toolchains
+
+**Goal**: Delete toolchain installations that are no longer needed without
+removing any version still required by an example.
+
+After a successful update and final validation, the AI runs the cleanup
+script without deleting anything to identify unused installations. It
+presents the final report and
+[asks for your approval](#approve-toolchain-removal) before removing them. See
+[runbook step 12](RUNBOOK.md#12-present-the-report-then-clean-up-the-vm).
 
 ## Where you come in
 
-There are two real stops above, and they're not the same weight:
+Your decisions determine which versions are tested, how differences are
+handled, and whether unused installations may be deleted. The AI waits
+for your input at the following points.
 
-- **Step 5 always waits for you** when there is anything to decide. Every
-  example sent there needs an actual decision, there's no way around it
-  (see [PROCESS.md](PROCESS.md)'s "Judgment calls" for why). AI's verdict
-  is advice next to each example, not a decision; the apply step refuses
-  to run while anything is still undecided or parked as "needs
-  investigation".
-- **Step 7 is the one place in the whole process worth stopping to ask.**
-  Steps 1 and 5 are the only other points needing you, and both are about
-  giving AI information it needs to continue, not approving an action.
-  Step 7 is different: it's about to delete installed toolchains from the
-  VM, which is the one genuinely destructive, hard-to-reverse thing this
-  process does. AI presents the final report (whether the update succeeded,
-  the pass/fail counts, what got pinned or unpinned, which examples lost
-  their button, which toolchain versions are about to go) and waits for
-  you to say go ahead.
+### Confirm the candidate
 
-Step 6 isn't a checkpoint, on reflection: by the time AI reaches it, the
-threshold has been (re-)computed against what step 5 actually decided, and
-the per-example pin decisions were already made there too — there's
-nothing left open to approve. Steps 2, 3, 4, and 6 are plain execution with
-no judgment involved.
+**Goal**: Make sure the comparison tests the versions you want to adopt.
+
+Review the AI's proposal for GNAT, GNATprove, and GPRbuild. Confirm those
+versions or specify a different set; the AI waits for your choice before
+starting the comparison.
+
+### Decide how to handle differences
+
+**Goal**: Ensure every output difference has your decision before any
+proposed fix or pin is applied.
+
+The GUI shows REF and DUT output side by side, highlights differing lines,
+and presents the AI's reasoning and any checked fix. Use it to keep a
+record of your decision for each example:
+
+- Accept a benign output difference.
+- Accept a checked fix so the example can use the candidate.
+- Treat the difference as a regression and require an older-toolchain pin.
+- Mark the example as "needs investigation" and leave its decision pending.
+
+Every difference needs your decision, regardless of the AI's confidence.
+The apply step refuses to run while any example is undecided or marked as
+"needs investigation". See [Judgment calls](PROCESS.md#judgment-calls) for
+the review tools and decision rules.
+
+### Approve toolchain removal
+
+**Goal**: Ensure you have reviewed the update's outcome and the exact
+versions proposed for deletion before any installation is removed.
+
+The AI presents the final report, covering:
+
+- Whether the update succeeded and whether final validation passed.
+- The pass/fail counts for published and hidden examples.
+- Which examples were fixed, received a pin, kept one, or lost one.
+- Which examples lost their interactive buttons or regained them.
+- The exact installed toolchain versions proposed for deletion.
+
+The AI waits for your explicit approval before deleting those
+installations. Applying the already reviewed changes needs no separate
+approval: the example decisions and recomputed threshold determine
+whether the update proceeds.
 
 ## More detail
 
-[PROCESS.md](PROCESS.md) explains exactly what counts as a pass or a
-failure, the threshold that decides whether an update goes through at all,
-what a pin costs, and how the toolchain list gets tidied up afterward.
+Use [PROCESS.md](PROCESS.md) to understand the rules behind the update. It
+explains what counts as a pass or a failure, the threshold that decides
+whether an update goes through, what a pin costs, and how unused versions
+are removed afterward.
