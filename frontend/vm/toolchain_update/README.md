@@ -5,6 +5,21 @@ the GNAT toolchain can be updated: they build, prove, and run every
 published code example under the current default toolchain (REF) and a
 candidate toolchain (DUT), then compare the output between the two.
 
+## Update overview
+
+This overview shows the order of the update and who acts in each phase.
+Follow a phase's link for its goal and detailed explanation.
+
+| Phase | Who does what |
+| --- | --- |
+| [Choose the candidate toolchain](#choose-the-candidate-toolchain) | **AI proposes, you confirm.** |
+| [Test the reference toolchain](#test-the-reference-toolchain) | **AI runs it.** |
+| [Test the candidate toolchain](#test-the-candidate-toolchain) | **AI runs it**, then restores the starting setup. |
+| [Compare the results](#compare-the-results) | **AI runs it.** |
+| [Review differences and try fixes](#review-differences-and-try-fixes) | **AI proposes verdicts and checked fixes, you decide** every difference. |
+| [Apply or skip the update](#apply-or-skip-the-update) | **AI performs the update, or skips it**, based on the reviewed results and failure threshold. |
+| [Remove unused toolchains](#remove-unused-toolchains) | **AI asks, you approve, then AI cleans up.** |
+
 ## Prerequisites
 
 Testing and reviewing use separate environments: the epub VM already has
