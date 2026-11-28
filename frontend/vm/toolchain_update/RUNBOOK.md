@@ -509,10 +509,9 @@ its logs:
 
 - It uses a scratch copy of the file containing the block and the
   earlier blocks of the same project that it depends on.
-- It applies the course's line-width limit from the Makefile and prints
-  which limit it used:
-    - 50 columns for Intro to Ada and Advanced Ada.
-    - 80 columns for the other courses.
+- It reads the course's `MAX_SRC_COLUMNS` value from the corresponding
+  test target in [frontend/Makefile](../../Makefile) and prints the limit
+  it uses.
 - A fix that compiles can still fail on a line that is too long. Wrap
   the line and check again.
 - It leaves `toolchain.ini` and the VM's links unchanged.
@@ -807,9 +806,9 @@ Validation must include later blocks of shared projects as well as the
 blocks directly edited. On the VM, from `/vagrant` in the activated
 venv, check every file on that list in full:
 
-- Use the column limit from the course's target in `frontend/Makefile`
-  for `<course-limit>` below: 50 for Intro to Ada and Advanced Ada, and
-  80 for the other courses.
+- For each course, read `MAX_SRC_COLUMNS` from its test target in
+  [frontend/Makefile](../../Makefile) and use that value for
+  `<course-limit>` below.
 - Check courses with different limits separately.
 - Use a fresh output directory for each file or group.
 
