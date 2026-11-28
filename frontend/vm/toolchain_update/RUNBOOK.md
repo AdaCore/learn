@@ -1,10 +1,10 @@
 # Toolchain update runbook
 
-Exact, ordered steps for one GNAT toolchain update comparison. Written
-to be followed literally — by a human, or by an AI session — without
-having to infer anything beyond filling in the DUT version numbers. The
-reasoning behind each step is in [README.md](README.md) and
-[PROCESS.md](PROCESS.md); this file is only the procedure.
+This runbook gives an AI session the exact, ordered steps for one GNAT
+toolchain update comparison. Follow the commands and decision rules
+literally, filling in the confirmed DUT versions. A human can also
+follow the same procedure. The reasoning behind each step is in
+[README.md](README.md) and [PROCESS.md](PROCESS.md).
 
 REF is the current toolchain setup, including any pins. DUT is the set
 of toolchain versions selected for testing.
@@ -16,8 +16,10 @@ unnecessary version pins, and retain an older version only when a code
 example still needs it. [Steps 11–12](#11-toolchain-configuration-pruning) remove unused versions from the
 configuration and, after approval, from the VM.
 
-Run everything below on the **epub VM** (it has `gnat`, `gnatprove`, and
-`gprbuild`; the web VM only has `gnat`), from inside the activated venv:
+Run the toolchain commands on the **epub VM**. It has `gnat`,
+`gnatprove`, and `gprbuild`; the web VM only has `gnat`. Host-side
+review and Git commands are identified below. In the VM shell, activate
+the venv and use `/vagrant` as the working directory:
 
 ```bash
 source /vagrant/venv/bin/activate
@@ -43,6 +45,9 @@ below before restarting; the steps are not safe to repeat
 indiscriminately.
 
 ## 0. Run setup
+
+**Goal**: Agree on DUT versions and save the starting state needed for
+comparison and recovery.
 
 ```bash
 TC=frontend/vm/toolchain_update
@@ -96,12 +101,12 @@ above. Do not re-read the REF versions from a provisionally changed
 
 `RUN_DIR` lives inside this tool's own folder
 (`frontend/vm/toolchain_update/.runs/`, ignored by git through the
-folder's `.gitignore`), which is under `frontend/` -- the Vagrantfile
+folder's `.gitignore`), which is under `frontend/` — the Vagrantfile
 only syncs `./frontend` and `./content` into the VM
 (`config.vm.synced_folder '.', '/vagrant', disabled: true` disables
 syncing the root itself). A run's output has to be inside one of the
 synced paths, or it's stuck on the VM's own disk and invisible from the
-host -- which matters because the review GUI ([step 8](#8-ai-analysis-and-human-review)) runs on the host,
+host — which matters because the review GUI ([step 8](#8-ai-analysis-and-human-review)) runs on the host,
 not the VM.
 
 Make sure the DUT versions are installed before [step 3](#3-dut-activation):
@@ -113,6 +118,9 @@ bash $TC/../vm_cache_gnat_install.sh gprbuild "$DUT_GPRBUILD"
 ```
 
 ## 1. REF test run
+
+**Goal**: Record the behavior of the published code examples with their
+existing pins.
 
 Respects whatever pins exist today — this is what's actually published.
 The script first checks that the compiler on `PATH` is the one
@@ -137,6 +145,9 @@ new failure.
 
 ## 2. Removal of version pins
 
+**Goal**: Let the DUT run use the selected versions for every code example
+while preserving pins for restoration.
+
 ```bash
 python3 $TC/toolchain_update_unpin.py \
   --content-dir content \
@@ -150,6 +161,8 @@ that nothing changed; use [Recovery](#recovery).
 
 ## 3. DUT activation
 
+**Goal**: Select DUT in both the configuration and the active VM links.
+
 This changes `[default_version]` in `toolchain.ini` *and* re-points the
 `/opt/ada/default/<tool>` symlinks the VM's `PATH` goes through for
 every unpinned block. Editing the `.ini` alone would leave the DUT run
@@ -161,6 +174,9 @@ python3 $TC/toolchain_update_set_default.py --toolchain-ini "$INI" \
 ```
 
 ## 4. DUT test run
+
+**Goal**: Record DUT output and distinguish code failures from an
+incomplete test run.
 
 ```bash
 bash $TC/toolchain_update_run.sh dut --run-dir "$RUN_DIR"
@@ -174,6 +190,9 @@ compiler-regression verdict. Restore the starting state before retrying
 a failed run.
 
 ## 5. Restoration of the starting setup
+
+**Goal**: Return the content, configuration, and active toolchain to
+their starting state before comparison.
 
 Undo [step 2](#2-removal-of-version-pins) and [step 3](#3-dut-activation) — both were only provisional, to produce a clean DUT
 run. This puts the pins back and switches `toolchain.ini` and the
@@ -201,6 +220,9 @@ changed toolchain link must be resolved first.
 
 ## 6. Variable-output annotations
 
+**Goal**: Record proposed changes to variable-output annotations for
+later application.
+
 Independent of this specific update, but worth running alongside it —
 flags blocks that may need (or no longer need) the
 `ada-run-expect-variable-output` class.
@@ -214,12 +236,15 @@ python3 $TC/toolchain_update_lint_variable_output.py \
 Review the findings and edit `$RUN_DIR/variable_output_candidates.yaml`
 directly: for each block that needs a change, set `confirmed: true` (or
 `false` to reject it). Leave `confirmed: null` on anything not worth
-acting on; it will be skipped. This file is passed to `apply` in [step 10](#10-update-application-and-validation), which is where the `:class:` edits themselves actually happen -- the
+acting on; it will be skipped. This file is passed to `apply` in [step 10](#10-update-application-and-validation), which is where the `:class:` edits themselves actually happen — the
 class only records *that* a code example's output varies; *what* varies
 in a given comparison is decided fresh at review time ([step 8](#8-ai-analysis-and-human-review)), not
 stored anywhere.
 
 ## 7. REF/DUT comparison
+
+**Goal**: Identify output differences and verify the comparison inputs
+and coverage.
 
 ```bash
 python3 $TC/toolchain_update_compare.py \
@@ -228,7 +253,7 @@ python3 $TC/toolchain_update_compare.py \
   --content-dir content
 ```
 
-Every code example whose output isn't bit-exact is escalated here --
+Every code example whose output isn't bit-exact is escalated here —
 there's no automatic pass for an obviously-benign difference (a pointer
 address, a random number) at this step; that judgment happens in [step 8](#8-ai-analysis-and-human-review).
 A comparison decision is meaningful only after checking its inputs and
@@ -275,9 +300,12 @@ prove that.
 
 ## 8. AI analysis and human review
 
+**Goal**: Record AI verdicts and checked fixes, then obtain the user's
+decision on every output difference.
+
 Every code example `compare` couldn't resolve gets a `judgment` block in
 `examples.yaml` with `ai_verdict`/`ai_confidence`/`ai_reasoning` left
-`null` -- `compare` deliberately doesn't fill these in itself (see its
+`null` — `compare` deliberately doesn't fill these in itself (see its
 own docstring). If an AI session is running this RUNBOOK, this is where
 it fills them in: for each code example with
 `disposition: escalated_to_human` and `ai_verdict: null`, read its
@@ -309,7 +337,7 @@ with a `:class:` line.
 
 For a pinned block, "REF" means the version it was pinned to, not the
 old default (`ref_toolchain` shows `selected`). A pinned block decided
-`ignored_diff` (or `fixed`) loses its pin at apply time -- that is the
+`ignored_diff` (or `fixed`) loses its pin at apply time — that is the
 point of running it unpinned under DUT.
 
 Start from the record's `change_kind`, which says how the checker's own
@@ -326,9 +354,8 @@ build newly *succeeds* counts as failing):
   or let it be pinned (next paragraphs).
 - `improvement`: failed under REF, passes under DUT. The code example
   was broken as published, or pinned for a failure DUT no longer has,
-  and works now. The verdict is normally `ignored_diff` -- the code
-  example passes from now on, and a pin it had is dropped at apply time
-  -- with `ai_reasoning` saying so. The exception is prose that
+  and works now. The verdict is normally `ignored_diff` — the code
+  example passes from now on, and a pin it had is dropped at apply time — with `ai_reasoning` saying so. The exception is prose that
   describes the old failure: then say that in the reasoning, since only
   a content author can decide what the code example should show.
 - `still_failing`: fails on both sides, only the failure's output
@@ -342,7 +369,7 @@ instead of pinning"): read the DUT log and the block's source, and if
 the cause is a simple one in the code example's code (DUT is stricter
 about something the code example gets slightly wrong, a construct whose
 syntax changed between compiler versions, a missing named association),
-change the code block -- only the block, not the prose around it -- and
+change the code block — only the block, not the prose around it — and
 check it, on the VM:
 
 ```bash
@@ -363,14 +390,14 @@ Before any of that, decide whether a fix is allowed at all: it is not
 when the code example's point is a diagnostic DUT no longer reports,
 when the prose would have to change to stay true, or when the change
 would alter what the code example shows (PROCESS.md's "Fixing instead of
-pinning" lists the cases). Then the verdict stays `failed` -- the code
-example is pinned to the older toolchain, exactly as published -- and
+pinning" lists the cases). Then the verdict stays `failed` — the code
+example is pinned to the older toolchain, exactly as published — and
 `ai_reasoning` says what a content author would have to decide. Never
 edit prose.
 
 `check` runs the pipeline's own checker on the code example's block with
-DUT -- on a scratch copy of the file holding that block and the earlier
-blocks of the same project it is built from -- and prints its logs. It
+DUT — on a scratch copy of the file holding that block and the earlier
+blocks of the same project it is built from — and prints its logs. It
 applies the course's line-width limit from the Makefile (50 columns for
 Intro to Ada and Advanced Ada, 80 for the others) and prints which, so a
 fix that compiles can still fail on a line that is too long; wrap it and
@@ -406,7 +433,7 @@ Code examples that were already pinned and still differ under DUT may be
 fixed too; a fixed one loses its pin at apply time.
 
 This verdict is recorded for the human reviewer to see, not acted on
-automatically -- every code example still goes to a human regardless of
+automatically — every code example still goes to a human regardless of
 confidence (see README.md's "Where you come in" / PROCESS.md's "Judgment
 calls" for why). If a human is running this RUNBOOK without an AI
 session, skip straight to the review tool below; the verdict fields are
@@ -474,6 +501,9 @@ decisions. Reopening one is described under
 
 ## 9. Update decision
 
+**Goal**: Determine whether the reviewed failure percentage allows the
+update to proceed.
+
 Return to the VM shell, activate `/vagrant/venv`, change to `/vagrant`,
 and source the run's `environment.sh` to restore the run variables if
 necessary before this step.
@@ -510,6 +540,9 @@ another check and review of the new text.
 
 ## 10. Update application and validation
 
+**Goal**: Apply the reviewed decisions and validate the changed content
+before pruning or cleanup.
+
 ```bash
 python3 $TC/toolchain_update_apply.py \
   --report "$RUN_DIR/report.yaml" --examples "$RUN_DIR/examples.yaml" \
@@ -526,10 +559,10 @@ default symlinks) and the confirmed `:class:` edits exactly as decided
 in [steps 8-9](#8-ai-analysis-and-human-review). It refuses to run if any code example is still pending. A
 newly pinned block that had a button gets `no_button` instead (the
 checker only allows pins on `no_button` blocks) plus the class that
-keeps the same check alive (`ada-run` for a `run_button`, and so on --
+keeps the same check alive (`ada-run` for a `run_button`, and so on —
 see PROCESS.md's "What a pin costs"); every such block is listed under
 `applied.interactivity_lost` in `report.yaml` and printed at the end,
-published and hidden ones told apart -- it belongs in the final report
+published and hidden ones told apart — it belongs in the final report
 of [step 12](#12-final-report-and-vm-cleanup). A block whose pin is dropped gets the reverse treatment: its
 equivalent classes become buttons again and are removed, and it is
 listed under `applied.interactivity_restored`. The script exits non-zero
@@ -600,6 +633,9 @@ validation is complete.
 
 ## 11. Toolchain configuration pruning
 
+**Goal**: Keep only default versions and versions still required by
+explicit content pins.
+
 Keep only the default versions and versions still required by explicit
 content pins. Do not carry unused older versions forward merely because
 they were listed before this update.
@@ -615,6 +651,9 @@ contain only its default version. This step changes the configuration;
 [step 12](#12-final-report-and-vm-cleanup) removes the unused installations.
 
 ## 12. Final report and VM cleanup
+
+**Goal**: Present the final results and obtain the user's approval
+before deleting unused toolchain versions from the epub VM.
 
 Run a dry run of the cleanup first, so the report below can state
 exactly what it would remove:
@@ -639,7 +678,7 @@ run's edits (an inserted `:class:` line or a fix moves later blocks;
 tool whose version differed between the runs (PROCESS.md's "What a pin
 costs"), so a build or prove regression also pins gprbuild, which keeps
 that gprbuild version installed. Ask explicitly whether they're ready
-for the cleanup to run -- this is the one point in the whole process
+for the cleanup to run — this is the one point in the whole process
 where stopping to ask genuinely matters, since it's the only step that
 deletes something.
 
@@ -650,6 +689,9 @@ bash $TC/toolchain_update_vm_cleanup.sh --delete
 ```
 
 ## Recovery
+
+**Goal**: Restore only this run's changes while preserving its evidence
+and any unrelated edits.
 
 Keep the run directory and its evidence. Stop all commands that read the
 synced content before changing it on the host. In a VM login shell,
