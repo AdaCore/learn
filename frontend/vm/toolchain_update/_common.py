@@ -219,8 +219,7 @@ def check_toolchains_installed(toolchain_ini: str | Path, versions: dict[str, st
         target = os.path.join(root, tool, version)
         if not os.path.isdir(target):
             raise FileNotFoundError(
-                f"{tool} {version} is not installed at {target}; install it "
-                f"(frontend/vm/vm_cache_gnat_install.sh {tool} {version}) first")
+                f"{tool} {version} is not installed at {target}")
         targets[tool] = target
     return targets
 

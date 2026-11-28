@@ -1,72 +1,11 @@
 #! /usr/bin/env python3
 
-"""Fix an example instead of pinning it: snapshot, check, record, revert.
+"""Check and record a proposed code fix under DUT.
 
-RUNBOOK.md step 8's first-pass verdict has two outcomes for a difference
-that is not benign: pin the example to the toolchain it still works with,
-or fix the example so it works with the candidate. A newer compiler often
-rejects something an older one let through (Ada 2022 syntax it only now
-checks properly, a formal package actual that needs named notation, a
-literal function that must be a primitive), and the right answer to that is
-usually a small change to the example's code, not a pin that freezes it on
-an old compiler and takes its button away. This script is the bookkeeping
-around such a change, so that it is checked, recorded, reviewable and
-reversible exactly like a pin decision:
-
-``snapshot``
-    Records the block's current text (directive line to the end of its
-    body) in ``examples.yaml`` *before* anything is edited. Must come first;
-    it is what ``revert`` restores. By default that is the example's own
-    block; when the faulty code lives in an *earlier* block of the same
-    project (a project is built from every block that shares its
-    ``project=``, so a declaration block's error surfaces in the client
-    block the pipeline checked), name that block with ``--block-line`` (and
-    ``--block-rst`` if it is in another file). The check still runs on the
-    example's own block, which builds the whole project.
-``check``
-    Runs the pipeline's own checker on the example's block -- together with
-    the earlier blocks of the same project it is built from, in a scratch
-    copy of the file -- under the candidate (DUT) toolchain, by putting the
-    DUT ``bin`` directories first on ``PATH`` for that run only -- ``toolchain.ini`` and the VM's default
-    links are not touched, and the pipeline's own ``selected`` links are
-    cleared afterwards, so nothing is left behind for the preflight check to
-    complain about. The block's own pin, if it has one, is overridden the
-    same way: the point is to learn whether the *fixed* code works with the
-    candidate. Prints the checker's logs and writes a small ``check.yaml``.
-``record``
-    Stores the fixed text, a diff against the snapshot, the check result,
-    a description, and sets the first-pass verdict to ``fixed``. Refuses if
-    the check did not pass: a fix that doesn't work is not a fix, and the
-    fallback is ``revert`` followed by a pin. The lines the fix added or
-    removed go into the run's edit ledger (see ``_common.EditLedger``), so
-    every later line number in the same file still finds its block.
-``verdict``
-    Writes the first-pass verdict (``ai_verdict``/``ai_confidence``/
-    ``ai_reasoning``) of one example, through the same atomic write every
-    other script uses, so the AI session never edits ``examples.yaml`` by
-    hand. Where a difference is benign or a regression that will not be
-    fixed, this is the only step 8 command an example needs.
-``revert``
-    Puts the snapshot back, for one example or for every recorded fix
-    (``--all``): a reviewer who decides ``failed`` instead of ``fixed``
-    gets this from the apply step; an aborted update gets it from RUNBOOK.md
-    step 9, so that an abort still leaves no trace in ``content/``.
-
-The check is against the candidate only. If the update is accepted, the
-candidate becomes the default the fixed example runs under; if it is
-aborted, every fix is reverted along with everything else, so nothing the
-old default never saw survives.
-
-Usage (on the VM, from the repository root, venv active):
-    toolchain_update_fix.py snapshot --examples E --key K [--block-line N [--block-rst FILE]]
-    toolchain_update_fix.py check    --examples E --key K --toolchain-ini INI \\
-        --dut-gnat V --dut-gnatprove V --dut-gprbuild V [--max-columns N]
-    toolchain_update_fix.py record   --examples E --key K --description TEXT \\
-        [--note-for-reviewer TEXT] [--confidence 0.9]
-    toolchain_update_fix.py revert   --examples E (--key K | --all)
-    toolchain_update_fix.py verdict  --examples E --key K --verdict ignored_diff|failed \\
-        --confidence 0.9 --reasoning TEXT
-    toolchain_update_fix.py verdict  --examples E --batch verdicts.json
+Use ``snapshot`` before editing, ``check`` to run the checker on a scratch
+copy, and ``record`` to save a passing fix and its diff. Use ``revert``
+to restore the saved block.
+Use ``verdict`` to record a first-pass assessment.
 """
 
 from __future__ import annotations
@@ -194,7 +133,7 @@ def record_example(example: dict, ledger: EditLedger, run_dir: str, description:
     earlier = (judgment.get("ai_reasoning") or "").strip()
     judgment["ai_reasoning"] = f"Fixed: {description}" + (f" (Analysis: {earlier})" if earlier else "")
     print(f"recorded fix for {example_label(example)} ({len(original)} -> {len(fixed)} lines); "
-          f"first-pass verdict set to 'fixed'. It still goes to review.")
+          f"first-pass verdict set to 'fixed'.")
 
 
 def revert_example(example: dict, ledger: EditLedger) -> tuple[bool, str | None]:

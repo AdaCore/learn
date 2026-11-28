@@ -1,38 +1,9 @@
 #! /usr/bin/env python3
 
-"""GUI tool for working through examples escalated for human review.
+"""Review REF and DUT logs side by side and record decisions.
 
-**Primary review tool.** Run this on your own machine, not the VM: it needs
-a display, which a plain SSH session into the epub VM doesn't have, and
-the run directories (`.runs/` next to this script) live under `frontend/`,
-one of the two paths the Vagrantfile actually syncs between the VM and the
-host (`frontend` and `content` -- the repo root itself is not synced), so
-the run's `examples.yaml` and logs are already visible here without needing
-the VM at all. Requires
-PySide6 -- see README.md for the install command.
-(`toolchain_update_review_difftool.py`, which launches `meld`/`tkdiff`/etc.
-per example, is the first fallback if a GUI toolkit isn't wanted;
-`toolchain_update_review.py`, plain terminal text with no highlighting at
-all, is the last resort.)
-
-Shows, for each example `toolchain_update_compare.py` couldn't resolve on
-its own: the generated instructions, the AI's first-pass verdict if one was
-filled in, and -- for every stage that actually failed -- the full REF and
-DUT output side by side (not just the truncated unified diff `examples.yaml`
-also carries), read from the log files `compare.py` points at. The lines
-that actually differ are shaded in both panes (tkdiff/meld-style, via
-`difflib.SequenceMatcher`), so a reviewer isn't stuck eyeballing two long,
-mostly-identical logs for the one line that changed. Submitting a decision
-records it immediately (atomic rewrite of `examples.yaml`, same as the
-terminal tool), so reviewing can be interrupted and resumed without losing
-progress.
-
-Log paths in `examples.yaml` are recorded as seen from the VM (e.g.
-`/vagrant/frontend/vm/toolchain_update/.runs/...`), since `compare.py` runs there.
-`vm_path_to_host` translates those back to this machine's paths using the
-same two synced directories the Vagrantfile defines -- if a path doesn't
-match either prefix, it's assumed to already be a host path (e.g. someone
-ran the whole pipeline locally without a VM at all) and is used as-is.
+Run on a machine with a display and PySide6. Each decision is saved
+immediately in ``examples.yaml``.
 """
 
 from __future__ import annotations
@@ -62,11 +33,7 @@ try:
         QSizePolicy, QSplitter, QTextEdit, QVBoxLayout, QWidget,
     )
 except ImportError:
-    print("error: PySide6 is not installed. Install it with:\n\n"
-          "    pip install -r frontend/vm/toolchain_update/requirements-gui.txt\n\n"
-          "(or use a fallback that needs nothing extra: "
-          "toolchain_update_review_difftool.py for an external diff viewer, "
-          "or toolchain_update_review.py for plain terminal text)", file=sys.stderr)
+    print("error: PySide6 is required for the review GUI.", file=sys.stderr)
     raise SystemExit(1)
 
 

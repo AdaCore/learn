@@ -1,35 +1,14 @@
 #!/bin/bash
 #
-# Install one GNAT-FSF-builds toolchain tarball into /opt/ada.
+# Fetch, verify, and install one GNAT-FSF-builds release.
 #
-# Fetches (and verifies) the tarball via vm_cache_gnat_fetch.sh, then
-# extracts it on the VM's own disk, never onto the shared cache folder --
-# vboxsf mounts are slow for many small files and extracting there would
-# also leave compiler binaries, ownership and permissions subject to the
-# host filesystem's quirks rather than the guest's.
+# Extract into a temporary directory on the VM disk so installation can
+# rename the result into place on the same filesystem.
 #
-# The extraction happens in a temporary directory right next to the final
-# install directory, not under /tmp: on the VMs /tmp is a small tmpfs with
-# a per-user quota, which a gnatprove release (well over 1 GB unpacked)
-# does not fit into, and a sibling directory also makes the final move a
-# rename on one filesystem rather than a copy. The temporary directory is
-# removed again whether the extraction succeeds or fails, so a failed run
-# leaves nothing behind.
-#
-# This logic used to be duplicated identically inside both the `$frontend`
-# and `$epub` Vagrantfile provisioning blocks; it is extracted here so the
-# Vagrantfile and the toolchain-update tooling (which needs to install a
-# candidate toolchain before testing it, outside of a full `vagrant
-# provision`) share one copy.
-#
-# Usage:
-#   vm_cache_gnat_install.sh <tool> <version>
-#
+# Usage: vm_cache_gnat_install.sh <tool> <version>
 # Environment:
-#   LEARN_VM_CACHE_GNAT       cache directory, passed through to the fetch
-#                             script (see vm_cache_gnat_fetch.sh)
-#   LEARN_VM_TOOLCHAIN_ROOT   where toolchains are installed
-#                             (default: /opt/ada)
+#   LEARN_VM_CACHE_GNAT       Shared download cache
+#   LEARN_VM_TOOLCHAIN_ROOT   Install directory (default: /opt/ada)
 
 set -eu
 set -o pipefail
@@ -40,7 +19,7 @@ fetch_impl="${here}/vm_cache_gnat_fetch.sh"
 toolchain_root="${LEARN_VM_TOOLCHAIN_ROOT:-/opt/ada}"
 
 usage () {
-  sed -n '3,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '3,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit "${1:-1}"
 }
 

@@ -1,41 +1,10 @@
 #!/bin/bash
 #
-# Run the full code-example test suite under whatever toolchain is currently
-# selected, and move its output into this run's directory.
+# Run the code-example suite under the active toolchain.
+# Verify the active tools, save the output, and record make's exit status.
+# The clean target removes all of frontend/dist.
 #
-# This is deliberately thin: it does not unpin examples or change
-# toolchain.ini itself (toolchain_update_unpin.py and
-# toolchain_update_set_default.py are separate, explicit RUNBOOK.md steps)
-# -- it only runs the one `make` invocation the project already uses to
-# build/prove/run every code example, and files its output away where the
-# rest of the toolchain-update tooling expects to find it.
-#
-# Before `make` it runs toolchain_update_preflight.py, which refuses to
-# continue unless the compiler actually found on PATH is the one
-# toolchain.ini names -- the one failure mode a comparison cannot survive.
-#
-# `make` runs with `-k`: every course target is a separate prerequisite,
-# and without `-k` the first course with a failing example stops the whole
-# suite, so the courses after it would simply be missing from the output.
-# A failing example is the expected outcome of a DUT run, not an error of
-# this script, so make's exit status is recorded (in <kind>.run.yaml) rather
-# than acted on, and the output is always moved into the run directory.
-#
-# The `make` invocation otherwise reproduces the command used for the last
-# real GNAT toolchain update (2025-06-08). HIDDEN_CONTENTS="" disables the
-# per-file hidden list, so individually hidden chapters inside published
-# books are exercised too (test_all_content already covers hidden courses).
-# HIDDEN_BOOKS="" is kept for fidelity with that command; the test targets
-# don't read it. Note that `cleanall` removes the whole dist/ directory,
-# including any local website build.
-#
-# Usage:
-#   toolchain_update_run.sh {ref|dut} --run-dir <dir>
-#
-# Must be run on a VM that has the toolchain currently selected in
-# toolchain.ini actually installed under /opt/ada (see
-# vm_cache_gnat_install.sh) and its default symlinks pointing at it (see
-# toolchain_update_set_default.py).
+# Usage: toolchain_update_run.sh {ref|dut} --run-dir <dir>
 
 set -eu
 set -o pipefail
@@ -46,7 +15,7 @@ frontend="${repo}/frontend"
 toolchain_ini="${repo}/frontend/python/rst_code_example_pipeline/src/rst_code_example_pipeline/data/toolchain.ini"
 
 usage () {
-  sed -n '3,38p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '3,7p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit "${1:-1}"
 }
 

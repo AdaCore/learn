@@ -77,9 +77,7 @@ if [ ${#conflicts[@]} -gt 0 ]; then
     echo "  ${c}" >&2
   done
   echo >&2
-  echo "toolchain.ini's [default_version] and the VM's default links disagree. Re-point" >&2
-  echo "the links with toolchain_update_set_default.py (or re-run provisioning), then" >&2
-  echo "re-run this script. Nothing was removed." >&2
+  echo "Update the conflicting links before retrying. Nothing was removed." >&2
   exit 1
 fi
 

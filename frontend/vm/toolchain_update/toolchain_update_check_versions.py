@@ -1,24 +1,9 @@
 #! /usr/bin/env python3
 
-"""List available GNAT-FSF-builds releases and propose a candidate version.
+"""List the current and latest stable versions of each tool.
 
-Queries the same GitHub releases this project already installs from
-(`alire-project/GNAT-FSF-builds`), walks every page of them, filters out
-drafts, pre-releases, release candidates, snapshots, and anything not built
-for `x86_64-linux`, and prints the current default (from `toolchain.ini`)
-next to the latest stable release for each tool. This is what backs
-RUNBOOK.md's step 0 -- the candidate version is proposed here, not picked
-from scratch by whoever is running the update.
-
-Versions already listed in `toolchain.ini`'s `[toolchains]` are marked, so
-a candidate that is already installed (because some example pins it) is
-recognizable as such.
-
-Usage:
-    toolchain_update_check_versions.py [--toolchain-ini PATH]
-
-Requires network access (queries api.github.com, unauthenticated: 60
-requests per hour, of which this uses one per 100 releases).
+Query the GNAT-FSF-builds releases on GitHub for stable x86_64-linux builds.
+Read the current defaults from ``toolchain.ini``.
 """
 
 from __future__ import annotations
@@ -121,13 +106,6 @@ def main() -> int:
         shown = [v + ("*" if v in listed else "") for v in by_tool[tool]]
         print(f"  {tool}: {', '.join(shown) or '(none found)'}")
 
-    print(
-        "\nProposal: use the 'latest stable available' column above for each "
-        "tool, unless there is a specific reason to target a different "
-        "version. Confirm this with whoever asked for the update, then finish "
-        "RUNBOOK.md's step 0 (record REF and DUT, create the run directory, "
-        "install the candidates) before step 1."
-    )
     return 0
 
 

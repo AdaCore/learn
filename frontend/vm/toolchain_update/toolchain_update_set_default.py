@@ -1,31 +1,8 @@
 #! /usr/bin/env python3
 
-"""Switch ``[default_version]`` in toolchain.ini *and* the VM's default symlinks.
+"""Set the default toolchain versions in ``toolchain.ini`` and the VM links.
 
-This is RUNBOOK.md's step 3, the provisional switch to the candidate (DUT)
-toolchain before the DUT run. It exists as its own script, rather than
-three ``crudini --set`` lines, because editing ``toolchain.ini`` is only
-half of what "switch the default" means on the VM:
-
-- The Python side (``rst_code_example_pipeline``) reads the default version
-  from ``toolchain.ini`` and uses it to label a block's ``block_info.json``.
-- The compiler an unpinned block actually runs under is found through
-  ``PATH``, which goes through the ``<default>/<tool>`` symlinks the
-  Vagrantfile created at provisioning time from the ``[default_version]``
-  of that moment. ``toolchain_setup.set_toolchain`` only creates
-  ``<selected>/<tool>`` links for *pinned* blocks; for a default block it
-  does nothing, and ``PATH`` falls through to ``<default>/<tool>/bin``.
-
-Changing only the ``.ini`` therefore produces a DUT run that compiles
-everything with the REF toolchain and reports it as the candidate's output.
-``_common.set_default_versions`` does both halves, and every step that
-changes the default (this one, restore, apply) goes through it.
-
-The edit keeps the file's formatting: only the three values change.
-
-Usage:
-    toolchain_update_set_default.py --toolchain-ini INI \\
-        --gnat VER --gnatprove VER --gprbuild VER
+Update both so the tools found on PATH match the configured versions.
 """
 
 from __future__ import annotations

@@ -1,78 +1,11 @@
 #! /usr/bin/env python3
 
-"""Make a reviewed toolchain-update decision permanent.
+"""Apply a reviewed toolchain update.
 
-Only runs anything when ``report.yaml`` says ``decision: proceed`` *and*
-nothing is still pending review (including examples parked as
-``needs_investigation``). A failed update (``decision: abort``) makes this
-script a deliberate no-op, so that aborting a toolchain update never
-leaves any trace in `content/` or `toolchain.ini`, as required. A pending
-example is an error: acting on a compare-time ``failed`` that nobody has
-looked at would pin an example on no evidence.
-
-What "proceed" actually applies, per example, driven by the *final* status
-in ``examples.yaml`` (after human review has resolved every escalation) and
-the record of what ``toolchain_update_unpin.py`` temporarily removed:
-
-- An example that was previously pinned and now **passes** unpinned under
-  the DUT default: the pin is no longer needed. Its pin is removed for
-  real -- not reverted, actually dropped, since
-  ``toolchain_update_restore.py`` already put the original pinned line
-  back provisionally after the DUT run. The block's body is re-hashed and
-  compared with the unpin manifest first: if the code changed during the
-  run, the comparison doesn't describe this block and the pin stays.
-- An example that was previously pinned and still **fails** unpinned: its
-  original pin is already back in place (restore.py did that); nothing
-  further to do for it here.
-- An example that was **not** previously pinned but now fails under the
-  DUT default: a new pin is added, for every tool whose version differed
-  between the two runs (``ref_toolchain``/``dut_toolchain`` in
-  examples.yaml), to the version the REF side actually ran under. The
-  checker only allows a pin on a ``no_button`` block, so any
-  ``*_button`` on the directive is replaced with ``no_button``, and the
-  class the pipeline treats as that button's equivalent (``ada-run`` for
-  ``run_button``, and so on) is added so the block keeps being checked --
-  the example stops being interactive on the published page, but not
-  being tested. That is a real, reader-visible cost, so every such block is
-  listed under ``applied.interactivity_lost`` in ``report.yaml`` (with a
-  ``hidden`` flag) and printed at the end.
-- The reverse holds when a pin is dropped: the website's backend only runs
-  the default toolchain, so a pinned block was given ``no_button`` *only*
-  because its toolchain could not be offered to the reader. Once the pin
-  goes, the block's equivalent classes are turned back into the buttons
-  they stand for (``ada-run`` -> ``run_button``, and so on; the same table
-  read the other way), those classes are removed again, and the block is
-  listed under ``applied.interactivity_restored``. A pin and its removal
-  therefore round-trip a block exactly.
-- An example whose reviewer decision is ``fixed`` (its code was changed
-  during review so it works with the candidate, see
-  ``toolchain_update_fix.py``) needs no pin; the change is already in
-  ``content/``. If it was pinned before, that pin is dropped like any other
-  pin an example no longer needs. A recorded fix whose example was decided
-  anything *other* than ``fixed`` is reverted here first, so the reviewer's
-  decision, not the first-pass attempt, is what ends up in ``content/``.
-- Every line number acted on here was recorded before any edit, and adding
-  a ``:class:`` line (or a fix that changes the number of lines) moves every
-  later line of that file; the run's edit ledger (``_common.EditLedger``,
-  shared with the fix script) keeps later edits in the same file on target.
-- ``[default_version]`` in ``toolchain.ini`` is bumped to the DUT versions,
-  for real this time, together with the VM's default symlinks (see
-  ``_common.set_default_versions``), and the DUT versions are added to
-  ``[toolchains]`` if missing.
-
-Every action here targets a block by its own ``(rst_file, line)`` --
-``examples.yaml`` and ``unpin_manifest.yaml`` both key on the actual
-``.. code::`` directive line, read the same way (see
-``_common.find_directive_index``) -- rather than searching ``content/`` for
-"the" block matching a project name. A project name is not a reliable
-search key here: the same project can legitimately be built from several
-``.. code::`` blocks (a declaration shown in one, a client using it in a
-later one), each checked independently, so "the first block with this
-project name" is not necessarily the one a given example record describes.
-
-Every change this script makes is also recorded back into ``report.yaml``
-under ``applied``, so the run's own report states exactly what was changed
-and why -- not just what was decided.
+Use the final example decisions and the unpin manifest to apply or remove
+pins, update the defaults, and record the results in ``report.yaml``.
+Apply changes only when the report permits the update and no review is
+pending. The edit ledger maps recorded block locations after edits.
 """
 
 from __future__ import annotations
@@ -369,10 +302,7 @@ def main() -> int:
                             help=f"REF {tool} version -- the fallback pin for examples that "
                                  f"weren't previously pinned but fail under the DUT")
     parser.add_argument("--variable-output-candidates",
-                        help="variable_output_candidates.yaml from "
-                             "toolchain_update_lint_variable_output.py, after a human "
-                             "has set 'confirmed: true' or 'confirmed: false' on each "
-                             "entry worth acting on")
+                        help="YAML suggestions with 'confirmed: true' for changes to apply")
     args = parser.parse_args()
 
     report = load_yaml(args.report, default={})
@@ -388,9 +318,8 @@ def main() -> int:
     LEDGER = EditLedger(os.path.dirname(os.path.abspath(args.examples)))
     pending = pending_examples(examples)
     if pending:
-        print(f"error: {len(pending)} example(s) are still pending review (undecided or "
-              f"'needs investigation'). Decide them with a review tool, run "
-              f"toolchain_update_recompute_report.py, and only then apply:", file=sys.stderr)
+        print(f"error: {len(pending)} example(s) still need a final review decision:",
+              file=sys.stderr)
         for e in pending:
             print(f"  - {example_label(e)}", file=sys.stderr)
         return 1
