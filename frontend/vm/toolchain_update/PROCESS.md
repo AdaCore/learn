@@ -1,83 +1,88 @@
 # The policy, in detail
 
 This file explains exactly what the comparison decides and why a given
-example ends up where it does. For how to actually run an update, see
+code example ends up where it does. For how to actually run an update, see
 [README.md](README.md); for the exact commands, see
 [RUNBOOK.md](RUNBOOK.md).
 
-## What happens to each example
+## What happens to each code example
 
-Once REF and DUT have both run, every example's output lands in one of two
+We compare the current toolchain with a proposed replacement to find out
+what would change. REF is the current setup, including any version pins.
+DUT is the set of toolchain versions selected for this update. A REF run
+tests the current setup; a DUT run tests the selected versions.
+
+Once REF and DUT have both run, every code example's output lands in one of two
 buckets:
 
-- **It matches exactly.** Nothing more to do — the example passes.
+- **It matches exactly.** Nothing more to do — the code example passes.
 - **It differs at all.** The comparison step never auto-explains a
   difference on its own — even an obviously benign one, like a printed
   pointer address or a random number. Every difference is escalated and
   gets an actual verdict (see "Judgment calls" below): if that verdict is
-  that the difference is expected and benign, the example still ends up
+  that the difference is expected and benign, the code example still ends up
   passing, recorded as `ignored_diff`; otherwise it's a real failure, and
-  one of two things happens to the example: it is **fixed**, or it is
+  one of two things happens to the code example: it is **fixed**, or it is
   **pinned**. A fix comes first: a newer compiler often rejects something an
   older one accepted (Ada 2022 syntax it only now checks properly, a formal
   package actual that needs named notation, a literal function that has to
   be a primitive), and the right answer to that is a small change to the
-  example's code, not freezing it on an old compiler. The AI session
-  attempts such a fix, checks the changed block under the candidate with
+  code example's code, not freezing it on an old compiler. The AI session
+  attempts such a fix, checks the changed block under DUT with
   the pipeline's own checker, and records it for the reviewer with a diff
   (see "Fixing instead of pinning" below). Only when no simple fix exists
-  does the example get (or keep) a `gnat=`/`gnatprove=`/`gprbuild=` pin to
+  does the code example get (or keep) a `gnat=`/`gnatprove=`/`gprbuild=` pin to
   whichever version is already known to produce correct output for it.
 
 A block that already carried a pin runs under that pin on the REF side and
-under the candidate on the DUT side (step 2 removes every pin for the DUT
+under DUT on the DUT side (step 2 removes every pin for the DUT
 run). If the two agree, or differ only benignly (`ignored_diff`), or the
-example is fixed, the pin has served its purpose and is dropped at apply
-time; only a pin whose example still fails under the candidate is kept
+code example is fixed, the pin has served its purpose and is dropped at apply
+time; only a pin whose code example still fails under DUT is kept
 (`pin_retained`).
 
-### Examples that now work
+### Code examples that now work
 
-The opposite movement exists too: an example that failed under the old
-toolchain and passes under the candidate -- because it was broken as
+The opposite movement exists too: a code example that failed under the old
+toolchain and passes under DUT -- because it was broken as
 published (the checker reports it, but a hidden chapter is not blocking),
-or because it was pinned to an older version for a failure the candidate
+or because it was pinned to an older version for a failure DUT
 no longer has. The comparison tells these apart from regressions by the
 checker's own verdict on each side (`change_kind: improvement`, derived
 from `block_checks.json`, which already accounts for what a block expects:
 an `ada-expect-compile-error` block whose build newly succeeds is a
-*regression* of the example's point, not an improvement). An improvement
+*regression* of the code example's point, not an improvement). An improvement
 is reviewed like any other difference, and the normal decision is
-`ignored_diff`: the example passes from now on, and a pin it carried is
+`ignored_diff`: the code example passes from now on, and a pin it carried is
 dropped at apply time like any pin no longer needed. Only prose that
 describes the old failure turns it into a content author's decision.
 
 ## Fixing instead of pinning
 
-A fix is a change to the example's code block only (the lines between the
+A fix is a change to the code example's code block only (the lines between the
 `.. code::` directive and the next paragraph), made by the AI session
 during RUNBOOK.md's step 8 through `toolchain_update_fix.py`: `snapshot`
 records the block's current text, the block is edited, `check` runs the
-pipeline's checker on that one block with the candidate toolchain, and
+pipeline's checker on that one block with DUT, and
 `record` stores the fixed text, the diff and the check result in
 `examples.yaml` and sets the first-pass verdict to `fixed`. A fix that does
-not pass the check is not recorded; it is reverted and the example falls
+not pass the check is not recorded; it is reverted and the code example falls
 back to a pin.
 
 A fix is only acceptable when the prose around the block stays correct
 word for word. The prose is the course; the code block illustrates it, and
 rewriting the illustration so that the text no longer matches it is not a
-fix. So an example is **pinned, not fixed**, whenever:
+fix. So a code example is **pinned, not fixed**, whenever:
 
 - its point is a diagnostic (a compile error, a flow or proof message, a
-  runtime failure) that the candidate no longer produces -- no code change
+  runtime failure) that DUT no longer produces -- no code change
   brings back an error the compiler has stopped reporting, and the prose
   describing that error has to stay as it is until a content author
-  rewrites the example;
+  rewrites the code example;
 - the change would need the prose to be updated to stay true (it names a
   construct, a declaration place, or a message that the fix changes), or
   the prose quotes or paraphrases the old compiler message;
-- the change would alter what the example demonstrates: an annotation the
+- the change would alter what the code example demonstrates: an annotation the
   prose does not explain, a workaround that is not the idiom being taught,
   or a restructuring that changes what the reader is shown. Moving a
   declaration without changing it (into a package, so that a function is a
@@ -85,7 +90,7 @@ fix. So an example is **pinned, not fixed**, whenever:
   construct the prose talks about is not. The test is always the same:
   does the prose still describe the block as it now reads?
 
-In every such case the pin keeps the example exactly as published, under
+In every such case the pin keeps the code example exactly as published, under
 the older toolchain, and the fix record's note (or the review note) says
 what a content author would have to decide later. A fix that keeps the
 prose true -- a named association where the Ada reference manual requires
@@ -93,10 +98,10 @@ one, a declaration moved so that it is a primitive, an initialization the
 prover asks for and the text does not contradict -- is what this path is
 for.
 
-The check is against the candidate only: if the update goes through, the
-candidate is the default the fixed example runs under; if it is aborted,
-every fix is reverted with everything else (RUNBOOK.md step 9), so nothing
-the old default never saw survives. An example that was pinned before and
+The check is against DUT only: if the update goes through, DUT is the
+default the fixed code example runs under; if it is aborted, every fix is
+reverted with everything else (RUNBOOK.md step 9), so nothing
+the old default never saw survives. A code example that was pinned before and
 is fixed now loses its pin at apply time like any pin no longer needed.
 
 The reviewer sees the fix next to the REF/DUT output and decides `fixed`
@@ -104,9 +109,9 @@ The reviewer sees the fix next to the REF/DUT output and decides `fixed`
 the change before doing whatever that other decision means -- the
 reviewer's decision is what ends up in `content/`, never the attempt.
 
-Each example's record also says which toolchain versions each side
+Each code example's record also says which toolchain versions each side
 actually ran under (a block that already carried a pin ran under that pin
-on the REF side and under the candidate on the DUT side, and that matters
+on the REF side and under DUT on the DUT side, and that matters
 when reading a prove-stage difference), which stages differ
 (`failed_stages`; per stage, `diffs.<stage>.status` is `pass`, `differs`
 or `absent` -- "differs", because a build that used to fail and now
@@ -116,15 +121,15 @@ block, which is supposed to fail to build, from one that is not.
 
 ## What a pin costs
 
-The checker only accepts a toolchain pin on a `no_button` block. Pinning an
-example that has a `run_button`, `compile_button`, or `prove_button`
+The checker only accepts a toolchain pin on a `no_button` block. Pinning a
+code example that has a `run_button`, `compile_button`, or `prove_button`
 therefore means replacing that button with `no_button`. A `no_button` block
 asks the checker for nothing on its own, so the apply step also adds the
 class the pipeline treats as that button's equivalent (`ada-run` for
 `run_button`, `ada-compile` for `compile_button`, `ada-prove`,
 `ada-prove-flow`, `ada-prove-flow-report-all` or `ada-prove-report-all` for
 the prove buttons) -- the same way every pinned block already in `content/`
-is written. The example keeps building, running and proving in the test
+is written. The code example keeps building, running and proving in the test
 suite, but stops being interactive on the published page. A new pin names
 every tool whose version differed between the two runs, to the versions
 the REF side actually ran under: a regression seen at the build or prove
@@ -149,10 +154,10 @@ report.
 
 `toolchain_update_lint_variable_output.py` flags blocks that likely need
 the `ada-run-expect-variable-output` class — a durable, content-visible
-note from the author that *this* example's run output is known to vary
+note from the author that *this* code example's run output is known to vary
 (a printed address, a random number, a clock read). The pipeline itself
 does not interpret the class. Within this process, the comparison records
-it per example (`expect_variable_output`) and the review tools show it, so
+it per code example (`expect_variable_output`) and the review tools show it, so
 whoever decides a run-stage difference knows it was expected all along.
 The class never says *what* varies in a specific comparison; that judgment
 is made fresh every time a difference actually shows up, not looked up from
@@ -160,7 +165,7 @@ anything stored.
 
 ## Threshold
 
-The comparison is bounded by a threshold: if too many published examples
+The comparison is bounded by a threshold: if too many published code examples
 fail, the update is aborted outright — no `toolchain.ini` change, no
 `content/` change, nothing applied. That threshold lives at
 `toolchain_update_compare.py`'s `--threshold-percent` option; run the
@@ -171,9 +176,9 @@ reported separately and doesn't count toward it.
 a failure, since nothing has been decided about it yet at that point.
 `toolchain_update_recompute_report.py`, run once judgment calls are made
 (see below), brings the threshold check up to date with what was actually
-decided — check the decision only after running it. An example parked as
+decided — check the decision only after running it. A code example parked as
 "needs investigation" keeps counting as a failure until it is decided, and
-the apply step refuses to run while any example is undecided or parked.
+the apply step refuses to run while any code example is undecided or parked.
 
 ## Judgment calls
 
@@ -182,15 +187,15 @@ Regardless of that confidence, though, it's always sent on to a human for
 the final call. Three tools can do this, all run on your own machine rather
 than the VM: `toolchain_update_review_gui.py` (the primary one),
 `toolchain_update_review_difftool.py` (launches `meld`/`tkdiff`/etc. per
-example if a GUI toolkit isn't wanted), and `toolchain_update_review.py`
+code example if a GUI toolkit isn't wanted), and `toolchain_update_review.py`
 (plain terminal text, the last resort). This is the one point in the whole
 process that always needs you — see README.md's "Where you come in."
 
-Four decisions are possible: `ignored_diff` (benign, the example passes),
-`fixed` (offered only when a fix was recorded for the example: accept the
-change to its code, no pin), `failed` (a real regression; the example gets
+Four decisions are possible: `ignored_diff` (benign, the code example passes),
+`fixed` (offered only when a fix was recorded for the code example: accept the
+change to its code, no pin), `failed` (a real regression; the code example gets
 pinned, with the button cost described above, and a recorded fix is
-reverted first), and `needs_investigation` (park it; the example stays
+reverted first), and `needs_investigation` (park it; the code example stays
 pending and comes back in the review tools, with the note that was left,
 until it gets one of the others). A recorded `ignored_diff`, `fixed` or
 `failed` is final as far as the tools are concerned; changing one means
@@ -222,7 +227,7 @@ On the VM, "the default toolchain" is two things that have to agree: the
 reads, and the `/opt/ada/default/<tool>` symlinks, which the VM's `PATH`
 goes through for every block without a pin. Provisioning creates the links
 once; nothing re-points them afterwards on its own. Every step of this
-process that changes the default (the provisional switch to the candidate,
+process that changes the default (the provisional switch to DUT,
 the restore, and the final bump) goes through
 `toolchain_update_set_default.py`, which does both, and every test run
 starts with `toolchain_update_preflight.py`, which refuses to run if the
