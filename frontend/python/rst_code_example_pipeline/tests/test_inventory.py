@@ -523,7 +523,9 @@ class TestInventoryOwnership:
     @pytest.mark.parametrize(
         "foreign", ["source", "project", "public_hash", "complete_hash"]
     )
-    def test_cleanup_never_deletes_reassigned_foreign_owner(self, tmp_path, foreign):
+    def test_cleanup_warns_and_preserves_a_directory_with_different_metadata(
+        self, tmp_path, capsys, foreign
+    ):
         store, source, _, path, block = _stored(
             tmp_path, legacy=foreign == "legacy_range"
         )
@@ -542,6 +544,9 @@ class TestInventoryOwnership:
         before = {p: p.read_bytes() for p in path.parent.iterdir() if p.is_file()}
         store.replace_source(str(source), _sha(source.read_bytes()), [], True)
 
+        warnings = capsys.readouterr().out
+        assert "WARNING" in warnings and str(path.parent) in warnings
+        assert "does not match the previous inventory entry" in warnings
         assert {p: p.read_bytes() for p in before} == before
 
     @pytest.mark.parametrize("retained", [False, True])
