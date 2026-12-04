@@ -57,6 +57,7 @@ from __future__ import annotations
 import hashlib
 import copy
 import os
+import re
 import shutil
 import json
 from collections.abc import Iterator
@@ -741,6 +742,8 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
         its partially written directory. Successful earlier examples are not
         rolled back. Full source reconciliation removes earlier MD5s that were
         not emitted, while retaining destinations protected after a collision.
+        During full extraction, project cleanup warns and preserves an obsolete
+        example missing from the inventory if its saved contents cannot be verified.
 
         Blocks with no_check or syntax_only set skip the requirement for a
         nonempty buttons list and the restriction that proof requests use Ada.
@@ -1117,33 +1120,56 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
             for directory in preserved_directories)
         if not code_block_at:
             for directory in (Path(work_dir) / project_dir).iterdir():
-                if not directory.is_dir() or directory.name == latest_project_dir:
+                if (not directory.is_dir() or directory.name == latest_project_dir or
+                        directory.resolve() in (emitted_directories | preserved_directories)):
                     continue
+                metadata = directory / constants.BLOCK_INFO_FILENAME
+                reference = metadata.relative_to(work_dir).as_posix()
+                earlier = owned_records.get(reference)
                 try:
-                    info = json.loads((directory / constants.BLOCK_INFO_FILENAME).read_text())
-                    reference = (directory / constants.BLOCK_INFO_FILENAME).relative_to(work_dir).as_posix()
-                    earlier = owned_records.get(reference)
-                    owned = (isinstance(info, dict) and info.get("project") == project and
-                             isinstance(info.get("rst_file"), str) and
-                             identities.source_path(info["rst_file"]) == rst_file and
-                             (info.get("accumulated_text_hash_short") == directory.name
-                              if earlier is None else
-                              info.get("accumulated_text_hash_short") == earlier["block"]["accumulated_text_hash_short"] and
-                              info.get("accumulated_text_hash") == earlier["block"]["accumulated_text_hash"] and
-                              info.get("project") == earlier["block"]["project"]))
-                    if owned and earlier is None:
-                        orphan = blocks.CodeBlock.from_json_file(
-                            str(directory / constants.BLOCK_INFO_FILENAME))
-                        owned = (orphan is not None and
-                                 hashlib.sha512(identities.saved_example_bytes(directory, orphan))
-                                 .hexdigest() == orphan.accumulated_text_hash)
-                except (OSError, ValueError, TypeError):
-                    continue
-                if owned and directory.resolve() not in (emitted_directories | preserved_directories):
-                    if directory.is_symlink():
-                        directory.unlink()
+                    try:
+                        info = json.loads(metadata.read_text(encoding="utf-8"))
+                    except FileNotFoundError:
+                        # A project may contain subprojects without block metadata.
+                        if (not metadata.is_symlink() and
+                                (not re.fullmatch(r"[0-9a-f]{32}", directory.name) or
+                                 (directory / latest_project_dir).is_dir())):
+                            continue
+                        raise
+                    if not isinstance(info, dict):
+                        raise ValueError(f"{metadata.name} must contain a JSON object")
+                    stored_source = info.get("rst_file")
+                    stored_project = info.get("project")
+                    if (not isinstance(stored_source, str) or not stored_source or
+                            not isinstance(stored_project, str) or not stored_project):
+                        raise ValueError(f"{metadata.name} must name a source document and project")
+                    if (stored_project != project or
+                            identities.source_path(stored_source) != rst_file):
+                        continue
+                    if earlier is None:
+                        if info.get("accumulated_text_hash_short") != directory.name:
+                            raise ValueError("accumulated_text_hash_short does not match the directory name")
+                        saved_block = blocks.CodeBlock(**info)
+                        current_hash = hashlib.sha512(
+                            identities.saved_example_bytes(directory, saved_block)).hexdigest()
+                        if current_hash != saved_block.accumulated_text_hash:
+                            raise ValueError(f"recalculated accumulated_text_hash does not match {metadata.name}")
                     else:
-                        shutil.rmtree(directory)
+                        saved = earlier["block"]
+                        if (info.get("accumulated_text_hash_short") != saved["accumulated_text_hash_short"] or
+                                info.get("accumulated_text_hash") != saved["accumulated_text_hash"] or
+                                stored_project != saved["project"]):
+                            continue
+                except (OSError, ValueError, TypeError, RuntimeError) as error:
+                    # Inventory cleanup reports failures for directories it already knows.
+                    if earlier is None:
+                        fmt_utils.warning(str(directory),
+                                          f"Project cleanup skipped the example directory: {error}")
+                    continue
+                if directory.is_symlink():
+                    directory.unlink()
+                else:
+                    shutil.rmtree(directory)
 
     source_inventory.replace_source(
         rst_file, inventory.digest(raw_content), [*emitted_records, *verified_records],
