@@ -766,10 +766,10 @@ class Inventory:
         the recorded complete-example ownership. This does not reread obsolete
         source files: damaged files can still belong to the earlier output.
         Diagnostic line ranges do not participate in this comparison. The
-        helper preserves directories whose metadata identifies a different
-        source, project, or accumulated digest. It skips paths whose directories are
-        already absent. An existing directory with unavailable metadata raises
-        ValueError.
+        helper warns and preserves directories whose metadata identifies a
+        different source, project, or accumulated digest. It skips paths whose
+        directories are already absent. An existing directory with unavailable
+        metadata raises ValueError.
 
         The helper returns None after removing matching directories. It neither
         changes inventory entries nor saves state. Path, metadata-reading, and
@@ -784,15 +784,21 @@ class Inventory:
             if path.relative_to(self.root).as_posix() in records:
                 continue
             current = blocks.CodeBlock.from_json_file(str(path))
-            if current is None and path.parent.exists():
-                raise ValueError("Obsolete owned record is unavailable: " + str(path))
+            if current is None:
+                if path.parent.exists():
+                    raise ValueError("Obsolete owned record is unavailable: " + str(path))
+                continue
             old = record["block"]
-            if (current is not None and isinstance(current.rst_file, str) and
+            if (isinstance(current.rst_file, str) and
                     identities.source_path(str(self.root / current.rst_file)) == source and
                     current.project == old["project"] and
                     current.accumulated_text_hash == old.get("accumulated_text_hash") and
                     current.accumulated_text_hash_short == old.get("accumulated_text_hash_short")):
                 shutil.rmtree(path.parent)
+            else:
+                fmt_utils.warning(str(path.parent),
+                                  f"Cleanup kept the example directory: {path.name} "
+                                  "does not match the previous inventory entry")
 
     def remove_source(self, source: str) -> None:
         """Remove one source's matching output and its catalog entry.
