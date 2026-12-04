@@ -247,9 +247,16 @@ def test_damage_is_repaired_and_evidence_removed(tmp_path, monkeypatch, damage):
     assert not (path.parent / "extra.c").exists()
 
 
-@pytest.mark.parametrize("damage", ["missing-dependency", "wrong-strong-hash"])
-def test_unverified_physical_orphan_is_preserved_without_inventory_adoption(
-    tmp_path, monkeypatch, damage
+@pytest.mark.parametrize("damage, reason", [
+    ("missing-dependency", "values.h"),
+    ("wrong-strong-hash", "recalculated accumulated_text_hash"),
+    ("wrong-directory-name", "accumulated_text_hash_short"),
+    ("missing-metadata", "block_info.json"),
+    ("invalid-metadata", "JSON object"),
+    ("missing-source-name", "source document and project"),
+])
+def test_unverified_example_warns_and_is_preserved_without_inventory_adoption(
+    tmp_path, monkeypatch, capsys, damage, reason
 ):
     source, build = tmp_path / "lesson.rst", tmp_path / "build"
     source.write_text(context_source(values=(1,)))
@@ -264,18 +271,47 @@ def test_unverified_physical_orphan_is_preserved_without_inventory_adoption(
     if damage == "missing-dependency":
         assert "values.h" in data["effective_sources"]
         (orphan / "values.h").unlink()
-    else:
+    elif damage == "wrong-strong-hash":
         data["accumulated_text_hash"] = "0" * 128
         assert data["accumulated_text_hash"] != original.accumulated_text_hash
+    elif damage == "wrong-directory-name":
+        data["accumulated_text_hash_short"] = path.parent.name
+    elif damage == "invalid-metadata":
+        data = []
+    elif damage == "missing-source-name":
+        del data["rst_file"]
     metadata.write_text(json.dumps(data))
+    if damage == "missing-metadata":
+        metadata.unlink()
     before = {p.relative_to(orphan): p.read_bytes() for p in orphan.rglob("*") if p.is_file()}
 
+    capsys.readouterr()
     assert extract(source, build, monkeypatch) is False
+    warnings = [line for line in capsys.readouterr().out.splitlines()
+                if "Project cleanup skipped the example directory" in line]
+    assert len(warnings) == 1, warnings
+    assert "WARNING" in warnings[0] and str(orphan) in warnings[0] and reason in warnings[0]
     assert {p.relative_to(orphan): p.read_bytes() for p in orphan.rglob("*") if p.is_file()} == before
     entry = Inventory(build).sources[str(source)]
     reference = metadata.relative_to(build).as_posix()
     assert reference not in entry["records"]
     assert reference not in entry.get("retained_records", {})
+
+
+def test_cleanup_stays_quiet_for_other_documents_and_subprojects(tmp_path, monkeypatch, capsys):
+    source, other = tmp_path / "lesson.rst", tmp_path / "other.rst"
+    build = tmp_path / "build"
+    source.write_text(context_source(values=(1,)))
+    other.write_text(context_source(values=(2,)) +
+                     section(simple_program(), project="Example." + "b" * 32))
+    assert extract(other, build, monkeypatch) is False
+    saved = {path: path.read_bytes() for path, _ in records(build)}
+    assert len(saved) == 3
+
+    capsys.readouterr()
+    assert extract(source, build, monkeypatch) is False
+    assert "Project cleanup skipped the example directory" not in capsys.readouterr().out
+    assert all(path.read_bytes() == contents for path, contents in saved.items())
 
 
 @pytest.mark.parametrize("separate_documents", [False, True])
