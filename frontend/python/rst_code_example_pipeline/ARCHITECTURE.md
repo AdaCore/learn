@@ -2799,7 +2799,7 @@ The catalog uses this fingerprint when
 [deciding whether to retain a
 result](#updating-one-source-and-cleaning-older-output). The optional `check`
 field summarizes the [saved checking
-outcome](#recording-checking-outcomes).
+outcome](#keeping-a-record-of-checking-outcomes).
 
 Several fields describe the same example at different stages. The
 document's `source_hash` tells incremental extraction whether the input
@@ -3051,7 +3051,7 @@ generation, metadata digest, and extraction fingerprint. When checking
 reuses a saved result, the session verifies that the catalog record, the
 metadata file, and the saved result still match what it read. The result
 keeps its original timestamp. A fresh check saves a new result. See
-[Keeping a record of checking outcomes](#recording-checking-outcomes).
+[Keeping a record of checking outcomes](#keeping-a-record-of-checking-outcomes).
 
 ```mermaid
 flowchart LR
@@ -3519,7 +3519,7 @@ flowchart LR
     class reuse code
 ```
 
-[CheckSession.load()](#recording-checking-outcomes) first checks the
+[CheckSession.load()](#keeping-a-record-of-checking-outcomes) first checks the
 timestamps saved with the whole result and each recorded phase. The
 [cache.can_reuse() function](src/rst_code_example_pipeline/cache.py) then
 compares the current fingerprint with the one in the loaded `BlockCheck` and
@@ -3556,108 +3556,309 @@ available files alongside the errors reported by extraction.
 
 ### Running the requested checks
 
-The [check-code command](README.md#simple-usage) uses
-[check_projects.check_projects()](src/rst_code_example_pipeline/check_projects.py)
-to [find selected records](#selecting-records-for-checking) and check active
-examples. Without a selection it queries all current catalog records. Directory
-scanning is a fallback only if no catalog was established. The
-[check-block command](README.md#checking-single-code-blocks) instead takes
-individual paths and also checks examples marked inactive. Both routes
-call [check_code_block.check_block()](src/rst_code_example_pipeline/check_code_block.py),
-which performs the work and returns `True` when there is an error.
+A fresh check executes the syntax, build, run, or proof steps required by
+the example's declarations. Those declarations determine which operations
+to perform and whether particular failures are expected. Checking keeps a
+record of the outcome of each completed phase for later inspection and reuse.
 
-For a no-check example, `check_block()` returns before opening a lock or
-preparing a tool environment. Otherwise, it locks the resolved metadata
-directory, prepares a tool environment, and calls
+**Diagram focus:** Run the checks required by the selected declarations.
+
+```mermaid
+flowchart LR
+    select("Select records") --> prepare("Prepare check")
+    prepare --> reuse{"Reuse result?"}
+    reuse -->|No| run("Run checks")
+    run --> save("Save result")
+    reuse -->|Yes| confirm("Confirm saved result")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,prepare,reuse,save,confirm context
+    class run code
+```
+
+The `check-code` command uses [check_projects.check_projects()](
+src/rst_code_example_pipeline/check_projects.py) to [find selected
+records](#selecting-records-for-checking) and check active examples. Without a
+selection it queries all current catalog records. Directory scanning is a
+fallback only if no catalog was established. The `check-block` command instead
+takes individual paths and also checks examples marked inactive. Both routes
+call [check_code_block.check_block()](
+src/rst_code_example_pipeline/check_code_block.py), which performs the work and
+returns `True` when there is an error.
+
+To check just the earlier `Greeting_Demo` example, run the following from
+the directory containing `test_output`. The argument is its saved
+`block_info.json` path:
+
+```sh
+check-block test_output/projects/Greeting_Demo/\
+627e9167b788d0aec02e1ec5fdd6eec2/block_info.json
+```
+
+If the block description records [accumulation failures](
+#continuing-after-a-block-fails), `check_block()` reports each saved failure
+before preparing the tools. It runs the requested checks afresh with the
+available sources and marks the overall result as failed. A no-check
+declaration still skips the tools. If that block has accumulation
+failures, `check_block()` reports them and returns an error flag before
+opening a lock or saving a checking result.
+
+For a block that requests checks, `check_block()` locks the resolved
+metadata directory, prepares a tool environment, and calls
 [_check_block()](src/rst_code_example_pipeline/check_code_block.py). That
-helper changes into the metadata directory and reports run classes naming
-another language before opening a checking session or looking for a reusable
-result. These errors affect the returned flag even for reused and syntax-only
-results. The helper then obtains tool versions and consults earlier results
-when loading and reuse are enabled. On normal return and exceptions, the
-public wrapper runs context cleanup and attempts to restore its caller's
-directory. Cleanup or restoration errors can propagate and replace an earlier
-exception.
+helper changes into the metadata directory. If a run class names a language
+different from the block's language, the helper reports an error before
+opening the checking session. That error affects the returned flag even
+when checking reuses a saved result or stops after syntax checking. The
+helper obtains tool versions and consults earlier results when enabled.
 
-When it runs fresh checks, it records the following phases:
+On return or exception, the public wrapper runs context cleanup and attempts to
+restore its caller's directory. Cleanup or restoration errors can propagate and
+replace an earlier exception.
+
+When `_check_block()` runs fresh checks, it keeps a record of the outcome
+of each phase it performs.
 
 | Phase name | What the checking function does |
 | --- | --- |
-| `SYNTAX` | For Ada and C, it invokes the compiler on the example's own source files, unless `nosyntax-check` suppresses this phase. For other languages, it records the phase without invoking a compiler. |
+| `ACCUMULATION` | It records a failure if an earlier block in the same project failed to extract. The requested tool phases follow their usual rules. |
+| `SYNTAX` | For Ada and C, it invokes the compiler on the example's own source files, unless `nosyntax-check` suppresses this phase. For other languages, it can report success for this phase without checking source syntax. The `max_columns` setting affects the Ada syntax command only. |
 | `BUILD` | It builds a requested Ada or C example. A request to run also requests a build. |
-| `RUN` | It runs the Ada or C executable after a successful build if no earlier syntax error prevents execution. An expected compilation failure also suppresses the run. |
-| `PROVE` | It invokes the Ada prover when requested, independently of the build. A request for proof in another language is recorded as a failure. |
+| `RUN` | It runs the executable if a run was requested, the build succeeds, and syntax checking reports no error. If a build expected to fail succeeds, the checker can run the program and report the unmet expectation in `BUTTONS`. |
+| `PROVE` | It invokes the Ada prover when requested, independently of the build. If proof is requested for another language, it keeps a record of a failed phase. |
 | `BUTTONS` | It checks the example's declarations, including whether a required expected failure actually happened, and includes any wrong-language errors reported earlier. |
 
-For a syntax-only example, `check_block()` returns after the syntax-checking
-step without running the remaining phases. The `nosyntax-check` declaration
-can suppress that step.
-For other blocks, `check_block()` still attempts requested builds and proofs
-after a syntax failure, but does not run the executable. Diagnostic files such as `build.log`, `run.log`,
-and `prove.log` retain command output for the phases that create them.
+For example, the following block asks to run a program whose build is
+expected to fail. It suppresses the separate syntax check so the build
+is the first compiler phase.
 
-### Recording checking outcomes
+```rst
+.. code:: ada run_button project=Failing_Build main=failing_build.adb
+    :class: ada-expect-compile-error, nosyntax-check
+
+    procedure Failing_Build is
+    begin
+       Missing_Name;
+    end Failing_Build;
+```
+
+The build command returns a nonzero exit code because `Missing_Name`
+is undeclared. The checker saves that code in `checks.BUILD.returncode`
+and sets `checks.BUILD.status_ok` to `true` because the failure was
+expected. It omits `RUN` and reports success in `BUTTONS` if the other
+declarations are valid. If you replace `Missing_Name;` with `null;`,
+the build succeeds and the checker attempts the run. The `BUTTONS`
+phase then marks the example unsuccessful because the expected build
+failure did not happen.
+
+For a syntax-only example, `check_block()` saves the outcome and returns
+after the syntax step. If the block declares both `ada-syntax-only` and
+`nosyntax-check`, no phase runs. Assuming tool setup and publication succeed
+and there is no accumulation error or wrong-language run class, the
+command saves `status_ok: true` with an empty `checks` mapping and
+`completed_checks` list.
+
+For other blocks, `check_block()` still attempts requested builds and proofs
+after a syntax failure, but does not run the executable. Diagnostic files such
+as `build.log`, `run.log`, and `prove.log` retain command output for the phases
+that create them.
+
+<a id="recording-checking-outcomes"></a>
+
+### Keeping a record of checking outcomes
+
+An example can be replaced in the inventory while a check is running.
+Saving that check's result must not attach an outcome for the earlier
+example to the replacement. Checking therefore captures the starting
+record and requires it to remain current when publishing the result.
+
+**Diagram focus:** Capture the starting record and save the completed outcome.
+
+```mermaid
+flowchart LR
+    select("Select records") --> prepare("Prepare check")
+    prepare --> reuse{"Reuse result?"}
+    reuse -->|No| run("Run checks")
+    run --> save("Save result")
+    reuse -->|Yes| confirm("Confirm saved result")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,reuse,run context
+    class prepare,save,confirm code
+```
 
 For an example without a no-check declaration,
 [check_block()](src/rst_code_example_pipeline/check_code_block.py) constructs
 an [inventory.CheckSession](src/rst_code_example_pipeline/inventory.py)
 before collecting tool versions and deciding whether to reuse an earlier
-result. The session captures the current catalog record's source,
-generation, metadata-byte digest, and extraction record fingerprint.
-[Catalog.token()](src/rst_code_example_pipeline/catalog.py) returns that
-mapping: it describes which occurrence the check started from. The session constructor raises a conflict if the record is no longer current
-or metadata bytes differ. It also compares a supplied or queued block's serialized
-fields with the CodeBlock reconstructed from those same metadata bytes. This
-additional check applies only when a catalog exists; standalone checking does
-not gain that declaration comparison. For no-check blocks, check_block() returns before
-constructing a session.
+result. For example, the saved `Greeting_Demo` record can have the following
+[Catalog.token()](src/rst_code_example_pipeline/catalog.py) mapping. Its paths
+and digest labels match the inventory example:
 
-[CheckSession.load()](src/rst_code_example_pipeline/inventory.py) reads raw
-catalog evidence, or standalone result JSON when no catalog exists. Actual
-valid times must be present for the overall result and every recorded phase
-before it constructs a BlockCheck. Unknown times cause fresh checking
-rather than becoming a constructor's default current time. Other
+```json
+{
+    "source": "/work/examples/simple_decl.rst",
+    "generation": 1,
+    "metadata_hash": "<block_info.json byte digest>",
+    "fingerprint": "<extraction record fingerprint>"
+}
+```
+
+The session captures the current catalog record's source, generation,
+metadata-byte digest, and extraction record fingerprint.
+[Catalog.token()](src/rst_code_example_pipeline/catalog.py) returns that
+mapping: it describes which example the check started from. The session
+constructor raises a conflict if the record is no longer current or metadata
+bytes differ. It also compares a supplied or queued block's serialized fields
+with the CodeBlock reconstructed from those same metadata bytes. When there is
+no catalog, `CheckSession` skips this comparison. For no-check blocks,
+`check_block()` returns before constructing a session.
+
+[CheckSession.load()](src/rst_code_example_pipeline/inventory.py) reads the
+saved checking result from the catalog. If there is no catalog, it reads
+`block_checks.json`. The
+saved result needs a valid timestamp for the whole check and every saved
+phase. If any timestamp is missing or invalid, checking attempts fresh
+checks. Filling in the current time would make an old check appear new. Other
 [reuse requirements](#reusing-a-saved-result), including phase completeness
 and logs, remain the checking function's responsibility. Catalog failures
-propagate; they do not select older JSON as a fallback.
+propagate; they do not cause fallback to standalone result JSON.
 
-After fresh checking, [CheckSession.save()](src/rst_code_example_pipeline/inventory.py)
-records completed phase names and calls [Catalog.publish()](src/rst_code_example_pipeline/catalog.py).
-The method compares the starting token with current ownership, rereads the
-metadata bytes, and requires a Boolean outcome, an actual overall time,
-and a checking fingerprint matching the caller's supplied identity. That
-fingerprint can be unavailable, represented by `None`; it differs from the
-extraction fingerprint in the token. Full result evidence and its source
-summary commit together. Catalog.publish() raises ConflictError when the record was removed or replaced.
-The method does not recompute source contents or tool versions during
-publication and does not lock the compiler run.
+After fresh checking,
+[CheckSession.save()](src/rst_code_example_pipeline/inventory.py) keeps a record
+of the completed phase names and calls
+[Catalog.publish()](src/rst_code_example_pipeline/catalog.py). That method
+compares the token captured at the start of the check with the token for the
+current catalog record. It rereads the metadata bytes and validates the outcome,
+time, and supplied checking fingerprint. The checking fingerprint can be `None`
+if checking could not identify the inputs. The token separately uses the
+extraction record fingerprint.
 
-Reuse also requires the result to remain unchanged since this session
-loaded it. The session compares serialized fields and types with the
-loaded object, then publishes the exact original raw payload. This retains
-omitted optional keys and actual recorded times. Inside the transaction,
-`Catalog.publish()` compares the saved raw result with the expected payload.
-A newer or deleted result raises a conflict even when ownership is unchanged.
-Unchanged raw evidence is not rewritten, although a summary change can
-still require a catalog update.
+`Catalog.publish()` raises `ConflictError` when the record was removed or
+replaced. For example, if extraction changes another example in the same
+document while the check runs, the [document
+generation](#saving-source-snapshots) advances. The
+checking token becomes stale even if the example being checked is identical. The
+check can run, but its result cannot be published with that token.
 
-The descriptive `check` summary contains overall status, checking
-fingerprint, and original timestamp in [Unix seconds](https://docs.python.org/3/library/time.html#time.time).
-Its optional `last_successful` mapping retains the time and fingerprint of
-the most recent successful result; a later failure can retain that history.
-These summaries do not authorize reuse. The older
-[inventory.record_check() helper](src/rst_code_example_pipeline/inventory.py)
-updates only such a summary for compatibility callers; pipeline checking
-uses CheckSession for full evidence.
+In one transaction, the database saves the full result, including each
+phase outcome, and updates the example's summary in the document's
+inventory entry. If the transaction fails, neither change commits.
 
-After commit, changed inventory and result JSON exports are written
-separately. An ExportError leaves the committed result in the catalog.
-Without any catalog, a session retains standalone result-file behavior and
-summary recording. If a catalog appears during that legacy check, saving
-raises a conflict instead of attaching the old check to newly established
-ownership. Source and log files remain outside these transactions.
+In the conflict example above, a query can still return a previous result
+that the catalog retained for the unchanged example. If there was no saved
+result, the query returns none for that path. Meanwhile, `build.log` and
+`run.log` can contain output produced by the check that could not save its
+result. The [per-example checking lock](#serializing-checks-of-one-example)
+coordinates checks of the same directory. The separate
+[extraction lock](#handling-extraction-failures) coordinates extractors.
+
+A retry can reuse the previous catalog result if its inputs still match
+and its required logs exist. Reuse checks that the log files exist and
+does not compare their contents. Once extraction finishes, a check with
+`--force` runs the requested phases again. If it runs and saves the result
+successfully, its new result and logs come from the same check.
+
+For reuse, the session checks that the result in memory has the same
+values and types it had when loaded. It passes the exact original payload
+to `Catalog.publish()` so omitted optional fields and recorded times are
+preserved. Before saving, `Catalog.publish()` also checks that the
+database still holds the result the session originally read. A newer or
+deleted result causes a conflict. An unchanged payload stays in place
+even if its summary needs a catalog update.
+
+After successful checking, an example's inventory record can contain this
+`check` mapping. This outcome and its Unix-second timestamp are illustrative;
+`<checking input digest>` denotes the checking fingerprint, which differs
+from the extraction-record fingerprint in the token above:
+
+```json
+{
+    "check": {
+        "status_ok": true,
+        "fingerprint": "<checking input digest>",
+        "timestamp": 1700000000.0,
+        "last_successful": {
+            "timestamp": 1700000000.0,
+            "fingerprint": "<checking input digest>"
+        }
+    }
+}
+```
+
+The descriptive `check` summary contains overall status, checking fingerprint,
+and original timestamp in [Unix
+seconds](https://docs.python.org/3/library/time.html#time.time). Its optional
+`last_successful` mapping retains the time and fingerprint of the most recent
+successful result; a later failure can retain that history. These summaries do
+not authorize reuse. The [inventory.record_check()
+helper](src/rst_code_example_pipeline/inventory.py) updates only such a summary.
+Pipeline checking uses CheckSession to save the full result as well as its
+summary.
+
+After commit, the catalog writes changed JSON exports separately. Each
+check can write `block_checks.json` beside the example. For parallel
+checking, the parent refreshes `.rst_pipeline/inventory.json` in the build
+directory after the workers finish. An inline check writes that export when
+its summary changes. If an export fails, the command reports the error and
+the committed catalog still contains the current result and summary. The
+[export command](#recovering-catalog-storage-and-exports) can regenerate
+both files from it. Source and log files are outside the transaction.
+
+Suppose `test_output` contains a copy of the
+[extracted Hello directory](#saved-results) with its source and project
+files and `block_info.json`. The build directory has no catalog or
+saved result for this example. This command checks the directory directly.
+
+```sh
+check-block test_output/projects/Hello/\
+118ec30f455860e8e7e4cdaadec8550b/block_info.json
+```
+
+The session saves a fresh result as `block_checks.json` beside the
+metadata. It also updates the inventory summary if a matching inventory
+row is available. If a catalog appears during the standalone check, the
+session reports a conflict when saving because it started without a
+catalog token.
+
+A later `check-code` run on the same build directory can discover the
+example and
+[initialize a missing catalog](#adopting-older-output).
+
+```sh
+check-code --build-dir test_output
+```
 
 ### Returning results and diagnostics
+
+Parallel checks can finish in a different order from the selected records,
+and each can produce diagnostics or fail unexpectedly. Workers return
+their outcomes and captured output to the parent, which reports diagnostics
+in a stable order and collects the failures for the overall command.
+
+**Diagram focus:** Return each worker's outcome and report it in work order.
+
+```mermaid
+flowchart TB
+    select("Select records") --> prepare("Prepare check")
+    prepare --> reuse{"Reuse result?"}
+    reuse -->|No| run("Run checks")
+    run --> save("Save result")
+    reuse -->|Yes| confirm("Confirm saved result")
+    save --> return_result("Return result and buffered messages")
+    confirm --> return_result
+    return_result --> report("Parent reports outcomes in work order")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,prepare,reuse,run,save,confirm context
+    class return_result,report code
+```
 
 A [CheckResult](src/rst_code_example_pipeline/workers.py) contains
 `has_error`, `storage_error`, and the two captured streams. When checking
@@ -3667,20 +3868,150 @@ Despite its name, that flag covers execution and interruption errors as well
 as storage errors. The parent uses it to prevent selection refresh when the
 attempt did not return an ordinary checking outcome.
 
-The parent records submission errors and examines every submitted
-[Future](https://docs.python.org/3/library/concurrent.futures.html#concurrent.futures.Future)
-in work order. It prints a returned task's standard output and error
-separately before moving to the next task. Results may finish in another
-order, but their diagnostics are buffered until their turn; the original
-cross-stream interleaving is not preserved. Failed submission, worker
-exceptions, unavailable results, or failures reading results make the
-aggregate outcome fail. A broken pool can leave work unchecked. Discovery
-errors and these worker failures suppress the final selection refresh. A check
-that completes and reports failure does not, by itself, prevent that refresh.
-Catalog publication and export still happen in each checking task before the
-separate final selection write.
+The parent keeps a record of submission errors and examines each submitted
+[Future](
+https://docs.python.org/3/library/concurrent.futures.html#concurrent.futures.Future)
+in work order. It may wait for an earlier task before printing a later task's
+messages, even after the later worker has finished. Within one task, the parent
+prints standard output before standard error. An error message can therefore
+appear after output that the worker produced later.
+
+If a submission fails, a worker cannot return a result, or the parent
+cannot read it, the command reports an error and skips the final selection
+refresh. Discovery errors and errors saving a result also prevent the
+refresh. A worker can return an ordinary result reporting a failed build,
+and the parent can still include that result in the refreshed selection.
+Each task that checks an example saves or confirms its result before
+the parent writes the selection. An active `ada-nocheck` example stays
+selected when the file is refreshed. It returns before opening a
+checking session, and its `check` field remains `null` if it has no
+saved outcome.
+
+If the parent process receives a `KeyboardInterrupt`, the exception
+propagates to its caller. The process pool may wait for running tasks
+before it shuts down. Completed catalog results and written files remain.
 
 ### Saved results
+
+Checking saves overall and phase outcomes together with diagnostic logs so
+they can be inspected and considered for reuse later. These results
+describe one complete extracted example and are stored separately from its
+`block_info.json` description.
+
+**Diagram focus:** Read the saved outcome and phase logs.
+
+```mermaid
+flowchart LR
+    select("Select records") --> prepare("Prepare check")
+    prepare --> reuse{"Reuse result?"}
+    reuse -->|No| run("Run checks")
+    run --> save("Save result")
+    reuse -->|Yes| confirm("Confirm saved result")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,prepare,reuse,run context
+    class save,confirm code
+```
+
+After successfully checking `first_steps.rst`, the
+important files in the `Hello` example directory are:
+
+```text
+test_output/projects/Hello/118ec30f455860e8e7e4cdaadec8550b/
+|-- hello.adb
+|-- main.gpr
+|-- main.adc
+|-- block_info.json
+|-- block_checks.json
+|-- build.log
+`-- run.log
+```
+
+The source and project files came from extraction. Checking adds
+`block_checks.json` with phase outcomes, `build.log` with compiler output,
+and `run.log` with program output. The example directory's name matches the
+saved `accumulated_text_hash_short` below and identifies the complete
+extracted example.
+The result copies all four hash fields from the CodeBlock description:
+`text_hash` and `text_hash_short` describe its own body; the accumulated pair
+describes the complete inputs. Compiler messages vary with the toolchain;
+the successful program's `run.log` contains:
+
+```text
+Hello
+```
+
+For this `Hello` example, a successful `block_checks.json` has the following
+structure. This complete object was constructed to illustrate the format:
+the timestamps, tool banners, commands,
+and checking fingerprint are illustrative, rather than measured results from
+a compiler run:
+
+```json
+{
+    "text_hash": "b64a44bba069b4724e4a29769c9cbff4833a7a9ab5c20c3f8d54d5dc2c7dcdb662515df089bc4b64890aa9c1fa2e558b490a1caf6d55f2716896053d41f99b72",
+    "text_hash_short": "2ac95659bea65632333f6a740d7ada36",
+    "accumulated_text_hash": "5ce1067af404f8bdd2abdb49e179fd2fc8aa6b9aed2a5db90de6308a1b5e180328465b0ec67cb2953a6bafd402bdd8affba239e0a4ca7867a9e43bcc1eab3440",
+    "accumulated_text_hash_short": "118ec30f455860e8e7e4cdaadec8550b",
+    "timestamp": 1700000000.0,
+    "status_ok": true,
+    "fingerprint": "<checking input digest>",
+    "completed_checks": ["BUILD", "BUTTONS", "RUN", "SYNTAX"],
+    "checks": {
+        "SYNTAX": {
+            "version": "<gcc version banner>",
+            "status_ok": true,
+            "logfile": null,
+            "cmdline": null,
+            "returncode": null,
+            "timestamp": 1700000001.0
+        },
+        "BUILD": {
+            "version": "<gnat version banner>",
+            "status_ok": true,
+            "logfile": "build.log",
+            "cmdline": "<build command>",
+            "returncode": 0,
+            "timestamp": 1700000002.0
+        },
+        "RUN": {
+            "version": null,
+            "status_ok": true,
+            "logfile": "run.log",
+            "cmdline": "<program command>",
+            "returncode": null,
+            "timestamp": 1700000003.0
+        },
+        "BUTTONS": {
+            "version": null,
+            "status_ok": true,
+            "logfile": null,
+            "cmdline": null,
+            "returncode": null,
+            "timestamp": 1700000004.0
+        }
+    }
+}
+```
+
+The top-level status describes the whole example, and `checks` groups the
+individual phase results. For a fresh check, the top-level `timestamp`
+is set when the checker creates the result, after probing tool versions
+and before running phases. Each phase gets its own timestamp when its
+result is created. The `before` filter in
+[Querying raw saved results](#querying-raw-saved-results) uses the top-level
+time. Here, `completed_checks` names exactly those four
+phase entries. A phase can have `null` command, log, version, or return-code
+fields when the checking function does not supply them. In this example,
+the known build exit code is `0`; the other phase outcomes are described by
+`status_ok` without inventing exit codes.
+
+For Ada builds such as `Hello`, the checker runs `gprbuild` but takes
+`BUILD.version` from the first line printed by `gnat --version`. A
+[query for BUILD results](#querying-raw-saved-results) uses that saved
+version string.
 
 The [checks.CodeCheck class](src/rst_code_example_pipeline/checks.py) stores
 one phase's outcome. Its `status_ok` field says whether that phase met the
@@ -3696,19 +4027,20 @@ Its `completed_checks` list repeats the sorted phase names, so reuse can
 detect a phase entry removed from a saved result. This list is not a list
 of every phase an example could request.
 
-The pipeline uses [CheckSession](#recording-checking-outcomes) to load and
-save these objects through the catalog. Overall and phase timestamps use
-[time.time()](https://docs.python.org/3/library/time.html#time.time), in
-seconds since the Unix epoch; reuse preserves the original saved values.
+The pipeline uses [CheckSession](#keeping-a-record-of-checking-outcomes) to load
+and save these objects through the catalog. Overall and phase timestamps use
+[time.time()](https://docs.python.org/3/library/time.html#time.time), in seconds
+since the Unix epoch; reuse preserves the original saved values.
 
 [BlockCheck.from_json_file()](src/rst_code_example_pipeline/checks.py) and
 [to_json_file()](src/rst_code_example_pipeline/checks.py) remain explicit
 standalone JSON APIs. The loader restores phase objects and supplied fields,
 returns `None` for a missing or nonregular file, and propagates decoding,
-construction, and reading errors. The writer refreshes completed phase names
-and writes directly to its JSON path. Using those methods to change an export
-does not replace catalog evidence. Their constructor defaults are separate
-from the actual-time checks required by CheckSession.
+construction, and reading errors. The writer refreshes completed phase names and
+writes directly to its JSON path. Changing an export with these methods leaves
+the result stored in the catalog unchanged. For reuse, `CheckSession` requires
+timestamps saved with the check and its individual phases. A timestamp filled in
+by a constructor during loading cannot show when the check ran.
 
 ## Shared catalog storage
 
