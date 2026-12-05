@@ -94,7 +94,7 @@ def test_unchanged_inputs_have_repeatable_strong_identity(inputs):
     block, versions = inputs
     first = cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions)
 
-    assert first is not None and len(first) == 64
+    assert first is not None and len(first) == 128
     assert (
         cache.input_fingerprint(
             copy.deepcopy(block), DEFAULT_COLUMN_LIMIT, dict(versions)
@@ -173,7 +173,6 @@ def test_each_checking_declaration_changes_identity(inputs, field, value):
         ("line_start", 100),
         ("line_end", 120),
         ("active", False),
-        ("occurrence_id", "another occurrence"),
         ("extraction", {"key": "new extraction provenance"}),
     ],
 )

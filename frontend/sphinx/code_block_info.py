@@ -17,15 +17,15 @@ class CodeBlockInfo():
     """Retrieve a displayed example's saved command output and block information.
 
     The [WidgetCodeDirective renderer](widget_extension.py) supplies the
-    project's name, source document, source position, public text-hash value,
-    and a [SHA-256
-    digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha256) of
+    project's name, source document, source position, and the full [SHA-512
+    digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha512) of
     the current directive body.
     [find_block_directory()](../python/rst_code_example_pipeline/src/rst_code_example_pipeline/identities.py)
     must find exactly one saved record matching the supplied values before this
-    object reads any output. With text_sha256, lookup requires the saved
+    object reads any output. With text_hash, lookup requires the saved
     block's text field to contain a string. It encodes that string as UTF-8 and
-    recomputes the digest. Omitting that optional value retains the earlier
+    recomputes the digest. Lookup also verifies the saved complete input files
+    against accumulated_text_hash, their SHA-512 digest. Omitting text_hash retains the
     lookup without comparing the current body. Neither form establishes that
     preceding sources, tools, or checking results are up to date.
 
@@ -44,8 +44,8 @@ class CodeBlockInfo():
                  project_name : str,
                  filename : str,
                  line_number: int,
-                 text_hash_short: str,
-                 text_sha256: str | None = None):
+                 accumulated_text_hash_short: str | None,
+                 text_hash: str | None = None):
         """Capture the build root and identify the requested example.
 
         Args:
@@ -54,23 +54,24 @@ class CodeBlockInfo():
                 paths are resolved by lookup from the current working directory.
             line_number (int): Zero-based line index in the original source
                 document. A match requires line_start <= line_number < line_end.
-            text_hash_short (str): Public block-text lookup value, normally the full
-                hexadecimal MD5 digest. It supplies the directory prefix and must
-                match the saved block's value.
-            text_sha256 (str, optional): Lowercase hexadecimal
-                [SHA-256 digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha256)
+            accumulated_text_hash_short (str, optional): Known public MD5 reference or None
+                to locate metadata by source position and current body. The
+                renderer supplies None because extraction calculates the MD5
+                from all accumulated files and generated configuration.
+            text_hash (str, optional): Full lowercase hexadecimal
+                [SHA-512 digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha512)
                 of the current UTF-8 directive body, including its trailing newline.
                 When this digest is provided, lookup requires the saved block's text
                 field to contain a string. It encodes that string as UTF-8 and computes
                 its digest for comparison.
-                None preserves the earlier four-argument lookup without that body
-                comparison. No new saved metadata field is required.
+                None omits the body comparison. The public reference is read
+                from the matching metadata, without recalculating it here.
         """
         self.__project_name: str = project_name
         self.__filename: str = filename
         self.__line_number: int = line_number
-        self.__text_hash_short: str = text_hash_short
-        self.__text_sha256: str | None = text_sha256
+        self.__accumulated_text_hash_short: str | None = accumulated_text_hash_short
+        self.__text_hash: str | None = text_hash
         self.__src_test_data_dir = ""
         self.__data_available = False
 
@@ -92,9 +93,9 @@ class CodeBlockInfo():
         """
         directory = find_block_directory(
             self.__src_test_data_dir, self.__project_name, self.__filename,
-            self.__line_number, self.__text_hash_short,
+            self.__line_number, self.__accumulated_text_hash_short,
             base_project_dir=self.base_project_dir,
-            text_sha256=self.__text_sha256)
+            text_hash=self.__text_hash)
         return str(directory) if directory is not None else None
 
     def get_info(self) -> Dict[str, Any]:
@@ -113,9 +114,11 @@ class CodeBlockInfo():
 
         Note:
             File-reading and JSON-decoding errors after a match propagate. Lookup
-            can compare the current body, but this method does not inspect accumulated
-            source files, current tools, or saved phase statuses. Refresh extraction
-            and checking before building documentation after an edit.
+            validates the saved input files against their accumulated SHA-512
+            and can compare the current body. It does not compare those files
+            with the current document's preceding declarations, current tools,
+            or saved phase statuses. Refresh extraction and checking before
+            building documentation after an edit.
         """
         info : Dict[str, Any] = {}
 

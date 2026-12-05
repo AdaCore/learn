@@ -4,7 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from rst_code_example_pipeline import blocks, constants, extract_projects, inventory
+from rst_code_example_pipeline import blocks, constants, extract_projects, identities, inventory
 
 from .identity_helpers import LESSON_NAME, PROJECT_NAME, printed_program, section
 from .process_helpers import run_process
@@ -19,7 +19,7 @@ PRAGMA_FILENAME = "gnat.adc"
 
 
 def sha(data):
-    return hashlib.sha256(data).hexdigest()
+    return hashlib.sha512(data).hexdigest()
 
 
 def schema_sources(source):
@@ -49,11 +49,9 @@ def write_record(root, source, project=PROJECT_NAME, ordinal=0, legacy=False):
         project_filename=PROJECT_FILENAME,
         project_main_file=SOURCE_NAME,
         effective_sources={SOURCE_NAME: sha(source_text.encode())},
-        extraction={"key": "a" * 64, "inputs": {"example": "provenance"}},
+        extraction={"key": "a" * 128, "inputs": {"example": "provenance"}},
+        accumulated_text_hash_short="a" * 32,
     )
-    if not legacy:
-        block.occurrence_id = f"{ordinal + 1:064x}"
-
     directory = root / extract_projects.get_project_dir(project) / f"fixture-{ordinal}"
     directory.mkdir(parents=True, exist_ok=True)
 
@@ -68,12 +66,19 @@ def write_record(root, source, project=PROJECT_NAME, ordinal=0, legacy=False):
             project=project,
             line_start=block.line_start,
             line_end=block.line_end,
+            accumulated_text_hash_short=block.accumulated_text_hash_short,
+            accumulated_text_hash="a" * 128,
         )
         path.write_text(json.dumps(value, indent=4))
         block = blocks.CodeBlock.from_json_file(str(path))
         assert block is not None
     else:
         block.to_json_file(str(path))
+
+    block.accumulated_text_hash = hashlib.sha512(identities.example_bytes(
+        directory, block, [SOURCE_NAME, PROJECT_FILENAME, PRAGMA_FILENAME]
+    )).hexdigest()
+    block.to_json_file(str(path))
 
     return path.relative_to(root).as_posix(), path, block
 
@@ -140,6 +145,8 @@ def replace_with_legacy_owner(path, block):
         project=block.project,
         line_start=block.line_start,
         line_end=block.line_end,
+        accumulated_text_hash_short=block.accumulated_text_hash_short,
+        accumulated_text_hash=block.accumulated_text_hash,
     )
     path.write_text(json.dumps(value, indent=4))
 

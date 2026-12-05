@@ -13,7 +13,7 @@ try:
     if options["operation"] == "update":
         store.sources[source]["complete"] = False
     elif options["operation"] == "digest":
-        store.sources[source]["sha256"] = "d" * 64
+        store.sources[source]["source_hash"] = "d" * 128
     elif options["operation"] == "delete":
         store.sources.pop(source)
     elif options["operation"] == "insert":

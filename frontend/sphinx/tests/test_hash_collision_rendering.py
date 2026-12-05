@@ -26,6 +26,7 @@ from .collision_support import (
     block,
     body,
     sha,
+    text_hash,
     state,
     write_record,
 )
@@ -56,7 +57,7 @@ class TestCodeBlockInfoBodyIdentity(BodyLookupWorkspace):
 
         assert inputs is not None
 
-        inputs["text_sha256"] = sha(new)
+        inputs["text_hash"] = text_hash(new)
         current.extraction = {
             "inputs": inputs,
             "key": sha(json.dumps(inputs, sort_keys=True)),
@@ -77,40 +78,43 @@ class TestCodeBlockInfoBodyIdentity(BodyLookupWorkspace):
         self.assertEqual(CodeBlockInfo(*args).get_info()["run"], saved_output)
         self.assertEqual(CodeBlockInfo(*args, None).get_info()["run"], saved_output)
 
-        matching = CodeBlockInfo(*args, text_sha256=sha(old)).get_info()
+        matching = CodeBlockInfo(*args, text_hash=text_hash(old)).get_info()
 
         self.assertEqual(matching["run"], saved_output)
         self.assertEqual(matching["_metadata"]["text"], old)
-        self.assertEqual(CodeBlockInfo(*args, sha(new)).get_info(), MISSING_METADATA)
+        self.assertEqual(CodeBlockInfo(*args, text_hash(new)).get_info(), MISSING_METADATA)
         self.assertEqual(state(before), before)
 
-    def test_exact_body_disambiguates_public_hash_collisions_without_accepting_duplicates(
+    def test_exact_body_disambiguates_complete_references_without_accepting_ambiguity(
         self,
     ):
         old = block(self.source, body())
         new = block(self.source, body(status=1))
         first = write_record(self.root, old)
-        second = write_record(self.root, new, "-second")
+        new.accumulated_text_hash_short = "b" * 32
+        second = write_record(self.root, new)
         old_output, new_output = "old output", "new output"
         (first / RUN_LOG).write_text(old_output)
         (second / RUN_LOG).write_text(new_output)
-        args = (PROJECT, str(self.source), 5, SHORT_HASH)
+        args = (PROJECT, str(self.source), 5, None)
 
         self.assertEqual(CodeBlockInfo(*args).get_info(), MISSING_METADATA)
         self.assertEqual(
-            CodeBlockInfo(*args, sha(old.text)).get_info()["run"], old_output
+            CodeBlockInfo(*args, text_hash(old.text)).get_info()["run"], old_output
         )
         self.assertEqual(
-            CodeBlockInfo(*args, sha(new.text)).get_info()["run"], new_output
+            CodeBlockInfo(*args, text_hash(new.text)).get_info()["run"], new_output
         )
 
-        write_record(self.root, copy.deepcopy(old), "-duplicate")
+        duplicate = copy.deepcopy(old)
+        duplicate.accumulated_text_hash_short = "c" * 32
+        write_record(self.root, duplicate)
 
         self.assertEqual(
-            CodeBlockInfo(*args, sha(old.text)).get_info(), MISSING_METADATA
+            CodeBlockInfo(*args, text_hash(old.text)).get_info(), MISSING_METADATA
         )
         self.assertEqual(
-            CodeBlockInfo(*args, sha(new.text)).get_info()["run"], new_output
+            CodeBlockInfo(*args, text_hash(new.text)).get_info()["run"], new_output
         )
 
 
@@ -138,10 +142,9 @@ class TestActualStaticCollisionRendering(unittest.TestCase):
             checked.checked.stdout + checked.checked.stderr,
         )
         self.assertNotIn(REUSE_NOTICE, checked.checked.stdout)
-        self.assertEqual(
-            (checked.block.text_hash_short, checked.block.text_hash),
-            (SHORT_HASH, LONG_HASH),
-        )
+        self.assertEqual(checked.block.text_hash, LONG_HASH)
+        self.assertNotEqual(checked.block.accumulated_text_hash_short, SHORT_HASH)
+        self.assertEqual(checked.metadata.parent.name, checked.block.accumulated_text_hash_short)
         self.assertIs(checked.result["status_ok"], expected_status == 0)
         self.assertIs(
             checked.result["checks"]["RUN"]["status_ok"], expected_status == 0
@@ -164,7 +167,7 @@ class TestActualStaticCollisionRendering(unittest.TestCase):
             len(case.old.source_text.splitlines()),
             len(case.changed_source.splitlines()),
         )
-        self.assertNotEqual(sha(case.old.block.text), sha(case.new.block.text))
+        self.assertNotEqual(text_hash(case.old.block.text), text_hash(case.new.block.text))
         self.assert_pages(case.before_extraction_pages, SECOND_MARKER, FIRST_OUTPUT)
         self.assertEqual(case.retained_after, case.retained_before)
 
@@ -172,8 +175,8 @@ class TestActualStaticCollisionRendering(unittest.TestCase):
         case = self.history
 
         self.assert_fresh_check(case.new, 1, SECOND_OUTPUT)
-        self.assertEqual(case.new.metadata, case.old.metadata)
-        self.assertEqual(case.new.block.occurrence_id, case.old.block.occurrence_id)
+        self.assertNotEqual(case.new.metadata, case.old.metadata)
+        self.assertNotEqual(case.new.block.accumulated_text_hash_short, case.old.block.accumulated_text_hash_short)
         self.assertEqual(
             (case.new.block.line_start, case.new.block.line_end),
             (case.old.block.line_start, case.old.block.line_end),

@@ -40,6 +40,8 @@ def result_with_phases(serialized_result):
     result = BlockCheck(
         text_hash=serialized_result["text_hash"],
         text_hash_short=serialized_result["text_hash_short"],
+        accumulated_text_hash=serialized_result["accumulated_text_hash"],
+        accumulated_text_hash_short=serialized_result["accumulated_text_hash_short"],
         timestamp=serialized_result["timestamp"],
         status_ok=serialized_result["status_ok"],
         fingerprint=serialized_result["fingerprint"],
@@ -201,6 +203,8 @@ class TestBlockCheckJsonRoundTrip:
         assert restored is not None
         assert restored.text_hash == serialized_result["text_hash"]
         assert restored.text_hash_short == serialized_result["text_hash_short"]
+        assert restored.accumulated_text_hash == serialized_result["accumulated_text_hash"]
+        assert restored.accumulated_text_hash_short == serialized_result["accumulated_text_hash_short"]
         assert restored.timestamp == serialized_result["timestamp"]
         assert restored.status_ok is True
         assert restored.fingerprint == serialized_result["fingerprint"]
@@ -228,6 +232,8 @@ class TestBlockCheckJsonRoundTrip:
         assert restored is not None
         assert restored.text_hash == serialized_result["text_hash"]
         assert restored.text_hash_short == serialized_result["text_hash_short"]
+        assert restored.accumulated_text_hash == serialized_result["accumulated_text_hash"]
+        assert restored.accumulated_text_hash_short == serialized_result["accumulated_text_hash_short"]
         assert restored.timestamp == serialized_result["timestamp"]
         assert restored.status_ok is True
         assert restored.fingerprint == serialized_result["fingerprint"]
@@ -414,3 +420,5 @@ class TestBlockCheckRestoredMetadata:
         assert restored.checks[BUILD_PHASE].version == legacy_version
         assert restored.fingerprint is None
         assert restored.completed_checks is None
+        assert restored.accumulated_text_hash is None
+        assert restored.accumulated_text_hash_short is None

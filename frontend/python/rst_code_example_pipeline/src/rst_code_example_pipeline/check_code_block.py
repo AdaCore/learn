@@ -190,7 +190,7 @@ def check_block(block: blocks.CodeBlock,
     if block.no_check:
         if verbose:
             print("Skipping code block at {}:{} (code block hash: {})".format(
-                block.rst_file, block.line_start, block.text_hash_short))
+                block.rst_file, block.line_start, block.accumulated_text_hash_short))
         return False
     json_file = os.path.abspath(json_file)
     caller_directory = os.getcwd()
@@ -290,7 +290,7 @@ def _check_block(block: blocks.CodeBlock,
 
     has_error = False
     loc = "at {}:{} (code block hash: {})".format(
-        block.rst_file, block.line_start, block.text_hash_short)
+        block.rst_file, block.line_start, block.accumulated_text_hash_short)
 
     all_output = []
 
@@ -407,6 +407,8 @@ def _check_block(block: blocks.CodeBlock,
 
     block_check = checks.BlockCheck(text_hash=block.text_hash,
                                    text_hash_short=block.text_hash_short,
+                                   accumulated_text_hash=block.accumulated_text_hash,
+                                   accumulated_text_hash_short=block.accumulated_text_hash_short,
                                    fingerprint=fingerprint)
     block_check.status_ok = True
 

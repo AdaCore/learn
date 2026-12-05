@@ -1,4 +1,4 @@
-"""Replace only public block hashes while preserving strong content digests."""
+"""Inject stored block digests without changing content-verification hashing."""
 
 import hashlib
 from types import SimpleNamespace
@@ -16,7 +16,6 @@ def public_hashes(short_hash, long_hash):
     return SimpleNamespace(
         md5=lambda *args, **kwargs: PublicDigest(short_hash),
         sha512=lambda *args, **kwargs: PublicDigest(long_hash),
-        sha256=hashlib.sha256,
     )
 
 

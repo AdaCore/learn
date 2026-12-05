@@ -26,6 +26,7 @@ from .hash_collision_helpers import (
     block as _block,
     write_record as _write,
     sha as _sha,
+    text_hash as _text_hash,
     body,
     fixture_body,
     collision_environment,
@@ -49,7 +50,7 @@ from .process_support.startup.collision_hashes import public_hashes
 
 @pytest.fixture
 def colliding_public_hashes(monkeypatch):
-    """Replace both public constructors while leaving SHA-256 independent."""
+    """Force stored digest values while preserving actual-text recomputation."""
     facade = public_hashes(SHORT_HASH, LONG_HASH)
     monkeypatch.setattr(blocks, "hashlib", facade)
     return facade
@@ -71,7 +72,7 @@ class TestIndependentBodyLookup:
 
         assert forged_inputs is not None
 
-        forged_inputs["text_sha256"] = _sha(new)
+        forged_inputs["text_hash"] = _text_hash(new)
         block.extraction = {
             "inputs": forged_inputs,
             "key": _sha(json.dumps(forged_inputs, sort_keys=True)),
@@ -84,19 +85,19 @@ class TestIndependentBodyLookup:
         assert loaded is not None
         assert loaded.text == old
         assert loaded.extraction == block.extraction
-        assert (loaded.text_hash_short, loaded.text_hash) == (SHORT_HASH, LONG_HASH)
-        assert _sha(old) != _sha(new)
+        assert (loaded.accumulated_text_hash_short, loaded.text_hash) == (SHORT_HASH, LONG_HASH)
+        assert _text_hash(old) != _text_hash(new)
         assert isinstance(block.project, str)
         assert block.project == PROJECT_NAME
 
         args = (root, block.project, str(source), 5, SHORT_HASH)
 
         assert identities.find_block_directory(*args) == directory
-        assert identities.find_block_directory(*args, text_sha256=None) == directory
+        assert identities.find_block_directory(*args, text_hash=None) == directory
         assert (
-            identities.find_block_directory(*args, text_sha256=_sha(old)) == directory
+            identities.find_block_directory(*args, text_hash=_text_hash(old)) == directory
         )
-        assert identities.find_block_directory(*args, text_sha256=_sha(new)) is None
+        assert identities.find_block_directory(*args, text_hash=_text_hash(new)) is None
 
     def test_body_filter_precedes_uniqueness_and_equal_body_duplicates_remain_ambiguous(
         self, tmp_path, colliding_public_hashes
@@ -106,26 +107,29 @@ class TestIndependentBodyLookup:
         new = _block(source, old.text.replace("return 0", "return 1"))
 
         assert old.text_hash == new.text_hash == LONG_HASH
-        assert old.text_hash_short == new.text_hash_short == SHORT_HASH
+        assert old.accumulated_text_hash_short == new.accumulated_text_hash_short == SHORT_HASH
 
-        first, second = _write(root, old), _write(root, new, "-another")
-        args = (root, PROJECT_NAME, str(source), 5, SHORT_HASH)
+        new.accumulated_text_hash_short = "b" * 32
+        first, second = _write(root, old), _write(root, new)
+        args = (root, PROJECT_NAME, str(source), 5, None)
 
         assert identities.find_block_directory(*args) is None
         assert (
-            identities.find_block_directory(*args, text_sha256=_sha(old.text)) == first
+            identities.find_block_directory(*args, text_hash=_text_hash(old.text)) == first
         )
         assert (
-            identities.find_block_directory(*args, text_sha256=_sha(new.text)) == second
+            identities.find_block_directory(*args, text_hash=_text_hash(new.text)) == second
         )
 
-        _write(root, old, "-duplicate")
+        duplicate = copy.deepcopy(old)
+        duplicate.accumulated_text_hash_short = "c" * 32
+        _write(root, duplicate)
 
         assert (
-            identities.find_block_directory(*args, text_sha256=_sha(old.text)) is None
+            identities.find_block_directory(*args, text_hash=_text_hash(old.text)) is None
         )
         assert (
-            identities.find_block_directory(*args, text_sha256=_sha(new.text)) == second
+            identities.find_block_directory(*args, text_hash=_text_hash(new.text)) == second
         )
 
     @pytest.mark.parametrize("text", [None, 17, ["not", "a body"]])
@@ -148,7 +152,7 @@ class TestIndependentBodyLookup:
 
         assert identities.find_block_directory(*args) == directory
         assert (
-            identities.find_block_directory(*args, text_sha256=_sha(str(text))) is None
+            identities.find_block_directory(*args, text_hash=_text_hash(str(text))) is None
         )
 
     def test_old_custom_subtree_position_and_new_seventh_argument(
@@ -160,11 +164,11 @@ class TestIndependentBodyLookup:
         args = (root, "One.Two", str(source), 5, SHORT_HASH, "custom")
 
         assert identities.find_block_directory(*args) == directory
-        assert identities.find_block_directory(*args, _sha(block.text)) == directory
-        assert identities.find_block_directory(*args, "0" * 64) is None
+        assert identities.find_block_directory(*args, _text_hash(block.text)) == directory
+        assert identities.find_block_directory(*args, "0" * 128) is None
         assert (
             identities.find_block_directory(
-                root, "One.Two", str(source), 3, SHORT_HASH, "custom", _sha(block.text)
+                root, "One.Two", str(source), 3, SHORT_HASH, "custom", _text_hash(block.text)
             )
             is None
         )
@@ -185,16 +189,14 @@ class TestIndependentContributionIdentity:
             classes=["c-nocheck"],
             buttons=["no"],
         )
-        old.occurrence_id = identities.occurrence_id(old, 0)
         new = copy.deepcopy(old)
         new.text = old.text.replace("VALUE 1", "VALUE 2")
 
-        assert (old.text_hash_short, old.text_hash) == (
-            new.text_hash_short,
+        assert (old.accumulated_text_hash_short, old.text_hash) == (
+            new.accumulated_text_hash_short,
             new.text_hash,
         )
-        assert old.occurrence_id == new.occurrence_id
-        assert _sha(old.text) != _sha(new.text)
+        assert _text_hash(old.text) != _text_hash(new.text)
 
         cache = extraction_cache.SourceCache(tmp_path / BUILD_NAME)
         calls = []
@@ -281,23 +283,23 @@ def checked_body_history(tmp_path_factory):
 
 @pytest.mark.toolchain
 class TestInstalledCollisionHistories:
-    def test_edited_bodies_retain_occurrence_but_not_effective_identity(
+    def test_edited_bodies_change_complete_references_and_effective_identity(
         self, checked_body_history
     ):
         stages = checked_body_history.stages
         first = stages[0]
         for stage in stages:
-            assert (stage.block.text_hash_short, stage.block.text_hash) == (
-                SHORT_HASH,
-                LONG_HASH,
-            )
-            assert stage.path == first.path
-            assert stage.block.occurrence_id == first.block.occurrence_id
+            assert stage.block.text_hash == LONG_HASH
+            assert stage.block.accumulated_text_hash_short != SHORT_HASH
+            assert stage.path.parent.name == stage.block.accumulated_text_hash_short
+            assert "source_index" not in stage.record
             assert stage.marker in stage.source
             assert stage.block.extraction is not None
-            assert stage.record["text_sha256"] == _sha(stage.block.text)
+            assert stage.record["text_hash"] == _text_hash(stage.block.text)
             assert stage.record["check"]["timestamp"] == stage.raw["timestamp"]
 
+        assert len({stage.path for stage in stages}) == len(stages)
+        assert len({stage.block.accumulated_text_hash_short for stage in stages}) == len(stages)
         assert len({stage.block.extraction["key"] for stage in stages}) == len(stages)
         assert len({stage.record["fingerprint"] for stage in stages}) == len(stages)
         assert len({stage.raw["fingerprint"] for stage in stages}) == len(stages)
@@ -348,7 +350,9 @@ class TestInstalledCollisionHistories:
             path, block = next((path, block) for path, block in records if block.run_it)
             reference = path.relative_to(build).as_posix()
 
-            assert (block.text_hash_short, block.text_hash) == (SHORT_HASH, LONG_HASH)
+            assert block.text_hash == LONG_HASH
+            assert path.parent.name == block.accumulated_text_hash_short
+            assert block.accumulated_text_hash_short != SHORT_HASH
             assert (path.parent / VALUES_NAME).read_text() == "#define VALUE " + str(
                 value
             )
@@ -376,7 +380,7 @@ class TestInstalledCollisionHistories:
 
             current = ContextIdentity(
                 path,
-                block.occurrence_id,
+                block.accumulated_text_hash_short,
                 block.text,
                 block.extraction["key"],
                 block.effective_sources,
@@ -385,8 +389,8 @@ class TestInstalledCollisionHistories:
             )
 
             if previous is not None:
-                assert current.path == previous.path
-                assert current.occurrence == previous.occurrence
+                assert current.path != previous.path
+                assert current.public_reference != previous.public_reference
                 assert current.body == previous.body
                 assert current.contribution_key == previous.contribution_key
                 assert current.effective_sources != previous.effective_sources
@@ -396,7 +400,7 @@ class TestInstalledCollisionHistories:
             previous = current
             warm_check(environment, source, build, selection, path, raw, counter)
 
-    def test_real_ada_chopping_regenerates_changed_same_occurrence_despite_both_public_hashes(
+    def test_real_ada_chopping_changes_complete_reference_despite_equal_body_hashes(
         self, tmp_path
     ):
         environment, counter = delegating_chopper(tmp_path)
@@ -419,17 +423,19 @@ class TestInstalledCollisionHistories:
             path, block = extract(environment, source, build, selection)[0]
 
             assert len(counter.read_text().splitlines()) == calls_before + 1
-            assert (block.text_hash_short, block.text_hash) == (SHORT_HASH, LONG_HASH)
+            assert block.text_hash == LONG_HASH
+            assert path.parent.name == block.accumulated_text_hash_short
+            assert block.accumulated_text_hash_short != SHORT_HASH
             assert marker in (path.parent / ADA_NAME).read_text()
             assert block.extraction is not None
 
             current = ChoppedIdentity(
-                path, block.occurrence_id, block.extraction["key"]
+                path, block.accumulated_text_hash_short, block.extraction["key"]
             )
 
             if previous is not None:
-                assert current.path == previous.path
-                assert current.occurrence == previous.occurrence
+                assert current.path != previous.path
+                assert current.public_reference != previous.public_reference
                 assert current.contribution_key != previous.contribution_key
 
             checked = run(

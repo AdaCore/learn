@@ -35,11 +35,11 @@ STATE_DIRECTORY = ".rst_pipeline"
 
 
 def _digest(text: str) -> str:
-    """Return the hexadecimal [SHA-256 digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha256) of text encoded as UTF-8.
+    """Return the hexadecimal [SHA-512 digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha512) of text encoded as UTF-8.
 
     Encoding errors propagate to the caller.
     """
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return hashlib.sha512(text.encode("utf-8")).hexdigest()
 
 
 def _tool_identity(env: Mapping[str, str] | None = None) -> dict[str, str] | None:
@@ -84,13 +84,14 @@ def revision() -> dict[str, str]:
     [inventory management](inventory.py), the [catalog implementation](catalog.py),
     toolchain setup and configuration,
     and the bundled toolchain.ini. The function reads files beside this module
-    and hashes them with SHA-256; it writes nothing. File-reading errors
+    and hashes them with SHA-512; it writes nothing. File-reading errors
     propagate instead of establishing a revision from missing files.
     """
     package = Path(__file__).parent
-    return {name: hashlib.sha256((package / name).read_bytes()).hexdigest()
+    return {name: hashlib.sha512((package / name).read_bytes()).hexdigest()
             for name in ("blocks.py", "chop.py", "resource.py", "constants.py",
-                         "identities.py", "extract_projects.py", "extraction_cache.py",
+                         "identities.py", "extract_projects.py", "execution.py",
+                         "extraction_cache.py",
                          "incremental.py", "toolchain_setup.py", "toolchain_info.py",
                          "inventory.py", "catalog.py", "data/toolchain.ini")}
 
@@ -149,7 +150,8 @@ def inputs(block: blocks.CodeBlock,
 
     Returns:
         dict[str, Any], optional: A JSON-compatible mapping containing format
-        version 1, the digest of actual block text, language, manual_chop,
+        version 1, text_hash (the actual block text's full SHA-512 digest,
+        following [CodeBlock.text_hash](blocks.py)), language, manual_chop,
         compiler_switches, and loaded [toolchain_info configuration](toolchain_info.py).
         For compiler-based splitting, gnat_selection records the requested GNAT
         version, and tool contains the resolved executable path and version
@@ -163,7 +165,8 @@ def inputs(block: blocks.CodeBlock,
         [inventory management](inventory.py), the [catalog](catalog.py), this cache,
         [toolchain setup](toolchain_setup.py), and toolchain_info
         with its [bundled configuration](data/toolchain.ini). Location, project,
-        preceding source files, and the public text_hash fields are not included.
+        preceding source files, and supplied local and accumulated digest
+        fields are not included. The local digest is recomputed from text.
 
         Returns None when required tool information is unavailable. It also
         returns None if reading implementation files, collecting configuration,
@@ -180,7 +183,7 @@ def inputs(block: blocks.CodeBlock,
     try:
         identity = {
             "schema": 1,
-            "text_sha256": _digest(block.text),
+            "text_hash": hashlib.sha512(block.text.encode("utf-8")).hexdigest(),
             "language": block.language,
             "manual_chop": block.manual_chop,
             "compiler_switches": block.compiler_switches,
@@ -287,7 +290,7 @@ class SourceCache:
             in format version 1 matches the computed inputs and key and has valid
             source entries.
             Each entry needs a basename ending in .adb, .ads, .c, or .h, text
-            contents, and a matching content digest. Otherwise the function returns
+            contents, and a matching full SHA-512 content_hash. Otherwise the function returns
             callback output with reused=False. Fresh output is returned as supplied;
             its validation and writing are the caller's responsibility.
 
@@ -330,7 +333,7 @@ class SourceCache:
                         if (not isinstance(name, str) or Path(name).name != name or
                                 Path(name).suffix not in {".adb", ".ads", ".c", ".h"} or
                                 not isinstance(content, str) or
-                                source.get("sha256") != _digest(content)):
+                                source.get("content_hash") != _digest(content)):
                             raise ValueError("Invalid cached source content")
                         sources.append(Resource(name, [content]))
                     return Contribution(sources, provenance, key, reused=True)
@@ -349,10 +352,11 @@ class SourceCache:
 
         Returns:
             None: A reused contribution or one without a key needs no write. For a
-            fresh contribution, the method requires a key of 64 lowercase hexadecimal
+            fresh contribution, the method requires a key of 128 lowercase hexadecimal
             characters that matches both the recorded key and the digest of the
             recorded inputs. It writes format version 1 with ordered source names,
-            text, and digests to a temporary file, then replaces the cache record.
+            text, and content_hash digests to a temporary file, then replaces the
+            cache record.
 
         Note:
             The method does not independently verify extraction output. It catches
@@ -371,7 +375,7 @@ class SourceCache:
                 raise ValueError("Extraction cache escapes the build directory")
             if not contribution.sources or contribution.provenance is None:
                 raise ValueError("Incomplete extracted source contribution")
-            if (len(contribution.key) != 64 or
+            if (len(contribution.key) != 128 or
                     any(character not in "0123456789abcdef" for character in contribution.key) or
                     contribution.provenance.get("key") != contribution.key or
                     _digest(json.dumps(contribution.provenance["inputs"], sort_keys=True)) !=
@@ -382,7 +386,7 @@ class SourceCache:
                 "key": contribution.key,
                 "inputs": contribution.provenance["inputs"],
                 "sources": [{"name": source.basename, "content": source.content,
-                             "sha256": _digest(source.content)}
+                             "content_hash": _digest(source.content)}
                             for source in contribution.sources],
             }
             self.directory.mkdir(parents=True, exist_ok=True)

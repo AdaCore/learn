@@ -13,6 +13,7 @@ from rst_code_example_pipeline import (
     catalog,
     constants,
     inventory,
+    identities,
     toolchain_info,
 )
 
@@ -41,7 +42,7 @@ HISTORY = (("alpha", True), ("bravo", False), ("cello", True))
 
 class ContextIdentity(NamedTuple):
     path: Path
-    occurrence: str | None
+    public_reference: str
     body: str
     contribution_key: str
     effective_sources: dict | None
@@ -51,7 +52,7 @@ class ContextIdentity(NamedTuple):
 
 class ChoppedIdentity(NamedTuple):
     path: Path
-    occurrence: str | None
+    public_reference: str
     contribution_key: str
 
 
@@ -83,6 +84,8 @@ def block(source, text, **changes):
         classes=[],
         manual_chop=True,
         buttons=["run"],
+        accumulated_text_hash=LONG_HASH,
+        accumulated_text_hash_short=SHORT_HASH,
     )
     fields.update(changes)
     return blocks.CodeBlock(**fields)
@@ -90,15 +93,28 @@ def block(source, text, **changes):
 
 def write_record(root, current, suffix="", subtree="projects"):
     directory = (
-        root / subtree / current.project.replace(".", "/") / (SHORT_HASH + suffix)
+        root / subtree / current.project.replace(".", "/") / (current.accumulated_text_hash_short + suffix)
     )
     directory.mkdir(parents=True, exist_ok=True)
+    from rst_code_example_pipeline.chop import manual_chop
+
+    sources = manual_chop(current.text.splitlines())
+    current.source_files = [source.basename for source in sources]
+    for source in sources:
+        (directory / source.basename).write_text(source.content)
+    current.accumulated_text_hash = hashlib.sha512(
+        identities.example_bytes(directory, current, current.source_files)
+    ).hexdigest()
     current.to_json_file(str(directory / constants.BLOCK_INFO_FILENAME))
     return directory
 
 
 def sha(text):
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return hashlib.sha512(text.encode("utf-8")).hexdigest()
+
+
+def text_hash(text):
+    return hashlib.sha512(text.encode("utf-8")).hexdigest()
 
 
 def collision_environment(directory, *, count_compiler=False, environment=None):

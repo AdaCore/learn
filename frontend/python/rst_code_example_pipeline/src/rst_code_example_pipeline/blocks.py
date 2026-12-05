@@ -200,6 +200,10 @@ class Block(object):
         return blocks
 
     def to_json_file(self, json_filename: str | None = None) -> None:
+        """Write block fields as JSON to json_filename, or block_info.json.
+
+        Opening and serialization errors propagate to the caller.
+        """
         block_info = vars(self)
 
         if json_filename is None:
@@ -215,24 +219,31 @@ class CodeBlock(Block):
     function](check_code_block.py) reads the requested operations and
     expectations.
 
-    When text_hash is omitted, the constructor calculates a hexadecimal
-    [SHA-512
-    digest](https://docs.python.org/3/library/hashlib.html#hash-algorithms) of
-    str(text).encode("utf-8"). It calculates the full hexadecimal [MD5
-    digest](https://docs.python.org/3/library/hashlib.html#hash-algorithms) of
-    those same bytes for a missing text_hash_short, despite that field's name.
-    Supplied values are retained when loading and serializing older records.
-    The text_hash_short value supplies a directory-name prefix. Repeated
-    blocks, or blocks whose public hashes collide, can share a prefix while
-    having different text or accumulated sources. Extraction and checking
-    identify actual text and source-file bytes separately from these public
-    fields.
+    text_hash and text_hash_short describe this block's own text throughout
+    extraction. When omitted, the constructor computes the hexadecimal
+    [SHA-512 and MD5 digests](https://docs.python.org/3/library/hashlib.html#hash-algorithms)
+    of str(text).encode("utf-8"), respectively. The MD5 contains all 32 hexadecimal
+    characters despite the field's name. Supplied digests are retained.
+
+    The accumulated digests describe the complete example, including earlier
+    source contributions. On a newly parsed block, they remain None until
+    extraction prepares its files and configuration. [example_bytes()](identities.py) defines the canonical
+    input used for both digests. A renderer reads the saved accumulated MD5
+    reference, which names the downloadable example directory; the displayed
+    block alone does not supply its dependencies.
 
     Attributes:
-        occurrence_id (str, optional): Digest identifying the normalized source
-            filename, project, and position assigned before active-block
-            selection. [identities.occurrence_id()](identities.py) computes it
-            during extraction. It does not include the block text.
+        accumulated_text_hash (str, optional): Hexadecimal SHA-512 digest of
+            the complete named files, generated configuration, and requested
+            settings. Extraction computes it from the same bytes as the
+            accumulated MD5. None means no complete-example digest was supplied
+            or calculated; the constructor does not derive it from block text.
+
+        accumulated_text_hash_short (str, optional): Full hexadecimal MD5 of
+            those complete inputs, used as the public reference within a
+            project. It remains None until supplied or calculated by extraction.
+            text_hash_short continues to describe only this block's text.
+
         effective_sources (dict[str, str], optional): Names of all source files
             accumulated through this block, mapped to digests of their byte
             contents. Extraction records this using
@@ -246,13 +257,11 @@ class CodeBlock(Block):
             This field is excluded from the checking-input fingerprint. A known
             key does not guarantee that a cache record was written.
 
-    Both occurrence attributes default to None so older saved records can still
-    load. A source location distinguishes occurrences. For result reuse,
+    The optional source and extraction fields default to None. For result reuse,
     [cache.input_fingerprint()](cache.py) describes the checking inputs and
-    [cache.can_reuse()](cache.py) compares that identity and validates the
-    saved phase records. The optional source-checkout [source-context
-    explanation](../../ARCHITECTURE.md#keeping-the-sources-for-each-occurrence)
-    describes how the extractor separates repeated examples.
+    [cache.can_reuse()](cache.py) compares that identity and validates saved
+    phase records. The public MD5 is a reader's reference within a project;
+    checking reuse still requires the independently validated inputs and results.
     """
 
     @staticmethod
@@ -350,20 +359,24 @@ class CodeBlock(Block):
                  project_main_file: str | None = None,
                  text_hash: str | None = None,
                  text_hash_short: str | None = None,
-                 occurrence_id: str | None = None,
                  effective_sources: dict[str, str] | None = None,
-                 extraction: dict[str, Any] | None = None) -> None:
+                 extraction: dict[str, Any] | None = None,
+                 accumulated_text_hash: str | None = None,
+                 accumulated_text_hash_short: str | None = None) -> None:
         """Create a block from parsed declarations or a previously saved record.
 
-        Supplied optional flags and text digests are retained. When absent,
+        Supplied optional flags and all four digests are retained. When absent,
         run, compile, proof, no-check, and syntax-only flags are derived from
-        declarations; active defaults to True. Missing digests are computed
-        from text. This constructor does not read or accumulate source files.
+        declarations; active defaults to True. Missing local digests are computed
+        from text; missing accumulated digests remain None. This constructor
+        does not read or accumulate source files.
 
         Args:
-            occurrence_id (str, optional): Identity computed during extraction
-                from the source path, project, and original parsed position.
-                None means no occurrence identity has been recorded.
+            accumulated_text_hash (str, optional): Saved complete-example
+                SHA-512 digest. None leaves the value unavailable until
+                extraction prepares the complete inputs.
+            accumulated_text_hash_short (str, optional): Saved complete-example
+                MD5 reference. None does not fall back to the local body MD5.
             effective_sources (dict[str, str], optional): Recorded names and
                 byte digests of the accumulated sources. None means no source
                 snapshot has been recorded. source_files instead names only
@@ -435,9 +448,10 @@ class CodeBlock(Block):
         self.project_filename = project_filename
         self.spark_project_filename = spark_project_filename
         self.project_main_file = project_main_file
-        self.occurrence_id = occurrence_id
         self.effective_sources = effective_sources
         self.extraction = extraction
+        self.accumulated_text_hash: str | None = accumulated_text_hash
+        self.accumulated_text_hash_short: str | None = accumulated_text_hash_short
 
         # Hash of source-code
         str_text = str(self.text).encode("utf-8")

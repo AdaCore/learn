@@ -37,10 +37,10 @@ from .extraction_cache import STATE_DIRECTORY
 
 
 def digest(data: bytes) -> str:
-    """Return the [SHA-256](https://docs.python.org/3/library/hashlib.html#hashlib.sha256)
-    digest of the supplied bytes as 64 lowercase hexadecimal characters.
+    """Return the [SHA-512](https://docs.python.org/3/library/hashlib.html#hashlib.sha512)
+    digest of the supplied bytes as 128 lowercase hexadecimal characters.
     """
-    return hashlib.sha256(data).hexdigest()
+    return hashlib.sha512(data).hexdigest()
 
 
 def fingerprint(value: Any) -> str:
@@ -54,11 +54,12 @@ def fingerprint(value: Any) -> str:
 
 
 def _is_digest(value: Any) -> bool:
-    """Return whether value is a string of 64 lowercase hexadecimal characters.
+    """Return whether value contains a full lowercase hexadecimal SHA-512 digest.
 
-    This checks the stored digest's form without hashing or comparing data.
+    This checks the 128-character form without hashing or comparing data.
+    [digest()](inventory.py) computes this form from bytes.
     """
-    return (isinstance(value, str) and len(value) == 64 and
+    return (isinstance(value, str) and len(value) == 128 and
             all(character in "0123456789abcdef" for character in value))
 
 
@@ -87,23 +88,23 @@ def record_fingerprint(block: dict[str, Any], files: dict[str, str]) -> str:
 
     The function returns [fingerprint()](inventory.py) of the declarations and
     file mapping, excluding source path, source line range, active state,
-    occurrence ID, public text hashes, and derived extraction provenance.
+    the four derived local and accumulated digests, and extraction provenance.
     It reads no files and does not include current tool versions or authorize
     checking-result reuse. Serialization errors propagate.
     """
     declarations = {key: value for key, value in block.items()
                     if key not in {"rst_file", "line_start", "line_end", "active",
-                                   "occurrence_id", "extraction", "text_hash",
-                                   "text_hash_short"}}
+                                   "extraction", "text_hash", "text_hash_short",
+                                   "accumulated_text_hash", "accumulated_text_hash_short"}}
     return fingerprint({"declarations": declarations, "files": files})
 
 
 def project_fingerprints(records: dict[str, Any]) -> dict[str, str]:
-    """Return project names mapped to digests of their saved occurrences.
+    """Return project names mapped to digests of their saved examples.
 
     records maps block-info paths to rows containing block and fingerprint.
-    For each project in block, the function sorts pairs of occurrence ID
-    (or record path when no ID is available) and record fingerprint, then
+    For each project in block, the function sorts pairs of record path
+    and record fingerprint, then
     hashes that list with [fingerprint()](inventory.py). Missing fields,
     incompatible values, or serialization errors propagate. No files are read.
     """
@@ -111,7 +112,7 @@ def project_fingerprints(records: dict[str, Any]) -> dict[str, str]:
     for reference, record in records.items():
         block = record["block"]
         projects.setdefault(block["project"], []).append(
-            [block.get("occurrence_id") or reference, record["fingerprint"]])
+            [reference, record["fingerprint"]])
     return {project: fingerprint(sorted(values))
             for project, values in sorted(projects.items())}
 
@@ -124,8 +125,12 @@ def _validate_owned_record(source: str, reference: Any, record: Any) -> None:
     must be separated by single forward slashes, with no ``.`` or ``..`` component
     and no trailing slash. record must supply a block mapping
     with the matching normalized rst_file, a nonempty project matching the
-    path's project directory, integer line bounds with end greater than start,
-    and an optional occurrence ID in [digest form](inventory.py).
+    path's project directory, integer diagnostic line bounds with end greater
+    than start, a 32-character lowercase hexadecimal MD5 in
+    accumulated_text_hash_short, and its 128-character lowercase hexadecimal
+    SHA-512 counterpart in accumulated_text_hash. Only
+    declared [CodeBlock fields](blocks.py) and the documented record fields
+    are accepted. The local text_hash_short is not an ownership reference.
 
     Invalid fields raise ValueError. This function reads no saved metadata or
     output files and checks neither text nor checking summaries. Errors while
@@ -136,10 +141,13 @@ def _validate_owned_record(source: str, reference: Any, record: Any) -> None:
             len(Path(reference).parts) < 4 or Path(reference).parts[0] != "projects" or
             ".." in Path(reference).parts or
             Path(reference).name != constants.BLOCK_INFO_FILENAME or
-            not isinstance(record, dict) or not isinstance(record.get("block"), dict)):
+            not isinstance(record, dict) or not isinstance(record.get("block"), dict) or
+            record.keys() - {"block", "metadata_hash", "text_hash", "files",
+                             "fingerprint", "check"}):
         raise ValueError("Invalid inventoried record: " + str(reference))
     owner = record["block"]
-    if (not isinstance(owner.get("rst_file"), str) or
+    if (owner.keys() - (blocks.CodeBlock.__init__.__annotations__.keys() - {"return"}) or
+            not isinstance(owner.get("rst_file"), str) or
             identities.source_path(owner["rst_file"]) != source or
             not isinstance(owner.get("project"), str) or not owner["project"] or
             type(owner.get("line_start")) is not int or
@@ -147,8 +155,12 @@ def _validate_owned_record(source: str, reference: Any, record: Any) -> None:
             owner["line_end"] <= owner["line_start"] or
             Path(reference).parent.parent !=
             Path("projects/" + owner["project"].replace(".", "/")) or
-            (owner.get("occurrence_id") is not None and
-             not _is_digest(owner["occurrence_id"]))):
+            not isinstance(owner.get("accumulated_text_hash_short"), str) or
+            len(owner["accumulated_text_hash_short"]) != 32 or
+            any(c not in "0123456789abcdef" for c in owner["accumulated_text_hash_short"]) or
+            not isinstance(owner.get("accumulated_text_hash"), str) or
+            len(owner["accumulated_text_hash"]) != 128 or
+            any(c not in "0123456789abcdef" for c in owner["accumulated_text_hash"])):
         raise ValueError("Invalid inventoried block identity: " + reference)
 
 
@@ -156,14 +168,17 @@ def _ownership_records(records: dict[str, Any]) -> dict[str, Any]:
     """Copy only the fields needed to recognize earlier output during cleanup.
 
     records maps saved block-info paths to rows with a block mapping. The
-    returned rows retain rst_file, project, line_start, line_end, and
-    occurrence_id, using None for missing fields. They contain no text, file
-    digests, extraction provenance, or checking summary. The function neither
-    validates these values nor reads files; malformed input can raise errors.
+    returned rows retain rst_file, project, both accumulated digests, and the
+    diagnostic line bounds, using None for missing block fields. The MD5 names
+    the path; the SHA-512 is compared when verifying its recorded ownership.
+    The rows contain no text, per-file digests, extraction provenance, or checking
+    summary. The function neither validates these values nor reads files;
+    malformed input can raise errors.
     """
     return {reference: {"block": {name: record["block"].get(name)
                                  for name in ("rst_file", "project", "line_start",
-                                              "line_end", "occurrence_id")}}
+                                              "line_end", "accumulated_text_hash",
+                                              "accumulated_text_hash_short")}}
             for reference, record in records.items()}
 
 
@@ -171,7 +186,7 @@ def validate_sources(sources: Any) -> dict[str, Any]:
     """Validate stored source entries and return the same mapping unchanged.
 
     sources must be a dictionary keyed by absolute source filenames. Each
-    entry must supply sha256 (a [digest](inventory.py), or None for an incomplete
+    entry must supply source_hash (a [digest](inventory.py), or None for an incomplete
     source), a Boolean complete flag, records, and projects. A complete source
     requires a digest. [Current records](inventory.py) must associate each path
     with the same source and project, provide consistent parsed-text and
@@ -184,7 +199,7 @@ def validate_sources(sources: Any) -> dict[str, Any]:
     forms. These fields describe saved outcomes, not checking-cache validity.
 
     Optional retained_records defaults to an empty mapping. Its rows contain
-    the source, project, line range, and occurrence ID checked by
+    the source, project, accumulated digest pair, and diagnostic line range checked by
     [_validate_owned_record()](inventory.py), without current text or checking
     evidence. Nonempty retained records require an incomplete source and paths
     disjoint from current records.
@@ -198,10 +213,10 @@ def validate_sources(sources: Any) -> dict[str, Any]:
         raise ValueError("Invalid source inventory mapping")
     for source, entry in sources.items():
         if (not isinstance(source, str) or not Path(source).is_absolute() or
-                not isinstance(entry, dict) or "sha256" not in entry or
+                not isinstance(entry, dict) or "source_hash" not in entry or
                 type(entry.get("complete")) is not bool or
-                (entry.get("sha256") is not None and not _is_digest(entry["sha256"])) or
-                (entry["complete"] and not _is_digest(entry.get("sha256"))) or
+                (entry.get("source_hash") is not None and not _is_digest(entry["source_hash"])) or
+                (entry["complete"] and not _is_digest(entry.get("source_hash"))) or
                 not isinstance(entry.get("records"), dict) or
                 not isinstance(entry.get("retained_records", {}), dict) or
                 (entry["complete"] and bool(entry.get("retained_records"))) or
@@ -211,13 +226,13 @@ def validate_sources(sources: Any) -> dict[str, Any]:
             _validate_owned_record(source, reference, record)
         for reference, record in entry["records"].items():
             _validate_owned_record(source, reference, record)
-            if (not _is_digest(record.get("metadata_sha256")) or
-                    not _is_digest(record.get("text_sha256")) or
+            if (not _is_digest(record.get("metadata_hash")) or
+                    not _is_digest(record.get("text_hash")) or
                     not isinstance(record.get("files"), dict)):
                 raise ValueError("Invalid inventoried record: " + str(reference))
             block = blocks.CodeBlock(**record["block"])
             if (not isinstance(block.text, str) or
-                    digest(block.text.encode("utf-8")) != record["text_sha256"] or
+                    hashlib.sha512(block.text.encode("utf-8")).hexdigest() != record["text_hash"] or
                     any(not isinstance(name, str) or Path(name).name != name or
                         not _is_digest(value) for name, value in record["files"].items()) or
                     record_fingerprint(record["block"], record["files"]) !=
@@ -413,13 +428,13 @@ class Inventory:
                             files[name] = digest((path.parent / name).read_bytes())
                         except OSError:
                             pass
-                    record = {"block": payload, "metadata_sha256": digest(path.read_bytes()),
-                              "text_sha256": digest(block.text.encode("utf-8")), "files": files,
+                    record = {"block": payload, "metadata_hash": digest(path.read_bytes()),
+                              "text_hash": hashlib.sha512(block.text.encode("utf-8")).hexdigest(), "files": files,
                               "fingerprint": record_fingerprint(payload, files), "check": None}
-                validate_sources({source: {"sha256": None, "complete": False,
+                validate_sources({source: {"source_hash": None, "complete": False,
                                            "records": {reference: record},
                                            "projects": project_fingerprints({reference: record})}})
-                entry = unknown.setdefault(source, {"sha256": None, "complete": False,
+                entry = unknown.setdefault(source, {"source_hash": None, "complete": False,
                                                     "records": {}, "projects": {}})
                 entry["records"][reference] = record
             except (OSError, ValueError, TypeError, RecursionError) as error:
@@ -433,7 +448,7 @@ class Inventory:
             for reference, record in entry["records"].items():
                 path = (self.root / reference).resolve()
                 try:
-                    if digest(path.read_bytes()) != record["metadata_sha256"]:
+                    if digest(path.read_bytes()) != record["metadata_hash"]:
                         continue
                     saved = path.parent / constants.BLOCK_CHECKS_FILENAME
                     if not saved.is_file():
@@ -523,8 +538,10 @@ class Inventory:
         Returns:
             dict: A record mapping with a nested block mapping containing the
             copied [CodeBlock fields](blocks.py), including normalized rst_file.
-            Alongside block, metadata_sha256 is the digest of the actual block-info
-            bytes, and text_sha256 is the digest of the parsed text's UTF-8 bytes.
+            Alongside block, metadata_hash is the full [digest()](inventory.py)
+            of the actual block-info bytes. text_hash is the parsed text's full
+            SHA-512 digest, recomputed
+            from its UTF-8 bytes using the [CodeBlock.text_hash](blocks.py) convention.
             The other sibling
             fields are files (filenames mapped to byte digests), fingerprint
             (the [record fingerprint](inventory.py)), and check (set to None).
@@ -551,8 +568,8 @@ class Inventory:
         files = identities.source_snapshot(path.parent, names)
         payload = copy.deepcopy(vars(block))
         payload["rst_file"] = source
-        return {"block": payload, "metadata_sha256": digest(path.read_bytes()),
-                "text_sha256": digest(block.text.encode("utf-8")), "files": files,
+        return {"block": payload, "metadata_hash": digest(path.read_bytes()),
+                "text_hash": hashlib.sha512(block.text.encode("utf-8")).hexdigest(), "files": files,
                 "fingerprint": record_fingerprint(payload, files), "check": None}
 
     def _legacy_records(self, source: str) -> dict[str, Any]:
@@ -561,7 +578,8 @@ class Inventory:
         source is the normalized absolute source filename. An existing catalog makes
         the method return an empty mapping without scanning. Otherwise, it searches
         projects recursively for block_info.json, matches that source, and validates
-        the path, saved project, line range, and occurrence ID. It returns relative
+        the path, saved project, accumulated digest pair, and diagnostic line
+        range. It returns relative
         path-to-block rows, skipping records that raise OSError or ValueError. Other
         errors propagate. The method writes nothing and captures no current file or
         checking evidence. This source-specific cleanup search differs from the initial
@@ -586,26 +604,38 @@ class Inventory:
     def replace_source(self, source: str, source_digest: str,
                        references: list[str], complete: bool,
                        partial: bool = False,
-                       extraction: dict[str, Any] | None = None) -> None:
+                       extraction: dict[str, Any] | None = None,
+                       current_references: set[str] | None = None,
+                       preserved: set[str] | None = None) -> None:
         """Capture one source's output, reconcile older paths, and save its entry.
 
         Args:
             source (str): Source filename, normalized as the entry key.
             source_digest (str): Digest of the original input-file bytes.
-            references (list[str]): Successfully emitted block-info paths relative to
-                root, resolved inside it and deduplicated before capture.
+            references (list[str]): Current block-info paths to capture, including
+                newly emitted examples and verified existing unselected examples.
+                Paths are relative to root, resolved inside it, and deduplicated.
             complete (bool): Whether full extraction succeeded. Targeted and failed runs
                 supply False. The caller also supplies True when full extraction
                 succeeds for a source without supported blocks.
-            partial (bool): Leave unselected physical output in place. Defaults to False
-                for full reconciliation.
+            partial (bool): Publish a selection rather than a complete source.
+                Defaults to False for full reconciliation.
+            current_references (set[str], optional): Complete-example paths evaluated
+                from every block in the selected projects. During a partial update,
+                these paths protect current unselected output while absent earlier
+                paths are removed. The caller must first prepare the full projects
+                successfully. None preserves all earlier paths for API callers that
+                have no complete current set. This set is not stored in the catalog.
+            preserved (set[str], optional): Paths whose existing output must remain
+                after a collision or outside a targeted update. Earlier rows remain available
+                only for later cleanup. Supply an incomplete source for these rows.
             extraction (dict[str, Any], optional): Source-level implementation and
                 configuration information from
                 [source_provenance()](extraction_cache.py). It also describes extraction
                 that emitted no blocks. None omits the field; a supplied value is stored
                 without separate validation.
 
-        The method uses [record()](inventory.py) to capture emitted records. At the same
+        The method uses [record()](inventory.py) to capture these current records. At the same
         path, an earlier check summary survives only when both the record fingerprint
         and block.extraction provenance match. Unrelated source entries remain
         unchanged.
@@ -613,22 +643,24 @@ class Inventory:
         A partial update can retain earlier current rows when the original source digest
         matches and their actual metadata bytes still match the recorded digest. It does
         not reread those rows' source files. Unreadable or unverified metadata is
-        excluded without deleting that output. Other earlier paths are retained only
-        with source, project, line range, and occurrence ID for later cleanup, and are
-        not promoted to current records by this retention step.
+        excluded without deleting that output. Earlier paths protected by
+        current_references or preserved remain available with source, project,
+        accumulated digests, and diagnostic lines for later cleanup. This does not promote
+        their rows to current records.
 
         For a full update, [_prune_records()](inventory.py) checks each obsolete path
-        against its actual saved source, project, and occurrence ID before its directory
-        is removed. An older record without an ID also requires matching line bounds.
+        against its actual saved source, project, and accumulated digests before its directory
+        is removed. Diagnostic line numbers do not determine which output is removed.
         The method preserves directories whose metadata identifies a different source,
-        project, or occurrence. It also preserves paths resolving to a newly captured
+        project, or accumulated digest. It also preserves paths resolving to a newly captured
         record. If an obsolete directory exists but its metadata cannot be loaded, the
         method fails instead of dropping that relationship. Reconciliation includes
         projects removed or renamed in the input. A full replacement omits the
-        retained-record mapping.
+        retained-record mapping unless preserved paths require earlier rows to
+        remain available for later cleanup.
 
-        The method installs the new entry in memory. A partial update calls
-        [save()](inventory.py) without removing older directories. A full update calls
+        The method installs the new entry in memory. A partial update without
+        current_references calls [save()](inventory.py) without pruning. Other updates call
         [_save()](inventory.py) with cleanup deferred until all requested source and
         summary comparisons succeed, before database commit. A conflict before the
         callback leaves those directories untouched. This guard does not cover output
@@ -661,23 +693,27 @@ class Inventory:
             if (old is not None and old.get("fingerprint") == record["fingerprint"] and
                     old["block"].get("extraction") == record["block"].get("extraction")):
                 record["check"] = old.get("check")
-        if partial and previous is not None and previous["sha256"] == source_digest:
+        protected = set(preserved or ())
+        if partial:
+            protected.update(old_records if current_references is None else current_references)
+        if partial and previous is not None and previous["source_hash"] == source_digest:
             retained = {}
             for reference, record in previous["records"].items():
                 try:
                     path = (self.root / reference).resolve()
-                    if (path.is_relative_to(self.root) and path.is_file() and
-                            digest(path.read_bytes()) == record["metadata_sha256"]):
+                    if (reference in protected and path.is_relative_to(self.root) and path.is_file() and
+                            digest(path.read_bytes()) == record["metadata_hash"]):
                         retained[reference] = record
                 except (OSError, ValueError, RuntimeError):
                     continue
             records = {**retained, **records}
-        entry = {"sha256": source_digest, "complete": complete,
+        entry = {"source_hash": source_digest, "complete": complete,
                  "records": records, "projects": project_fingerprints(records)}
-        if partial:
+        if protected:
             retained_records = _ownership_records(
                 {reference: record for reference, record in old_records.items()
-                 if reference not in records})
+                 if reference not in records and
+                 reference in protected})
             if retained_records:
                 entry["retained_records"] = retained_records
         if extraction is not None:
@@ -687,13 +723,14 @@ class Inventory:
         def reconcile() -> None:
             nonlocal legacy_cleanup_failed
             try:
-                self._prune_records(source, old_records, records)
+                self._prune_records(source, old_records,
+                                    {**records, **dict.fromkeys(protected)})
             except BaseException:
                 if previous is None:
                     self.sources.pop(source, None)
                     if old_records:
                         self.sources[source] = {
-                            "sha256": None, "complete": False, "records": {},
+                            "source_hash": None, "complete": False, "records": {},
                             "projects": {}, "retained_records": _ownership_records(old_records)}
                         legacy_cleanup_failed = True
                 else:
@@ -701,7 +738,7 @@ class Inventory:
                 raise
 
         self.sources[source] = entry
-        if partial:
+        if partial and current_references is None:
             self.save()
         else:
             try:
@@ -713,23 +750,26 @@ class Inventory:
 
     def _prune_records(self, source: str, old_records: dict[str, Any],
                        records: dict[str, Any]) -> None:
-        """Remove obsolete directories whose saved source and occurrence still match.
+        """Remove obsolete directories with the recorded source and accumulated digests.
 
         Args:
             source (str): Expected normalized absolute source filename.
             old_records (dict[str, Any]): Earlier current and retained records,
                 mapped by relative block-info path. Their block fields describe
-                the source, project, line range, and occurrence ID to verify.
+                the source, project, public MD5, and full accumulated SHA-512.
             records (dict[str, Any]): Current record paths to preserve, including
                 resolved aliases of those paths.
 
         For each obsolete path, the helper resolves it inside root and loads the
-        actual metadata. Source, project, and occurrence ID must match the earlier
-        row; a record without an ID also requires the same line range. The
-        helper preserves directories whose metadata identifies a different
-        source, project, or occurrence. It skips paths whose directories are
-        already absent. An existing directory with unavailable metadata raises
-        ValueError.
+        actual metadata. Source, project, and both accumulated digests must match
+        the earlier row. The MD5 identifies its public path; the SHA-512 verifies
+        the recorded complete-example ownership. This does not reread obsolete
+        source files: damaged files can still belong to the earlier output.
+        Diagnostic line ranges do not participate in this comparison. The
+        helper warns and preserves directories whose metadata identifies a
+        different source, project, or accumulated digest. It skips paths whose
+        directories are already absent. An existing directory with unavailable
+        metadata raises ValueError.
 
         The helper returns None after removing matching directories. It neither
         changes inventory entries nor saves state. Path, metadata-reading, and
@@ -744,17 +784,21 @@ class Inventory:
             if path.relative_to(self.root).as_posix() in records:
                 continue
             current = blocks.CodeBlock.from_json_file(str(path))
-            if current is None and path.parent.exists():
-                raise ValueError("Obsolete owned record is unavailable: " + str(path))
+            if current is None:
+                if path.parent.exists():
+                    raise ValueError("Obsolete owned record is unavailable: " + str(path))
+                continue
             old = record["block"]
-            if (current is not None and isinstance(current.rst_file, str) and
+            if (isinstance(current.rst_file, str) and
                     identities.source_path(str(self.root / current.rst_file)) == source and
                     current.project == old["project"] and
-                    current.occurrence_id == old.get("occurrence_id") and
-                    (current.occurrence_id is not None or
-                     (current.line_start == old["line_start"] and
-                      current.line_end == old["line_end"]))):
+                    current.accumulated_text_hash == old.get("accumulated_text_hash") and
+                    current.accumulated_text_hash_short == old.get("accumulated_text_hash_short")):
                 shutil.rmtree(path.parent)
+            else:
+                fmt_utils.warning(str(path.parent),
+                                  f"Cleanup kept the example directory: {path.name} "
+                                  "does not match the previous inventory entry")
 
     def remove_source(self, source: str) -> None:
         """Remove one source's matching output and its catalog entry.
@@ -767,7 +811,8 @@ class Inventory:
         The method first removes the in-memory entry, then calls [_save()](inventory.py)
         with a callback to [_prune_records()](inventory.py). The callback runs only after
         the requested source passes the catalog's concurrent-change checks. It removes
-        obsolete directories only when their saved source, project, and occurrence match;
+        obsolete directories only when their saved source, project, and both
+        accumulated digests match;
         directories identifying a different block remain in place.
 
         If pruning raises OSError, ValueError, or TypeError, the method restores an entry
@@ -799,7 +844,7 @@ class Inventory:
         except (OSError, ValueError, TypeError):
             if cleanup_failed:
                 self.sources[source] = (previous if previous is not None else {
-                    "sha256": None, "complete": False, "records": {},
+                    "source_hash": None, "complete": False, "records": {},
                     "projects": {}, "retained_records": _ownership_records(owned)})
                 self.invalidate_source(source)
             raise
@@ -819,7 +864,7 @@ class Inventory:
         previous = self.sources.get(source)
         owned = ({**previous.get("retained_records", {}), **previous["records"]}
                  if previous is not None else self._legacy_records(source))
-        entry = {"sha256": None, "complete": False, "records": {}, "projects": {}}
+        entry = {"source_hash": None, "complete": False, "records": {}, "projects": {}}
         if owned:
             entry["retained_records"] = _ownership_records(owned)
         self.sources[source] = entry
@@ -864,7 +909,7 @@ class Inventory:
                 records[relative] = (copy.deepcopy(record) if record is not None else
                                      self.record(relative, source))
             selected[source] = {
-                "sha256": current["sha256"] if current is not None else None,
+                "source_hash": current["source_hash"] if current is not None else None,
                 "complete": bool(current is not None and current["complete"] and
                                  set(records) == set(current["records"])),
                 "records": records, "projects": project_fingerprints(records)}
@@ -904,7 +949,7 @@ def record_check(json_file: str, result: checks.BlockCheck,
     Without one, a legacy inventory.json supplies source entries. No inventory or
     no matching current row makes the function return None without writing; retained
     cleanup rows are not updated.
-    Metadata bytes must match the inventory's metadata_sha256, the supplied
+    Metadata bytes must match the inventory's metadata_hash, the supplied
     fingerprints must match, and result.status_ok must be Boolean; a mismatch
     raises ValueError. Inventory loading and saved-file reading errors propagate.
 
@@ -938,7 +983,7 @@ def record_check(json_file: str, result: checks.BlockCheck,
             record = entry["records"].get(reference)
             if record is None:
                 continue
-            if digest(path.read_bytes()) != record["metadata_sha256"]:
+            if digest(path.read_bytes()) != record["metadata_hash"]:
                 raise ValueError("Checked metadata does not match source inventory: " + str(path))
             if result.fingerprint != current_fingerprint or type(result.status_ok) is not bool:
                 raise ValueError("Check result does not match current checking identity")
@@ -994,7 +1039,7 @@ class CheckSession:
         json_file is resolved from the caller's working directory. The
         constructor uses [catalog.locate()](catalog.py) to find the nearest
         catalog in its ancestors. If one exists, the record must be current and
-        the actual metadata bytes must match its metadata_sha256. Otherwise
+        the actual metadata bytes must match its metadata_hash. Otherwise
         [ConflictError](catalog.py) is raised. Path, metadata-reading, and
         catalog errors propagate.
 
@@ -1018,7 +1063,7 @@ class CheckSession:
             if self.token is None:
                 raise catalog.ConflictError("Block is not current in the catalog: " + str(self.path))
             metadata = self.path.read_bytes()
-            if digest(metadata) != self.token["metadata_sha256"]:
+            if digest(metadata) != self.token["metadata_hash"]:
                 raise catalog.ConflictError("Block metadata does not match catalog: " + str(self.path))
             if expected_block is not None:
                 current = blocks.CodeBlock(**json.loads(metadata))

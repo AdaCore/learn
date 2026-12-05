@@ -48,17 +48,17 @@ class TestInventoryIdentity:
         entry = store.sources[str(source)]
         record = entry["records"][reference]
 
-        assert entry["sha256"] == _sha(source.read_bytes())
+        assert entry["source_hash"] == _sha(source.read_bytes())
         assert entry["complete"] is True
-        assert record["metadata_sha256"] == _sha(path.read_bytes())
-        assert record["text_sha256"] == _sha(block.text.encode())
+        assert record["metadata_hash"] == _sha(path.read_bytes())
+        assert record["text_hash"] == hashlib.sha512(block.text.encode()).hexdigest()
         assert record["files"] == {
             name: _sha((path.parent / name).read_bytes())
             for name in [SOURCE_NAME, PROJECT_FILENAME, PRAGMA_FILENAME]
         }
         assert record["block"] == vars(block)
         assert record["check"] is None
-        assert len(record["fingerprint"]) == 64
+        assert len(record["fingerprint"]) == 128
         assert set(entry["projects"]) == {PROJECT_NAME}
 
         monkeypatch.setattr(
@@ -82,9 +82,10 @@ class TestInventoryIdentity:
             ("line_start", 100),
             ("line_end", 120),
             ("active", False),
-            ("occurrence_id", "b" * 64),
-            ("text_hash", "forced public hash"),
-            ("text_hash_short", "forced short hash"),
+            ("text_hash", "forced local hash"),
+            ("text_hash_short", "forced local short hash"),
+            ("accumulated_text_hash", "forced accumulated hash"),
+            ("accumulated_text_hash_short", "forced accumulated short hash"),
             ("extraction", {"key": "changed provenance"}),
         ],
     )
@@ -148,16 +149,14 @@ class TestInventoryIdentity:
     def test_same_occurrence_changed_content_changes_project_identity(self, tmp_path):
         store, source, reference, path, block = _stored(tmp_path)
         original = copy.deepcopy(store.sources[str(source)])
-        occurrence = block.occurrence_id
-
-        assert occurrence is not None
+        public_md5 = block.accumulated_text_hash_short
 
         (path.parent / SOURCE_NAME).write_text("int main(void) { return 1; }\n")
         store.replace_source(str(source), _sha(source.read_bytes()), [reference], True)
 
         current = store.sources[str(source)]
 
-        assert current["records"][reference]["block"]["occurrence_id"] == occurrence
+        assert current["records"][reference]["block"]["accumulated_text_hash_short"] == public_md5
         assert (
             current["records"][reference]["fingerprint"]
             != original["records"][reference]["fingerprint"]
@@ -176,9 +175,10 @@ class TestInventorySchema:
             pytest.param((), [], id="mapping"),
             pytest.param(("__SOURCE__",), [], id="entry"),
             pytest.param(("__SOURCE__", "complete"), 1, id="nonboolean-complete"),
-            pytest.param(("__SOURCE__", "sha256"), None, id="missing-digest"),
-            pytest.param(("__SOURCE__", "sha256"), DELETE, id="absent-digest-key"),
-            pytest.param(("__SOURCE__", "sha256"), "not a digest", id="digest"),
+            pytest.param(("__SOURCE__", "source_hash"), None, id="missing-digest"),
+            pytest.param(("__SOURCE__", "source_hash"), DELETE, id="absent-digest-key"),
+            pytest.param(("__SOURCE__", "source_hash"), "not a digest", id="digest"),
+            pytest.param(("__SOURCE__", "source_hash"), "a" * 64, id="incomplete-source-hash"),
             pytest.param(("__SOURCE__", "records"), [], id="records"),
             pytest.param(("__SOURCE__", "records", SCHEMA_REFERENCE), [], id="record"),
             pytest.param(
@@ -206,25 +206,47 @@ class TestInventorySchema:
             ),
             pytest.param(
                 ("__SOURCE__", "records", SCHEMA_REFERENCE, "block", "occurrence_id"),
-                "invalid",
-                id="occurrence",
+                "a" * 64,
+                id="removed-identity",
             ),
             pytest.param(
-                ("__SOURCE__", "records", SCHEMA_REFERENCE, "metadata_sha256"),
+                ("__SOURCE__", "records", SCHEMA_REFERENCE, "block", "accumulated_text_hash"),
+                None, id="missing-complete-digest",
+            ),
+            pytest.param(
+                ("__SOURCE__", "records", SCHEMA_REFERENCE, "block", "accumulated_text_hash"),
+                "a" * 127, id="short-complete-digest",
+            ),
+            pytest.param(
+                ("__SOURCE__", "records", SCHEMA_REFERENCE, "block", "accumulated_text_hash_short"),
+                None, id="missing-public-digest",
+            ),
+            pytest.param(
+                ("__SOURCE__", "records", SCHEMA_REFERENCE, "metadata_hash"),
                 "bad",
                 id="metadata",
             ),
             pytest.param(
-                ("__SOURCE__", "records", SCHEMA_REFERENCE, "text_sha256"),
-                "0" * 64,
+                ("__SOURCE__", "records", SCHEMA_REFERENCE, "metadata_hash"),
+                "a" * 64,
+                id="incomplete-metadata-hash",
+            ),
+            pytest.param(
+                ("__SOURCE__", "records", SCHEMA_REFERENCE, "text_hash"),
+                "0" * 128,
                 id="text",
+            ),
+            pytest.param(
+                ("__SOURCE__", "records", SCHEMA_REFERENCE, "text_hash"),
+                "0" * 64,
+                id="incomplete-text-hash",
             ),
             pytest.param(
                 ("__SOURCE__", "records", SCHEMA_REFERENCE, "files"), [], id="files"
             ),
             pytest.param(
                 ("__SOURCE__", "records", SCHEMA_REFERENCE, "files", "../outside.c"),
-                "0" * 64,
+                "0" * 128,
                 id="filename",
             ),
             pytest.param(
@@ -234,7 +256,7 @@ class TestInventorySchema:
             ),
             pytest.param(
                 ("__SOURCE__", "records", SCHEMA_REFERENCE, "fingerprint"),
-                "0" * 64,
+                "0" * 128,
                 id="fingerprint",
             ),
             pytest.param(("__SOURCE__", "projects"), {}, id="projects"),
@@ -319,7 +341,7 @@ class TestInventorySchema:
             pytest.param("fingerprint", "bad", id="check-fingerprint"),
             pytest.param(
                 "last_successful",
-                {"timestamp": -1, "fingerprint": "1" * 64},
+                {"timestamp": -1, "fingerprint": "1" * 128},
                 id="historical-time",
             ),
         ],
@@ -329,7 +351,7 @@ class TestInventorySchema:
         sources = schema_sources(source)
         result = {
             "timestamp": 10.0,
-            "fingerprint": "1" * 64,
+            "fingerprint": "1" * 128,
             "status_ok": True,
             "last_successful": None,
         }
@@ -382,7 +404,7 @@ class TestInventorySchema:
         store.invalidate_source(source)
 
         assert inventory.Inventory(tmp_path).sources[source] == {
-            "sha256": None,
+            "source_hash": None,
             "complete": False,
             "records": {},
             "projects": {},
@@ -499,9 +521,11 @@ class TestInventoryOwnership:
         assert {p: p.read_bytes() for p in before} == before
 
     @pytest.mark.parametrize(
-        "foreign", ["source", "project", "occurrence", "legacy_range"]
+        "foreign", ["source", "project", "public_hash", "complete_hash"]
     )
-    def test_cleanup_never_deletes_reassigned_foreign_owner(self, tmp_path, foreign):
+    def test_cleanup_warns_and_preserves_a_directory_with_different_metadata(
+        self, tmp_path, capsys, foreign
+    ):
         store, source, _, path, block = _stored(
             tmp_path, legacy=foreign == "legacy_range"
         )
@@ -509,8 +533,10 @@ class TestInventoryOwnership:
             block.rst_file = str(tmp_path / "foreign.rst")
         elif foreign == "project":
             block.project = "Foreign"
-        elif foreign == "occurrence":
-            block.occurrence_id = "b" * 64
+        elif foreign == "complete_hash":
+            block.accumulated_text_hash = "b" * 128
+        elif foreign == "public_hash":
+            block.accumulated_text_hash_short = "b" * 32
         else:
             block.line_start += 1
 
@@ -518,7 +544,23 @@ class TestInventoryOwnership:
         before = {p: p.read_bytes() for p in path.parent.iterdir() if p.is_file()}
         store.replace_source(str(source), _sha(source.read_bytes()), [], True)
 
+        warnings = capsys.readouterr().out
+        assert "WARNING" in warnings and str(path.parent) in warnings
+        assert "does not match the previous inventory entry" in warnings
         assert {p: p.read_bytes() for p in before} == before
+
+    @pytest.mark.parametrize("retained", [False, True])
+    def test_shifted_diagnostic_lines_do_not_protect_an_absent_public_md5(
+        self, tmp_path, retained
+    ):
+        store, source, _, path, block = _stored(tmp_path)
+        if retained:
+            store.invalidate_source(str(source))
+        block.line_start += 20
+        block.line_end += 20
+        block.to_json_file(str(path))
+        store.replace_source(str(source), _sha(b"No current example"), [], True)
+        assert not path.parent.exists()
 
     def test_partial_same_bytes_retains_rows_but_changed_bytes_retain_only_physical_outputs(
         self, tmp_path
@@ -674,7 +716,7 @@ class TestRecordedChecking:
             if prior == "none"
             else {
                 "timestamp": 123.0,
-                "fingerprint": "2" * 64 if prior == "different" else "1" * 64,
+                "fingerprint": "2" * 128 if prior == "different" else "1" * 128,
                 "status_ok": prior != "status",
                 "last_successful": None,
             }
@@ -689,7 +731,7 @@ class TestRecordedChecking:
             block.text_hash_short,
             timestamp=999.0,
             status_ok=True,
-            fingerprint="1" * 64,
+            fingerprint="1" * 128,
         )
         token = store.catalog.token(reference)
 
@@ -745,7 +787,7 @@ class TestRecordedChecking:
             block.text_hash_short,
             timestamp=123.0,
             status_ok=True,
-            fingerprint="1" * 64,
+            fingerprint="1" * 128,
         )
         inventory.record_check(str(path), result, result.fingerprint)
         loaded = inventory.Inventory(store.root)
@@ -764,7 +806,7 @@ class TestRecordedChecking:
             block.text_hash_short,
             timestamp=123.5,
             status_ok=True,
-            fingerprint="1" * 64,
+            fingerprint="1" * 128,
         )
         inventory.record_check(str(path), result, result.fingerprint)
         saved = inventory.Inventory(store.root).sources[str(source)]["records"][
@@ -773,9 +815,9 @@ class TestRecordedChecking:
 
         assert saved == {
             "timestamp": 123.5,
-            "fingerprint": "1" * 64,
+            "fingerprint": "1" * 128,
             "status_ok": True,
-            "last_successful": {"timestamp": 123.5, "fingerprint": "1" * 64},
+            "last_successful": {"timestamp": 123.5, "fingerprint": "1" * 128},
         }
 
         unchanged = store.path.read_bytes()
@@ -783,7 +825,7 @@ class TestRecordedChecking:
 
         assert store.path.read_bytes() == unchanged
 
-        result.status_ok, result.timestamp, result.fingerprint = False, 200.0, "2" * 64
+        result.status_ok, result.timestamp, result.fingerprint = False, 200.0, "2" * 128
         inventory.record_check(str(path), result, result.fingerprint)
         failure = inventory.Inventory(store.root).sources[str(source)]["records"][
             reference
@@ -791,7 +833,7 @@ class TestRecordedChecking:
 
         assert failure["status_ok"] is False
         assert failure["timestamp"] == 200.0
-        assert failure["fingerprint"] == "2" * 64
+        assert failure["fingerprint"] == "2" * 128
         assert failure["last_successful"] == saved["last_successful"]
 
     @pytest.mark.parametrize("change", ["content", "provenance"])
@@ -802,7 +844,7 @@ class TestRecordedChecking:
             block.text_hash_short,
             timestamp=123.0,
             status_ok=True,
-            fingerprint="1" * 64,
+            fingerprint="1" * 128,
         )
         inventory.record_check(str(path), result, result.fingerprint)
         store = inventory.Inventory(store.root)
@@ -821,17 +863,17 @@ class TestRecordedChecking:
         store, _, _, path, block = _stored(tmp_path)
         before = store.path.read_bytes()
         result = checks.BlockCheck(
-            block.text_hash, block.text_hash_short, status_ok=True, fingerprint="1" * 64
+            block.text_hash, block.text_hash_short, status_ok=True, fingerprint="1" * 128
         )
         if damage == "metadata":
             path.write_text(path.read_text() + "\n")
         elif damage == "fingerprint":
-            result.fingerprint = "2" * 64
+            result.fingerprint = "2" * 128
         else:
             result.status_ok = None
 
         with pytest.raises(ValueError):
-            inventory.record_check(str(path), result, "1" * 64)
+            inventory.record_check(str(path), result, "1" * 128)
 
         assert store.path.read_bytes() == before
 
@@ -965,7 +1007,7 @@ class TestRetainedOwnership:
             block.text_hash_short,
             timestamp=123.0,
             status_ok=False,
-            fingerprint="1" * 64,
+            fingerprint="1" * 128,
         )
         inventory.record_check(str(path), result, result.fingerprint)
         store = inventory.Inventory(store.root)
@@ -975,7 +1017,8 @@ class TestRetainedOwnership:
                 "project": PROJECT_NAME,
                 "line_start": 4,
                 "line_end": 10,
-                "occurrence_id": block.occurrence_id,
+                "accumulated_text_hash": block.accumulated_text_hash,
+                "accumulated_text_hash_short": block.accumulated_text_hash_short,
             }
         }
         evidence = {p: p.read_bytes() for p in path.parent.iterdir() if p.is_file()}
@@ -986,7 +1029,7 @@ class TestRetainedOwnership:
             store.invalidate_source(str(source))
 
             assert store.sources[str(source)] == {
-                "sha256": None,
+                "source_hash": None,
                 "complete": False,
                 "records": {},
                 "projects": {},
@@ -1008,7 +1051,7 @@ class TestRetainedOwnership:
 
         assert not path.parent.exists()
         assert store.sources[str(source)] == {
-            "sha256": _sha(b"No code"),
+            "source_hash": _sha(b"No code"),
             "complete": True,
             "records": {},
             "projects": {},
@@ -1044,8 +1087,8 @@ class TestRetainedOwnership:
             ),
             pytest.param(
                 ("retained_records", SCHEMA_REFERENCE, "block", "occurrence_id"),
-                "not a digest",
-                id="occurrence",
+                "a" * 64,
+                id="removed-identity",
             ),
         ],
     )
@@ -1084,7 +1127,7 @@ class TestRetainedOwnership:
     def test_complete_source_cannot_retain_obsolete_ownership(self, tmp_path):
         source = tmp_path / LESSON_NAME
         sources = retained_sources(source)
-        sources[str(source)].update(complete=True, sha256="1" * 64)
+        sources[str(source)].update(complete=True, source_hash="1" * 128)
 
         with pytest.raises(ValueError):
             inventory.validate_sources(sources)
@@ -1101,7 +1144,7 @@ class TestRetainedOwnership:
             inventory.validate_sources(sources)
 
     @pytest.mark.parametrize(
-        "foreign", ["source", "project", "occurrence", "legacy_range"]
+        "foreign", ["source", "project", "public_hash", "complete_hash"]
     )
     def test_retained_ownership_cannot_delete_a_reassigned_foreign_record(
         self, tmp_path, foreign
@@ -1114,8 +1157,10 @@ class TestRetainedOwnership:
             block.rst_file = str(tmp_path / "foreign.rst")
         elif foreign == "project":
             block.project = "Foreign"
-        elif foreign == "occurrence":
-            block.occurrence_id = "b" * 64
+        elif foreign == "complete_hash":
+            block.accumulated_text_hash = "b" * 128
+        elif foreign == "public_hash":
+            block.accumulated_text_hash_short = "b" * 32
         else:
             block.line_start += 1
 
@@ -1148,7 +1193,8 @@ class TestRetainedOwnership:
             "project",
             "line_start",
             "line_end",
-            "occurrence_id",
+            "accumulated_text_hash",
+            "accumulated_text_hash_short",
         }
         assert set(selected_sources[str(source)]["records"]) == {selected}
         assert "retained_records" not in selected_sources[str(source)]
@@ -1211,7 +1257,7 @@ class TestAliasedEnrichedSelection:
         sources = copy.deepcopy(store.sources)
         entry = sources[str(source)]
         entry["records"][alias] = copy.deepcopy(entry["records"][reference])
-        entry["records"][alias]["metadata_sha256"] = "0" * 64
+        entry["records"][alias]["metadata_hash"] = "0" * 128
         entry["projects"] = inventory.project_fingerprints(entry["records"])
         selection = store.root / SELECTION_NAME
         ep.ProjectsList(

@@ -7,6 +7,12 @@ cleanup, and raw overall/per-phase checking results. The pipeline also
 exports JSON for existing consumers; once the database exists, those files
 do not override it. Missing state is left untouched by construction/queries.
 
+Each current record includes metadata_hash, the full
+[SHA-512 digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha512)
+of the exact saved block-information bytes, captured by
+[Inventory.record()](inventory.py). Comparing those bytes before publishing a
+result detects metadata edits even when the complete example's code is unchanged.
+
 Writers compare source generations or checked-record tokens before committing
 updates. Catalog transactions cover database state, not compiler execution,
 source files, logs, or directories already removed by cleanup callbacks.
@@ -147,7 +153,11 @@ def _time(value: Any) -> bool:
 def validate_result(value: Any) -> dict[str, Any]:
     """Validate raw overall/per-phase result fields and return the same mapping.
 
-    value must be a dictionary with string text_hash and text_hash_short fields.
+    value must be a dictionary with string text_hash and text_hash_short fields,
+    describing the block's own text. Optional accumulated_text_hash and
+    accumulated_text_hash_short fields describe the complete example and must
+    be strings or None. Missing accumulated digests are not inferred from the
+    local digests. [BlockCheck](checks.py) explains both pairs.
     Optional overall fields are timestamp, Boolean status_ok, string fingerprint,
     checks (phase names mapped to dictionaries), and completed_checks (a list of
     strings). Missing or None legacy values remain unknown where accepted.
@@ -165,6 +175,8 @@ def validate_result(value: Any) -> dict[str, Any]:
     if (not isinstance(value, dict) or
             not isinstance(value.get("text_hash"), str) or
             not isinstance(value.get("text_hash_short"), str) or
+            any(value.get(name) is not None and not isinstance(value[name], str)
+                for name in ("accumulated_text_hash", "accumulated_text_hash_short")) or
             value.get("status_ok") is not None and type(value["status_ok"]) is not bool or
             value.get("timestamp") is not None and not _time(value["timestamp"]) or
             value.get("fingerprint") is not None and not isinstance(value["fingerprint"], str) or
@@ -182,7 +194,9 @@ def validate_result(value: Any) -> dict[str, Any]:
                     for field in ("version", "cmdline", "logfile")) or
                 set(phase) - {"timestamp", "status_ok", "returncode", "version", "cmdline", "logfile"}):
             raise CatalogError("Invalid catalog phase evidence: " + str(name))
-    if set(value) - {"text_hash", "text_hash_short", "timestamp", "status_ok", "fingerprint",
+    if set(value) - {"text_hash", "text_hash_short",
+                     "accumulated_text_hash", "accumulated_text_hash_short",
+                     "timestamp", "status_ok", "fingerprint",
                      "checks", "completed_checks"}:
         raise CatalogError("Unknown catalog checking evidence fields")
     return value
@@ -348,9 +362,9 @@ class Catalog:
         for statement in (
                 "SELECT source,payload,generation FROM sources LIMIT 0",
                 "SELECT source,generation FROM source_generations LIMIT 0",
-                "SELECT reference,source,project,payload,fingerprint,metadata_sha256 FROM records LIMIT 0",
+                "SELECT reference,source,project,payload,fingerprint,metadata_hash FROM records LIMIT 0",
                 "SELECT source,reference,payload FROM retained LIMIT 0",
-                "SELECT reference,generation,metadata_sha256,payload,fingerprint,status_ok,timestamp FROM results LIMIT 0",
+                "SELECT reference,generation,metadata_hash,payload,fingerprint,status_ok,timestamp FROM results LIMIT 0",
                 "SELECT reference,name,version,status_ok,timestamp,returncode,cmdline,logfile FROM phases LIMIT 0",
                 "SELECT reference,message FROM discovery_errors LIMIT 0"):
             connection.execute(statement)
@@ -474,7 +488,7 @@ class Catalog:
                     record = json.loads(row["payload"])
                     from .inventory import validate_sources, project_fingerprints
                     records = {reference: record}
-                    validate_sources({source: {"sha256": None, "complete": False,
+                    validate_sources({source: {"source_hash": None, "complete": False,
                                                "records": records,
                                                "projects": project_fingerprints(records)}})
                     values[reference] = {"source": source, "record": record}
@@ -484,7 +498,7 @@ class Catalog:
         """Return the current identity needed to publish a result for reference.
 
         reference is resolved inside root. A current row returns a mapping with source,
-        generation, metadata_sha256, and fingerprint. The last field is the extraction
+        generation, metadata_hash, and fingerprint. The last field is the extraction
         record fingerprint, separate from checking-input identity. The method returns
         None if no catalog exists or the reference has no current record. Storage/path
         errors propagate. A source recreated after deletion receives a later generation,
@@ -494,11 +508,11 @@ class Catalog:
             return None
         with self._connection() as connection:
             row = connection.execute(
-                "SELECT r.source,s.generation,r.metadata_sha256,r.fingerprint FROM records r "
+                "SELECT r.source,s.generation,r.metadata_hash,r.fingerprint FROM records r "
                 "JOIN sources s ON s.source=r.source WHERE r.reference=?",
                 (_key(self._reference(reference)),)).fetchone()
             return ({"source": _name(row["source"]), "generation": row["generation"],
-                     "metadata_sha256": row["metadata_sha256"], "fingerprint": row["fingerprint"]}
+                     "metadata_hash": row["metadata_hash"], "fingerprint": row["fingerprint"]}
                     if row is not None else None)
 
     def result(self, reference: str) -> dict[str, Any] | None:
@@ -516,14 +530,14 @@ class Catalog:
             return None
         with self._connection() as connection:
             row = connection.execute(
-                "SELECT e.payload,e.generation,e.metadata_sha256,s.generation AS current_generation,"
-                "r.metadata_sha256 AS current_metadata FROM results e "
+                "SELECT e.payload,e.generation,e.metadata_hash,s.generation AS current_generation,"
+                "r.metadata_hash AS current_metadata FROM results e "
                 "JOIN records r ON r.reference=e.reference JOIN sources s ON s.source=r.source "
                 "WHERE e.reference=?", (_key(self._reference(reference)),)).fetchone()
             if row is None:
                 return None
             if (row["generation"] != row["current_generation"] or
-                    row["metadata_sha256"] != row["current_metadata"]):
+                    row["metadata_hash"] != row["current_metadata"]):
                 raise CatalogError("Catalog evidence belongs to a retired record")
             return validate_result(json.loads(row["payload"]))
 
@@ -631,11 +645,11 @@ class Catalog:
         for statement in (
                 "CREATE TABLE source_generations(source BLOB PRIMARY KEY,generation INTEGER NOT NULL CHECK(generation>0 AND typeof(generation)='integer'))",
                 "CREATE TABLE sources(source BLOB PRIMARY KEY,payload TEXT NOT NULL,generation INTEGER NOT NULL CHECK(generation>0 AND typeof(generation)='integer'))",
-                "CREATE TABLE records(reference BLOB PRIMARY KEY,source BLOB NOT NULL REFERENCES sources(source) ON DELETE CASCADE,project BLOB NOT NULL,payload TEXT NOT NULL,fingerprint TEXT NOT NULL,metadata_sha256 TEXT NOT NULL)",
+                "CREATE TABLE records(reference BLOB PRIMARY KEY,source BLOB NOT NULL REFERENCES sources(source) ON DELETE CASCADE,project BLOB NOT NULL,payload TEXT NOT NULL,fingerprint TEXT NOT NULL,metadata_hash TEXT NOT NULL)",
                 "CREATE INDEX records_source ON records(source)",
                 "CREATE INDEX records_project ON records(project)",
                 "CREATE TABLE retained(source BLOB NOT NULL REFERENCES sources(source) ON DELETE CASCADE,reference BLOB NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(source,reference))",
-                "CREATE TABLE results(reference BLOB PRIMARY KEY REFERENCES records(reference) ON DELETE CASCADE,generation INTEGER NOT NULL,metadata_sha256 TEXT NOT NULL,payload TEXT NOT NULL,fingerprint BLOB,status_ok INTEGER,timestamp REAL)",
+                "CREATE TABLE results(reference BLOB PRIMARY KEY REFERENCES records(reference) ON DELETE CASCADE,generation INTEGER NOT NULL,metadata_hash TEXT NOT NULL,payload TEXT NOT NULL,fingerprint BLOB,status_ok INTEGER,timestamp REAL)",
                 "CREATE INDEX results_status ON results(status_ok)",
                 "CREATE INDEX results_timestamp ON results(timestamp)",
                 "CREATE TABLE phases(reference BLOB NOT NULL REFERENCES results(reference) ON DELETE CASCADE,name BLOB NOT NULL,version BLOB,status_ok INTEGER,timestamp REAL,returncode INTEGER,cmdline BLOB,logfile BLOB,PRIMARY KEY(reference,name))",
@@ -686,12 +700,12 @@ class Catalog:
                 raise CatalogError("Catalog record belongs to another source: " + _name(key))
             connection.execute("INSERT INTO records VALUES(?,?,?,?,?,?) ON CONFLICT(reference) DO UPDATE SET "
                                "payload=excluded.payload,project=excluded.project,fingerprint=excluded.fingerprint,"
-                               "metadata_sha256=excluded.metadata_sha256",
+                               "metadata_hash=excluded.metadata_hash",
                                (key, source_key, _key(record["block"]["project"]), _json(record),
-                                record["fingerprint"], record["metadata_sha256"]))
+                                record["fingerprint"], record["metadata_hash"]))
             if old.get(key) == record["fingerprint"]:
-                connection.execute("UPDATE results SET generation=?,metadata_sha256=? WHERE reference=?",
-                                   (generation, record["metadata_sha256"], key))
+                connection.execute("UPDATE results SET generation=?,metadata_hash=? WHERE reference=?",
+                                   (generation, record["metadata_hash"], key))
             else:
                 connection.execute("DELETE FROM results WHERE reference=?", (key,))
             connection.execute("DELETE FROM discovery_errors WHERE reference=?", (key,))
@@ -719,7 +733,7 @@ class Catalog:
         if old is not None and old[0] == payload:
             return False
         connection.execute("INSERT INTO results VALUES(?,?,?,?,?,?,?) ON CONFLICT(reference) DO UPDATE SET "
-                           "generation=excluded.generation,metadata_sha256=excluded.metadata_sha256,payload=excluded.payload,"
+                           "generation=excluded.generation,metadata_hash=excluded.metadata_hash,payload=excluded.payload,"
                            "fingerprint=excluded.fingerprint,status_ok=excluded.status_ok,timestamp=excluded.timestamp",
                            (key, generation, metadata, payload, _projection(value.get("fingerprint")),
                             value.get("status_ok"), value.get("timestamp")))
@@ -757,7 +771,7 @@ class Catalog:
             for source, entry in sources.items():
                 self._source(connection, source, entry, 1)
             for reference, value in results.items():
-                row = connection.execute("SELECT metadata_sha256 FROM records WHERE reference=?",
+                row = connection.execute("SELECT metadata_hash FROM records WHERE reference=?",
                                          (_key(self._reference(reference)),)).fetchone()
                 if row is not None:
                     self._result(connection, reference, value, 1, row[0])
@@ -886,7 +900,7 @@ class Catalog:
                             if (old is not None and saved is not None and
                                     record.get("check") == old.get("check") and
                                     record["fingerprint"] == saved["fingerprint"] and
-                                    record["metadata_sha256"] == saved["metadata_sha256"]):
+                                    record["metadata_hash"] == saved["metadata_hash"]):
                                 record["check"] = copy.deepcopy(saved.get("check"))
                     if generation is None:
                         history = connection.execute("SELECT generation FROM source_generations WHERE source=?",
@@ -912,7 +926,7 @@ class Catalog:
         token is the mapping captured by [token()](catalog.py) at the start of the
         check. current_fingerprint is the caller's checking-input digest, or None
         when unavailable; it must equal the result fingerprint. A known digest must
-        be 64 lowercase hexadecimal characters. A Boolean overall status and an
+        be 128 lowercase hexadecimal characters. A Boolean overall status and an
         actual accepted overall timestamp are required. Invalid evidence or identity
         raises CatalogError before publication.
 
@@ -944,15 +958,15 @@ class Catalog:
             with self._connection(writable=True) as connection:
                 connection.execute("BEGIN IMMEDIATE")
                 row = connection.execute(
-                    "SELECT r.source,r.fingerprint,r.metadata_sha256,s.payload,s.generation FROM records r "
+                    "SELECT r.source,r.fingerprint,r.metadata_hash,s.payload,s.generation FROM records r "
                     "JOIN sources s ON s.source=r.source WHERE r.reference=?", (_key(reference),)).fetchone()
                 actual = ({"source": _name(row["source"]), "generation": row["generation"],
-                           "metadata_sha256": row["metadata_sha256"], "fingerprint": row["fingerprint"]}
+                           "metadata_hash": row["metadata_hash"], "fingerprint": row["fingerprint"]}
                           if row is not None else None)
                 if actual != token or row is None:
                     raise ConflictError("Checked occurrence was replaced or removed: " + reference)
-                metadata = hashlib.sha256((self.root / reference).read_bytes()).hexdigest()
-                if metadata != row["metadata_sha256"]:
+                metadata = hashlib.sha512((self.root / reference).read_bytes()).hexdigest()
+                if metadata != row["metadata_hash"]:
                     raise ConflictError("Checked metadata changed: " + reference)
                 if expected_result is not None:
                     saved = connection.execute("SELECT payload FROM results WHERE reference=?",

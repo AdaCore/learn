@@ -1,6 +1,8 @@
 {
     "text_hash": "fixture-text-digest",
     "text_hash_short": "fixture-short-digest",
+    "accumulated_text_hash": "fixture-complete-input-digest",
+    "accumulated_text_hash_short": "fixture-complete-short-digest",
     "timestamp": 1000.0,
     "status_ok": true,
     "fingerprint": "fixture-effective-inputs",

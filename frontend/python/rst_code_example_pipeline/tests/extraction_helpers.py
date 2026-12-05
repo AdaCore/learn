@@ -112,11 +112,11 @@ def assert_only_successful_contributions_cached(build, published):
         for path in (build / EXTRACTION_CACHE_DIRECTORY).glob("*.json")
     ]
     expected_text_digests = {
-        hashlib.sha256(block.text.encode()).hexdigest() for _, block in published
+        hashlib.sha512(block.text.encode()).hexdigest() for _, block in published
     }
 
     assert len(cached) == len(expected_text_digests) == 2
-    assert {entry["inputs"]["text_sha256"] for entry in cached} == expected_text_digests
+    assert {entry["inputs"]["text_hash"] for entry in cached} == expected_text_digests
 
 
 def assert_client_runs(build, manifest=None):

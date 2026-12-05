@@ -13,8 +13,7 @@ Covers:
   suppressing nothing anywhere, satisfies those on its own.  The run button, the
   syntax-only class and the two no-check classes are deliberately not paired
   with any language, and are pinned as such
-- text_hash / text_hash_short: deterministic, distinct per text, usable as a
-  directory name
+- text_hash / text_hash_short: exact SHA-512 and MD5 of each block's own text
 - CodeBlock.to_json_file() + from_json_file() round-trip
 - CodeBlock.from_json_file() on a record that is present but cannot be turned
   into a block: read back as no block, and reported with the file name and the
@@ -757,18 +756,12 @@ class TestCodeBlockDerivedFields:
         b = self._make_block([])
         assert b.prove_it is False
 
-    # The two hashes are tested for the properties the rest of the package
-    # relies on, not against a fixed digest: the short hash names a block's
-    # project directory and the long one keys its check cache, so nothing
-    # outside this package requires any particular algorithm, and a pinned
-    # digest would freeze one for no benefit.
-
     # Hash the given text in a fresh interpreter, in a block whose every other
     # field differs from the one the test builds in process.  Two things have
     # to be true at once and neither alone is enough: the hash must survive a
     # process boundary -- one that folds in a value drawn per process is
-    # perfectly stable within a single run, and still moves the project
-    # directory and orphans the cached check result on the next one -- and it
+    # perfectly stable within a single run but misidentifies the same text
+    # on the next one -- and it
     # must be a function of the block text alone, or moving a block to another
     # file, or editing the line above it, has the same effect.
     _HASH_PROBE = textwrap.dedent(
@@ -797,9 +790,7 @@ class TestCodeBlockDerivedFields:
     )
 
     def test_text_hashes_are_deterministic_across_runs(self):
-        """The same block text must hash the same way on every run and in every
-        block that carries it, or a block's project directory moves and its
-        cached check result is never found again."""
+        """The same local text has the same hashes across runs and metadata."""
         b = self._make_block([])
         output = subprocess.check_output(
             [sys.executable, "-c", self._HASH_PROBE, b.text], text=True)
@@ -808,18 +799,14 @@ class TestCodeBlockDerivedFields:
         assert fresh_hash_short == b.text_hash_short
 
     def test_text_hashes_distinguish_different_text(self):
-        """Two blocks with different text must hash differently, or one
-        block's extracted project overwrites the other's and one of the two
-        is silently never checked."""
+        """Changing a block's own text changes both of its local digests."""
         b1 = self._make_block([], text="procedure P is null;")
         b2 = self._make_block([], text="procedure Q is null;")
         assert b1.text_hash != b2.text_hash
         assert b1.text_hash_short != b2.text_hash_short
 
-    def test_text_hashes_are_usable_as_directory_names(self):
-        """The short hash is used verbatim as a directory name, so both
-        hashes must be non-empty lowercase hexadecimal with nothing in them
-        that a path would have to escape."""
+    def test_text_hashes_are_lowercase_hexadecimal(self):
+        """Both local digests use their standard lowercase hexadecimal form."""
         b = self._make_block([])
         assert re.fullmatch(r"[0-9a-f]+", b.text_hash)
         assert re.fullmatch(r"[0-9a-f]+", b.text_hash_short)

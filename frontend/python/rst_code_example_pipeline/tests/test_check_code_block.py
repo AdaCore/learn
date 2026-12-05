@@ -129,7 +129,7 @@ def _reported(block, captured) -> list[str]:
     reads as the explanation.
     """
     prefix = "at {}:{} (code block hash: {}): ".format(
-        block.rst_file, block.line_start, block.text_hash_short)
+        block.rst_file, block.line_start, block.accumulated_text_hash_short)
     return [line.split(prefix, 1)[1]
             for line in captured.out.splitlines() if prefix in line]
 
@@ -594,7 +594,7 @@ class TestCheckBlockNoButtons:
         expected = (
             "at {}:{} (code block hash: {}): "
             "Expected at least 'no_button' indicator, got none!".format(
-                block.rst_file, block.line_start, block.text_hash_short))
+                block.rst_file, block.line_start, block.accumulated_text_hash_short))
         assert expected in captured.out
 
 
@@ -1144,7 +1144,7 @@ class TestCheckBlockVerbose:
         expected = (
             "Code block at {}:{} (code block hash: {}) "
             "already checked. Skipping...".format(
-                block.rst_file, block.line_start, block.text_hash_short
+                block.rst_file, block.line_start, block.accumulated_text_hash_short
             )
         )
 
@@ -1186,7 +1186,7 @@ class TestCheckBlockVerbose:
 
         out = capsys.readouterr().out
         assert "Checking code block at {}:{} (code block hash: {})".format(
-            block.rst_file, block.line_start, block.text_hash_short) in out
+            block.rst_file, block.line_start, block.accumulated_text_hash_short) in out
         assert "SUCCESS" in out
         assert not re.search(
             r"^{}:\d+:\d+: ".format(re.escape(block.rst_file)), out, re.M), \

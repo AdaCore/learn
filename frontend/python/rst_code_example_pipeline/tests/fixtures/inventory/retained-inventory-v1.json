@@ -1,6 +1,6 @@
 {
     "__SOURCE__": {
-        "sha256": null,
+        "source_hash": null,
         "complete": false,
         "records": {},
         "projects": {},
@@ -11,7 +11,8 @@
                     "project": "Example",
                     "line_start": 4,
                     "line_end": 10,
-                    "occurrence_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    "accumulated_text_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "accumulated_text_hash_short": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 }
             }
         }

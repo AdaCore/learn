@@ -3,7 +3,7 @@
     "text_hash_short": "fixture short hash",
     "status_ok": true,
     "timestamp": 123.5,
-    "fingerprint": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "fingerprint": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
     "checks": {
         "SYNTAX": {
             "status_ok": true,

@@ -48,6 +48,8 @@ def _evidence(block, status=True, timestamp=123.5) -> dict[str, Any]:
     value.update(
         text_hash=block.text_hash,
         text_hash_short=block.text_hash_short,
+        accumulated_text_hash=block.accumulated_text_hash,
+        accumulated_text_hash_short=block.accumulated_text_hash_short,
         status_ok=status,
         timestamp=timestamp,
     )
@@ -119,7 +121,7 @@ def _initialize_raw_evidence(tmp_path, mode, field=None, value=None, omitted=Fal
     record = store.record(reference, str(source))
     sources = {
         str(source): {
-            "sha256": inventory.digest(source.read_bytes()),
+            "source_hash": inventory.digest(source.read_bytes()),
             "complete": True,
             "records": {reference: record},
             "projects": inventory.project_fingerprints({reference: record}),

@@ -126,14 +126,22 @@ class BlockCheck(object):
                  status_ok: bool | None = None,
                  checks: dict[str, CodeCheck | dict[str, Any]] | None = None,
                  fingerprint: str | None = None,
-                 completed_checks: list[str] | None = None) -> None:
+                 completed_checks: list[str] | None = None,
+                 accumulated_text_hash: str | None = None,
+                 accumulated_text_hash_short: str | None = None) -> None:
         """Create an overall result and restore any supplied phase dictionaries.
 
         Args:
-            text_hash (str): The block's full text digest, as recorded by
+            text_hash (str): The block's local SHA-512 text digest, as recorded by
                 [CodeBlock](blocks.py).
-            text_hash_short (str): The block-text digest used in its extracted
-                directory name.
+            text_hash_short (str): Full local MD5 of the same block text.
+            accumulated_text_hash (str, optional): SHA-512 of the complete
+                example's named files and settings, copied from CodeBlock.
+                None means that the result supplies no accumulated digest.
+            accumulated_text_hash_short (str, optional): Complete-example MD5
+                reference copied from CodeBlock. This value names the extracted
+                directory; the local text_hash_short does not. Missing values
+                remain None when loading older standalone results.
             timestamp (float, optional): Result time in seconds since the Unix
                 epoch, as returned by
                 [time.time()](https://docs.python.org/3/library/time.html#time.time).
@@ -153,6 +161,8 @@ class BlockCheck(object):
 
         self.text_hash: str = text_hash
         self.text_hash_short: str = text_hash_short
+        self.accumulated_text_hash: str | None = accumulated_text_hash
+        self.accumulated_text_hash_short: str | None = accumulated_text_hash_short
         self.timestamp: float = timestamp if timestamp is not None else time.time()
         self.status_ok: bool | None = status_ok
         self.fingerprint = fingerprint

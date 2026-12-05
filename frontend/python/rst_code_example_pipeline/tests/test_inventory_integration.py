@@ -320,9 +320,9 @@ class TestPersistentSourceLifetime:
             current = _entry(build, source)
 
             assert (
-                current["sha256"]
-                == hashlib.sha256(source.read_bytes()).hexdigest()
-                != first["sha256"]
+                current["source_hash"]
+                == hashlib.sha512(source.read_bytes()).hexdigest()
+                != first["source_hash"]
             )
             assert (
                 current["records"][reference]["fingerprint"]
@@ -332,7 +332,7 @@ class TestPersistentSourceLifetime:
                 current["records"][reference]["check"]
                 == first["records"][reference]["check"]
             )
-            assert _records(build)[0][1].occurrence_id == block.occurrence_id
+            assert _records(build)[0][1].text_hash_short == block.text_hash_short
 
             checked = _run(
                 "check-code", "--build-dir", build, "--verbose", cwd=tmp_path
@@ -435,8 +435,16 @@ class TestPersistentSourceLifetime:
         )
 
         assert _entry(build, source)["complete"] is False
-        assert len(_entry(build, source)["records"]) == 1
-        assert _bytes(records[0][0].parent) == untouched
+        verified = _entry(build, source)["records"]
+        assert set(verified) == {path.relative_to(build).as_posix() for path, _ in records}
+        refreshed = _bytes(records[0][0].parent)
+        metadata_path = records[0][0]
+        metadata = json.loads(refreshed.pop(metadata_path))
+        original_metadata = json.loads(untouched[metadata_path])
+        assert metadata["line_start"] == original_metadata["line_start"] + 2
+        assert metadata["line_end"] == original_metadata["line_end"] + 2
+        assert refreshed == {name: value for name, value in untouched.items()
+                             if name != metadata_path}
         assert (
             _run(
                 "check-code", "--extracted_projects", selection, cwd=tmp_path
@@ -769,7 +777,7 @@ class TestInventoryFailureVisibility:
         current = _entry(build, source)
 
         assert current["complete"] is False
-        assert current["sha256"] is None
+        assert current["source_hash"] is None
         assert current["records"] == {}
 
     @pytest.mark.parametrize("shape", ["missing", "directory", "unreadable"])
@@ -1018,7 +1026,7 @@ class TestRetainedOwnershipLifetime:
 
             current = _entry(build, source)
 
-            assert current["sha256"] is None
+            assert current["source_hash"] is None
             assert current["complete"] is False
             assert current["records"] == {}
             assert current["projects"] == {}
@@ -1033,7 +1041,8 @@ class TestRetainedOwnershipLifetime:
                 "project",
                 "line_start",
                 "line_end",
-                "occurrence_id",
+                "accumulated_text_hash",
+                "accumulated_text_hash_short",
             }
             assert _bytes(obsolete.parent) == original_bytes
 
@@ -1066,7 +1075,7 @@ class TestRetainedOwnershipLifetime:
         assert _entry(build, other) == unrelated_entry
 
     @pytest.mark.parametrize("recovery", ["empty", "renamed"])
-    def test_changed_byte_partials_and_failure_preserve_cleanup_without_stale_current_rows(
+    def test_partial_project_renames_remove_absent_outputs_and_preserve_failed_read_cleanup(
         self, tmp_path, recovery
     ):
         source, other, build, selection, obsolete, unrelated = self._checked_obsolete(
@@ -1088,16 +1097,22 @@ class TestRetainedOwnershipLifetime:
             assert current["complete"] is False
             assert set(current["projects"]) == {project}
             assert len(current["records"]) == 1
-            assert {p.relative_to(build).as_posix() for p in prior_paths} <= set(
-                current["retained_records"]
-            )
+            assert all(not path.parent.exists() for path in prior_paths)
+            assert "retained_records" not in current
 
             selected = json.loads(selection.read_text())
 
             assert set(selected["projects"]) == {project}
-            assert selected["sources"][str(source)]["records"] == current["records"]
+            public_records = copy.deepcopy(current["records"])
+            for record in public_records.values():
+                assert "source_index" not in record
+                assert "occurrence_id" not in record["block"]
+            assert selected["sources"][str(source)]["records"] == public_records
+            assert all(
+                "source_index" not in record for record in current["records"].values()
+            )
             assert "retained_records" not in selected["sources"][str(source)]
-            assert _bytes(obsolete.parent) == original_bytes
+            assert not obsolete.parent.exists()
             assert (
                 _run(
                     "check-code", "--extracted_projects", selection, cwd=tmp_path
@@ -1111,12 +1126,16 @@ class TestRetainedOwnershipLifetime:
                 if block.project == project
             )
             prior_paths.add(new_path)
-            # The same partial bytes cannot promote ownership-only rows to current evidence.
+            checked_bytes = _bytes(new_path.parent)
+            checked_row = copy.deepcopy(_entry(build, source)["records"][new_path.relative_to(build).as_posix()])
+            # Verified current examples retain their rows and actual results.
             _extract_cli(
                 source, build, selection, "--code-block-at", prefix.count("\n") + 2
             )
 
             assert set(_entry(build, source)["projects"]) == {project}
+            assert _entry(build, source)["records"][new_path.relative_to(build).as_posix()] == checked_row
+            assert _bytes(new_path.parent) == checked_bytes
 
             if number == 0:
                 source.chmod(0)
@@ -1130,8 +1149,9 @@ class TestRetainedOwnershipLifetime:
                 assert failed.returncode == 1
                 assert _entry(build, source)["records"] == {}
                 assert set(_entry(build, source)["retained_records"]) == {
-                    path.relative_to(build).as_posix() for path in prior_paths
+                    new_path.relative_to(build).as_posix()
                 }
+                assert _bytes(new_path.parent) == checked_bytes
 
         source.write_text(
             "No supported blocks.\n" if recovery == "empty" else _program("Recovered")
@@ -1300,7 +1320,7 @@ class TestInstalledAliasedSelections:
         selected["records"][str(source)].append(alias)
         entry = selected["sources"][str(source)]
         entry["records"][alias] = copy.deepcopy(entry["records"][reference])
-        entry["records"][alias]["metadata_sha256"] = "0" * 64
+        entry["records"][alias]["metadata_hash"] = "0" * 128
         entry["projects"] = inventory.project_fingerprints(entry["records"])
         selection.write_text(json.dumps(selected))
         before = selection.read_bytes()

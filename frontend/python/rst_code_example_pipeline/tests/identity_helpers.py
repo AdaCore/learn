@@ -9,7 +9,8 @@ import json
 import hashlib
 from typing import Any
 
-from rst_code_example_pipeline import blocks, constants, extract_projects
+from rst_code_example_pipeline import blocks, constants, extract_projects, identities
+from rst_code_example_pipeline.chop import manual_chop
 
 from .process_helpers import run_process
 
@@ -56,6 +57,16 @@ def block(source, **changes):
 
 def write_record(directory, code_block):
     directory.mkdir(parents=True, exist_ok=True)
+    sources = manual_chop(code_block.text.splitlines())
+    for source in sources:
+        (directory / source.basename).write_text(source.content)
+    if not code_block.source_files:
+        code_block.source_files = [source.basename for source in sources]
+    code_block.accumulated_text_hash = hashlib.sha512(
+        identities.example_bytes(directory, code_block, code_block.source_files)
+    ).hexdigest()
+    if code_block.accumulated_text_hash_short is None:
+        code_block.accumulated_text_hash_short = "a" * 32
     path = directory / constants.BLOCK_INFO_FILENAME
     code_block.to_json_file(str(path))
     return path
@@ -260,7 +271,7 @@ def legacy_prefix_export(source, build, selected_index):
     legacy = blocks.CodeBlock.from_json_file(str(path))
 
     assert legacy is not None
-    assert legacy.occurrence_id is None
+    assert "occurrence_id" not in vars(legacy)
     assert legacy.effective_sources is None
     assert (prefix / RUN_LOG_NAME).is_file()
     return path, legacy, parsed

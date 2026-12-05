@@ -11,9 +11,9 @@ a block_info.json record describing its requested checks. The function
 generates project files for requested builds and Ada proofs.
 
 The command can write a JSON selection of its emitted record paths for
-check-code. Targeted extraction still collects earlier sources needed by the
-selected block. If an occurrence fails during this call, the function attempts
-to remove its saved output.
+check-code. Targeted extraction prepares the full selected project to determine
+its current complete-example MD5s before emitting selected examples. Earlier
+MD5s absent from that set are obsolete, regardless of edits or block insertions.
 
 The function reports handled extraction and declaration errors and attempts
 later blocks. The command also attempts later input files after handled input
@@ -54,7 +54,10 @@ in scope.
 
 from __future__ import annotations
 
+import hashlib
+import copy
 import os
+import re
 import shutil
 import json
 from collections.abc import Iterator
@@ -68,6 +71,7 @@ from .resource import Resource
 from . import blocks
 from . import constants
 from . import extraction_cache
+from . import execution
 from . import fmt_utils
 from . import identities
 from . import incremental
@@ -432,7 +436,8 @@ class ProjectsList(object):
 @contextmanager
 def _source_transaction(block: blocks.CodeBlock, project_dir: Path,
                         current_sources: set[str],
-                        source_cache: extraction_cache.SourceCache) -> Iterator[tuple[list[Resource], dict[str, str]]]:
+                        source_cache: extraction_cache.SourceCache,
+                        publish_cache: bool = True) -> Iterator[tuple[list[Resource], dict[str, str]]]:
     """Prepare cumulative sources while the caller saves one occurrence.
 
     Use this [context
@@ -459,6 +464,8 @@ def _source_transaction(block: blocks.CodeBlock, project_dir: Path,
             this helper obtains a temporary [tool environment](toolchain_setup.py)
             and passes it to cache-input probing and gnatchop. Manual splitting
             needs no tool environment.
+        publish_cache (bool): Save fresh split contents after successful writes.
+            False permits a validation pass to read the cache without changing it.
 
     Yields:
         tuple[list[Resource], dict[str, str]]: A list of this block's [Resource objects](resource.py),
@@ -478,8 +485,8 @@ def _source_transaction(block: blocks.CodeBlock, project_dir: Path,
         directory cleanup after installation can fail without restoring latest.
         Other splitting, copying, writing, and hashing errors also propagate.
         The helper records the contribution's input information in
-        block.extraction. After the with body succeeds, it asks source_cache
-        to save fresh contents. Handled cache-save errors produce warnings.
+        block.extraction. After the with body succeeds, publish_cache=True
+        asks source_cache to save fresh contents. Handled cache-save errors produce warnings.
         Saving precedes temporary-directory cleanup and final selection
         writing; those later failures do not undo a cache record already saved.
         The helper does not change the working directory or restore emitted
@@ -521,7 +528,8 @@ def _source_transaction(block: blocks.CodeBlock, project_dir: Path,
                 shutil.rmtree(latest)
             shutil.copytree(stage, latest)
             yield source_files, snapshot
-            source_cache.publish(contribution)
+            if publish_cache:
+                source_cache.publish(contribution)
         except BaseException:
             if latest.exists():
                 shutil.rmtree(latest)
@@ -530,76 +538,185 @@ def _source_transaction(block: blocks.CodeBlock, project_dir: Path,
             raise
 
 
-def _remove_occurrence(project_dir: Path, block: blocks.CodeBlock,
-                       build_dir: str) -> None:
-    """Remove saved directories belonging to this failed occurrence.
+@contextmanager
+def _complete_example(block: blocks.CodeBlock, project_dir: Path,
+                      current_sources: set[str],
+                      source_cache: extraction_cache.SourceCache,
+                      publish_cache: bool = True) -> Iterator[tuple[list[Resource], Path, set[str], bytes]]:
+    """Prepare complete input files and their canonical bytes for one block.
 
-    Args:
-        project_dir (Path): Project directory whose immediate children are
-            inspected. The latest directory is skipped.
-        block (blocks.CodeBlock): Failed [block description](blocks.py) with
-            its normalized absolute source path, project, and occurrence ID.
-        build_dir (str): Root used to resolve relative source paths in older
-            saved block records.
+    Use this context manager inside an existing project_dir. It validates the
+    requested operations, accumulates sources through [_source_transaction()](extract_projects.py),
+    and generates the requested project/configuration files in a temporary
+    candidate directory. It sets block's file descriptions and accumulated
+    SHA-512 and MD5 digests. The block's local text digests stay unchanged.
+    current_sources names preceding successful contributions and is not changed.
+    source_cache supplies split contents; publish_cache=False suppresses cache writes.
 
-    Returns:
-        None: Matching directories are removed, or their symbolic links are
-        unlinked. A saved record must match the source path and project, plus
-        the occurrence ID. For an older record without an ID, source path and
-        project must still match, and line_start and line_end must equal the
-        failed block's values. Other records are left in place.
-
-    Note:
-        Missing records and records that cannot be associated with this block
-        are skipped. Metadata-reading, path-resolution, and removal errors can
-        propagate; this function does not restore a directory already removed.
+    The yielded tuple contains this block's [Resource objects](resource.py), the temporary
+    complete-file directory, its filenames, and [canonical input bytes](identities.py).
+    The directory exists only inside the with statement. No public example metadata
+    or directory is published. Successful exit retains latest accumulated sources;
+    errors during preparation or the with body trigger the restoration attempted by
+    [_source_transaction()](extract_projects.py). Restoration or later temporary-directory
+    cleanup can fail and leave changed sources. The caller's working directory is
+    restored on every exit.
+    Validation, splitting, file, and encoding errors propagate.
     """
-    for directory in project_dir.iterdir():
-        if not directory.is_dir() or directory.name == "latest":
+    caller_directory = os.getcwd()
+    try:
+        if not block.no_check and not block.syntax_only:
+            if block.prove_it and block.language != "ada":
+                raise ValueError("Wrong language selected for prove button")
+            if not block.buttons:
+                raise ValueError("Expected at least 'no_button' indicator, got none!")
+        with _source_transaction(block, project_dir, current_sources, source_cache,
+                                 publish_cache=publish_cache) as (source_files, snapshot):
+            block.source_files = [source.basename for source in source_files]
+            block.effective_sources = snapshot
+            with tempfile.TemporaryDirectory(prefix=".example-", dir=project_dir) as temporary:
+                candidate = Path(temporary)
+                for filename in sorted(snapshot):
+                    shutil.copy2(project_dir / "latest" / filename, candidate / filename)
+                os.chdir(candidate)
+                if not block.no_check and not block.syntax_only:
+                    if block.run_it:
+                        block.project_main_file = (block.main_file if block.main_file
+                                                   is not None else block.source_files[-1])
+                    if block.compile_it:
+                        block.project_filename = write_project_file(
+                            block.project_main_file, block.compiler_switches,
+                            spark_mode=False)
+                    if block.prove_it:
+                        block.spark_project_filename = write_project_file(
+                            block.project_main_file, block.compiler_switches,
+                            spark_mode=True)
+                names = {p.name for p in candidate.iterdir() if p.is_file()}
+                encoded = identities.example_bytes(candidate, block, names)
+                block.accumulated_text_hash = hashlib.sha512(encoded).hexdigest()
+                block.accumulated_text_hash_short = hashlib.md5(encoded).hexdigest()
+                yield source_files, candidate, names, encoded
+                os.chdir(caller_directory)
+    finally:
+        os.chdir(caller_directory)
+
+
+def _current_examples(project_blocks: list[tuple[int, blocks.CodeBlock]],
+                      project_dir: Path,
+                      source_cache: extraction_cache.SourceCache
+                      ) -> tuple[dict[str, tuple[blocks.CodeBlock, bytes]], list[str]]:
+    """Prepare a selected project's complete MD5 set without publishing output.
+
+    Every current block contributes its accumulated files, including blocks before
+    and after the selection. Copies of the parsed models and private temporary
+    files keep validation separate from saved examples and the public latest
+    directory. The split cache can be read but no entries are published.
+
+    The returned pair contains a mapping of public MD5s to prepared blocks and
+    canonical input bytes, and a list of errors. Errors name failed source locations or both locations
+    of duplicate/colliding examples. Any error makes the whole set unsuitable for
+    reconciliation; the caller must preserve the project's earlier output.
+    Temporary-directory creation and cleanup errors propagate.
+    """
+    examples: dict[str, tuple[blocks.CodeBlock, bytes]] = {}
+    errors: list[str] = []
+    with tempfile.TemporaryDirectory(prefix=".validate-", dir=project_dir) as temporary:
+        current_sources: set[str] = set()
+        for _, original in project_blocks:
+            block = copy.deepcopy(original)
+            try:
+                with _complete_example(block, Path(temporary), current_sources,
+                                       source_cache, publish_cache=False) as expanded:
+                    source_files, _, _, encoded = expanded
+                current_sources.update(source.basename for source in source_files)
+                assert block.accumulated_text_hash_short is not None
+                earlier = examples.get(block.accumulated_text_hash_short)
+                if earlier is not None:
+                    previous, other_bytes = earlier
+                    kind = "Duplicate complete example" if other_bytes == encoded else "MD5 collision"
+                    errors.append(f"{kind} in project {block.project}: "
+                                  f"{previous.rst_file}:{previous.line_start} and "
+                                  f"{block.rst_file}:{block.line_start} ({block.accumulated_text_hash_short})")
+                else:
+                    examples[block.accumulated_text_hash_short] = (block, encoded)
+            except Exception as error:
+                errors.append(f"{block.rst_file}:{block.line_start}: {error}")
+    return examples, errors
+
+
+def _refresh_unselected(project_dir: Path,
+                        examples: dict[str, tuple[blocks.CodeBlock, bytes]]) -> list[Path]:
+    """Refresh locations for intact current examples without emitting new ones.
+
+    examples comes from a successful [_current_examples()](extract_projects.py)
+    evaluation. Only an existing directory whose metadata names the same source,
+    project, and both accumulated digests and whose canonical files/settings
+    match is updated. Source
+    files, generated configuration, and checking logs are left in place. Missing,
+    unreadable, or changed examples are skipped. Metadata writing errors propagate.
+    The returned metadata paths identify existing current examples so the
+    catalog can retain compatible saved checking results. No earlier
+    and current source positions are matched to each other.
+    """
+    verified: list[Path] = []
+    for public_md5, (block, encoded) in examples.items():
+        if block.active:
             continue
-        record = blocks.CodeBlock.from_json_file(
-            str(directory / constants.BLOCK_INFO_FILENAME))
-        if (record is None or record.project != block.project or
-                not isinstance(record.rst_file, str) or
-                identities.source_path(str(Path(build_dir) / record.rst_file)) !=
-                block.rst_file):
+        directory = project_dir / public_md5
+        if directory.is_symlink() or not directory.is_dir():
             continue
-        if (record.occurrence_id == block.occurrence_id or
-                (record.occurrence_id is None and
-                 record.line_start == block.line_start and
-                 record.line_end == block.line_end)):
-            if directory.is_symlink():
-                directory.unlink()
-            else:
-                shutil.rmtree(directory)
+        try:
+            saved = blocks.CodeBlock.from_json_file(str(directory / constants.BLOCK_INFO_FILENAME))
+            if (saved is None or saved.project != block.project or
+                    not isinstance(saved.rst_file, str) or
+                    identities.source_path(saved.rst_file) != block.rst_file or
+                    saved.accumulated_text_hash != block.accumulated_text_hash or
+                    saved.accumulated_text_hash_short != public_md5):
+                continue
+            if identities.saved_example_bytes(directory, saved) != encoded:
+                continue
+        except (OSError, ValueError, TypeError):
+            continue
+        block.active = saved.active
+        metadata = directory / constants.BLOCK_INFO_FILENAME
+        block.to_json_file(str(metadata))
+        verified.append(metadata)
+    return verified
 
 
 def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None) -> bool:
     """Extract one document's code examples below the current working directory.
 
+    The function holds [execution.extract_build()](execution.py) while loading
+    source ownership, changing files, and saving the catalog and selection, so
+    concurrent extractors cannot claim the same destination.
+
     Source files accumulate separately for each project in this document. Each
     active block gets its own copy of the sources available through that point,
-    plus a block_info.json description. The extractor keeps blocks with
-    identical text as separate occurrences. The function replaces changed or
-    damaged source copies; unchanged source directories retain their earlier
-    checking data.
+    plus a block_info.json description. The public MD5 covers the complete
+    named files and requested operations, including generated project files.
+    Identical displayed text can therefore have distinct references when its
+    earlier dependencies differ. Distinct source blocks producing the same
+    complete example within a project cause an error naming both locations.
+    Reprocessing the same source block is allowed. The function replaces
+    damaged file copies; intact directories retain their earlier checking data.
 
     If the module's code_block_at setting selects one block, the function still
-    processes preceding blocks of that project to collect its sources. It emits
-    only active blocks and leaves other stored occurrences in place. If a
-    preceding block fails during this call, the function still removes saved
-    occurrence directories whose block records match that failed block's
-    normalized source path, project, and occurrence ID. For an older record
-    without an ID, the source path and project must match, together with the
-    exact line range. During full extraction, the function removes obsolete
-    output for this source in the projects it processes before saving its
-    [inventory.Inventory](inventory.py) entry. Inventory then reconciles
-    earlier paths across that source's projects. The latter step includes
-    removed or renamed projects and documents with no supported code blocks. It
-    verifies an obsolete record's saved source, project, and occurrence ID
-    against the earlier inventory entry; older records without an ID also
-    require the same line range. Output identifying another occurrence is
-    preserved.
+    prepares every block in that project privately before publication. Failure
+    or a duplicate rejects the project's update and preserves its earlier output.
+    A successful validation supplies the complete set of current MD5 paths;
+    only active blocks emit new directories. Existing intact unselected examples
+    retain their files and logs while their diagnostic locations are refreshed.
+    The catalog retains full checking results when [record_fingerprint()](inventory.py)
+    is unchanged; [cache.can_reuse()](cache.py) independently validates reuse.
+    Earlier paths absent from the current set are removed when the
+    [inventory](inventory.py) saves the update. This compares MD5 membership,
+    without associating earlier blocks with current source positions or bodies.
+    Projects outside the selection retain their earlier output, except projects
+    absent entirely from the current document. Full extraction also removes
+    obsolete output from this source before saving its inventory entry. Inventory
+    reconciles removed or renamed projects and sources with no supported blocks.
+    Unrelated source records remain in place.
 
     Args:
         rst_file (str): Document to read; a relative path is based on the
@@ -610,10 +727,10 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
             selection. Relative paths are interpreted from the build root.
 
     Returns:
-        bool: True if any attempted block, including a predecessor needed by
-        a selected block, failed extraction, declaration validation, or output
-        writing. False means no handled block failure occurred. Later blocks
-        are attempted after a handled failure.
+        bool: True if any attempted block failed extraction, declaration validation,
+        or output writing, or a targeted project's complete preparation failed.
+        False means no handled failure occurred. A full run attempts later blocks
+        after a handled failure; a targeted run skips projects whose preparation fails.
 
     Raises:
         SystemExit: If a block to be processed has no project name.
@@ -621,10 +738,12 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
     Note:
         After a block failure with successful recovery, its source changes
         are excluded and later blocks use the last successfully accumulated
-        sources. The failed occurrence emits no selected record. The function
-        removes any partially written occurrence directory and saved
-        directories that match the failed block as described above. Completed
-        earlier occurrences are not rolled back.
+        sources. The failed block emits no selected record. The function removes
+        its partially written directory. Successful earlier examples are not
+        rolled back. Full source reconciliation removes earlier MD5s that were
+        not emitted, while retaining destinations protected after a collision.
+        During full extraction, project cleanup warns and preserves an obsolete
+        example missing from the inventory if its saved contents cannot be verified.
 
         Blocks with no_check or syntax_only set skip the requirement for a
         nonempty buttons list and the restriction that proof requests use Ada.
@@ -636,9 +755,9 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
         handler propagate. Failed source restoration or temporary-directory
         cleanup can leave partially changed sources. The function restores the
         caller's working directory on normal return and when an exception
-        propagates. See the optional source-checkout [source-context
-        explanation](../../ARCHITECTURE.md#keeping-the-sources-for-each-occurrence)
-        for directory selection, use of older directories, and cleanup rules.
+        propagates. [example_bytes()](identities.py) describes complete inputs,
+        and [Inventory.replace_source()](inventory.py) describes catalog cleanup
+        using current example paths.
         The [staging
         explanation](../../ARCHITECTURE.md#handling-extraction-failures)
         describes the helpers' separate recovery responsibilities. The module's
@@ -679,17 +798,18 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
     """
 
     caller_directory = os.getcwd()
-    source_inventory = inventory.Inventory(caller_directory, source_names=[rst_file])
-    try:
-        return _analyze_file(rst_file, extracted_projects_list_file, source_inventory)
-    except (Exception, SystemExit):
+    with execution.extract_build(caller_directory):
+        source_inventory = inventory.Inventory(caller_directory, source_names=[rst_file])
         try:
-            source_inventory.invalidate_source(rst_file)
-        except (OSError, ValueError, TypeError) as error:
-            fmt_utils.error(rst_file, "Source inventory could not be invalidated: " + str(error))
-        raise
-    finally:
-        os.chdir(caller_directory)
+            return _analyze_file(rst_file, extracted_projects_list_file, source_inventory)
+        except (Exception, SystemExit):
+            try:
+                source_inventory.invalidate_source(rst_file)
+            except (OSError, ValueError, TypeError) as error:
+                fmt_utils.error(rst_file, "Source inventory could not be invalidated: " + str(error))
+            raise
+        finally:
+            os.chdir(caller_directory)
 
 
 def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
@@ -704,11 +824,12 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
     root, scoped to this source. This helper uses it to reconcile and save this
     source's records without loading unrelated catalog source payloads.
 
-    The helper returns True if an attempted block fails and its per-block handler
-    completes; otherwise it returns False. After a handled failure, the helper
-    attempts later blocks using the source files accumulated by preceding
-    successfully extracted blocks. Only completed active occurrences enter the
-    emitted record list. It saves the source's byte digest and full/partial
+    The helper returns True after a handled block failure or a targeted-project
+    preparation error; otherwise it returns False. Full extraction attempts later
+    blocks after a handled failure, using preceding successful source contributions.
+    Targeted extraction skips projects whose preparation fails. Only completed
+    active examples enter the emitted selection; verified existing unselected
+    examples also enter the catalog update. It saves the source's byte digest and full/partial
     completion state after processing blocks, before enriching and writing an
     optional selection. Earlier successful output is not rolled back after a later
     failure. Per-project cleanup also precedes the inventory transaction. The
@@ -770,6 +891,17 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
     work_dir = os.getcwd()
     source_cache = extraction_cache.SourceCache(work_dir, force=force_extraction)
     emitted_records: list[str] = []
+    verified_records: list[str] = []
+    current_references: set[str] = set()
+    preserved_records: set[str] = set()
+    previous = source_inventory.sources.get(rst_file, {})
+    owned_records = {**previous.get("retained_records", {}),
+                     **previous.get("records", {})}
+    if code_block_at:
+        current_projects = {b.project for _, b in code_blocks}
+        preserved_records.update(
+            reference for reference, row in owned_records.items()
+            if row["block"]["project"] in current_projects - selected_projects)
 
     for project in projects:
         if extr_prjs is not None:
@@ -791,17 +923,29 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
 
             return project_dir
 
-        project_dir = init_project_dir(project)
+        project_dir = get_project_dir(project)
+        os.makedirs(project_dir, exist_ok=True)
+        current_examples: dict[str, tuple[blocks.CodeBlock, bytes]] = {}
+        if code_block_at:
+            current_examples, preparation_errors = _current_examples(
+                projects[project], Path(work_dir) / project_dir, source_cache)
+            if preparation_errors:
+                analysis_error = True
+                for error in preparation_errors:
+                    fmt_utils.error(rst_file, error)
+                preserved_records.update(
+                    reference for reference, row in owned_records.items()
+                    if row["block"]["project"] == project)
+                continue
+            current_references.update(
+                (Path(project_dir) / public_md5 / constants.BLOCK_INFO_FILENAME).as_posix()
+                for public_md5 in current_examples)
+        init_project_dir(project)
         current_sources: set[str] = set()
         emitted_directories: set[Path] = set()
         preserved_directories: set[Path] = set()
         last_active = max(i for i, block in projects[project] if block.active)
-        first_occurrences: dict[str, int] = {}
-        prefix_counts: dict[str, int] = {}
-        for ordinal, candidate in projects[project]:
-            first_occurrences.setdefault(candidate.text_hash_short, ordinal)
-            prefix_counts[candidate.text_hash_short] = \
-                prefix_counts.get(candidate.text_hash_short, 0) + 1
+        seen_examples: dict[str, tuple[blocks.CodeBlock, bytes]] = {}
 
         if verbose:
             print(fmt_utils.header("Checking project {}".format(project)))
@@ -814,7 +958,6 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                 current_config.update(block)
                 continue
 
-            block.occurrence_id = identities.occurrence_id(block, i)
             loc = "at {}:{} (code block #{})".format(
                 rst_file, block.line_start, i)
             publishing_directory: Path | None = None
@@ -825,60 +968,80 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
             def print_warning(*warning_args):
                 fmt_utils.warning(*warning_args)
 
-            def prepare_project_block_dir(latest_project_dir):
-                """Prepare this occurrence's directory from the newly installed sources.
+            def prepare_project_block_dir(candidate: Path, names: set[str],
+                                          encoded: bytes) -> Path:
+                """Install complete files, preserving checks only for intact output.
 
-                The current directory must be the project directory. latest_project_dir
-                names its accumulated source directory; the enclosing scope supplies the
-                current block and source_names. Returns a pair: the chosen directory
-                name and its previously loaded block record. The record is None when
-                none was loaded.
-
-                The function replaces sources whose recorded or actual contents differ
-                from the current snapshot. It sets publishing_directory after accepting
-                the destination, so the caller can remove partial output on failure.
-                When a directory's saved occurrence ID belongs to another block, this
-                function adds the directory to preserved_directories so that later
-                cleanup leaves it in place. The function then raises ValueError.
-                Other file and record-loading errors propagate.
+                candidate contains the accumulated sources and generated configuration.
+                The full accumulated SHA-512 is compared with an existing record
+                before publication; the MD5 supplies the destination name.
+                A readable destination owned by another document is preserved and
+                reported as a duplicate or MD5 collision. For this document, unchanged
+                files retain checking output; damaged or changed files are replaced.
+                publishing_directory is set only after accepting the destination.
+                Copying errors propagate to the per-block recovery handler.
                 """
                 nonlocal publishing_directory
-                prefix = str(block.text_hash_short)
-                secondary = prefix + "-" + str(block.occurrence_id)
-                prefix_ref = blocks.CodeBlock.from_json_file(
-                    prefix + "/" + constants.BLOCK_INFO_FILENAME)
-                secondary_ref = blocks.CodeBlock.from_json_file(
-                    secondary + "/" + constants.BLOCK_INFO_FILENAME)
-                legacy_owner = (prefix_ref is not None and
-                                prefix_ref.occurrence_id is None and
-                                prefix_ref.project == block.project and
-                                isinstance(prefix_ref.rst_file, str) and
-                                identities.source_path(str(Path(work_dir) /
-                                                           prefix_ref.rst_file)) == rst_file and
-                                (prefix_counts[block.text_hash_short] == 1 or
-                                 (prefix_ref.line_start == block.line_start and
-                                  prefix_ref.line_end == block.line_end)))
-                if prefix_ref is not None and prefix_ref.occurrence_id == block.occurrence_id:
-                    project_block_dir, ref_block = prefix, prefix_ref
-                elif secondary_ref is not None and secondary_ref.occurrence_id == block.occurrence_id:
-                    project_block_dir, ref_block = secondary, secondary_ref
-                elif legacy_owner or (prefix_ref is None and
-                                      first_occurrences[block.text_hash_short] == i):
-                    project_block_dir, ref_block = prefix, prefix_ref
-                else:
-                    project_block_dir, ref_block = secondary, secondary_ref
-
-                directory = Path(project_block_dir)
+                assert block.accumulated_text_hash_short is not None
+                destination = directory / block.accumulated_text_hash_short
+                ref_block = blocks.CodeBlock.from_json_file(
+                    str(destination / constants.BLOCK_INFO_FILENAME))
+                reference = (destination / constants.BLOCK_INFO_FILENAME).relative_to(work_dir).as_posix()
+                saved = ({"source": rst_file, "record": owned_records[reference]}
+                         if reference in owned_records and "files" in owned_records[reference]
+                         else (source_inventory.catalog.records(references=[reference]).get(reference)
+                               if not destination.is_symlink() else None))
+                if (ref_block is None and saved is not None and saved["source"] != rst_file):
+                    preserved_directories.add(destination.resolve())
+                    old = saved["record"]["block"]
+                    raise ValueError(f"Example directory belongs to {saved['source']}:{old['line_start']}; "
+                                     f"cannot replace it from {rst_file}:{block.line_start}")
                 if (ref_block is not None and
-                        ref_block.occurrence_id not in (None, block.occurrence_id)):
-                    preserved_directories.add(directory.resolve())
-                    raise ValueError("Occurrence directory belongs to another record: " +
-                                     project_block_dir)
-                publishing_directory = Path.cwd() / directory
-                copy_sources = (ref_block is None or directory.is_symlink() or
+                        (ref_block.project != project or
+                         not isinstance(ref_block.rst_file, str) or
+                         identities.source_path(str(Path(work_dir) / ref_block.rst_file)) != rst_file)):
+                    preserved_directories.add(destination.resolve())
+                    try:
+                        old_names = set(ref_block.effective_sources or ref_block.source_files)
+                        old_names.update(p.name for p in destination.iterdir()
+                                         if p.is_file() and p.suffix in {".gpr", ".adc"})
+                        same = identities.example_bytes(destination, ref_block, old_names) == encoded
+                    except OSError:
+                        same = False
+                    kind = "Duplicate complete example" if same else "MD5 collision"
+                    raise ValueError(f"{kind} in project {project}: "
+                                     f"{ref_block.rst_file}:{ref_block.line_start} and "
+                                     f"{rst_file}:{block.line_start} ({block.accumulated_text_hash_short})")
+                expected = (blocks.CodeBlock(**saved["record"]["block"])
+                            if saved is not None else ref_block)
+                if (expected is not None and
+                        (expected.accumulated_text_hash != block.accumulated_text_hash or
+                         identities.example_settings(expected) != identities.example_settings(block) or
+                         (saved is not None and saved["record"]["files"] !=
+                          identities.source_snapshot(candidate, names)))):
+                    preserved_directories.add(destination.resolve())
+                    raise ValueError(f"MD5 collision in project {project}: "
+                                     f"{expected.rst_file}:{expected.line_start} and "
+                                     f"{rst_file}:{block.line_start} ({block.accumulated_text_hash_short})")
+                if ref_block is not None:
+                    try:
+                        old_names = set(ref_block.effective_sources or ref_block.source_files)
+                        old_names.update(p.name for p in destination.iterdir()
+                                         if p.is_file() and p.suffix in {".gpr", ".adc"})
+                        old_bytes = identities.example_bytes(destination, ref_block, old_names)
+                    except (OSError, ValueError):
+                        old_bytes = None
+                    if (old_bytes is not None and old_bytes != encoded and
+                            hashlib.md5(old_bytes).hexdigest() == block.accumulated_text_hash_short):
+                        preserved_directories.add(destination.resolve())
+                        raise ValueError(f"MD5 collision in project {project}: "
+                                         f"{ref_block.rst_file}:{ref_block.line_start} and "
+                                         f"{rst_file}:{block.line_start} ({block.accumulated_text_hash_short})")
+                publishing_directory = destination
+                copy_sources = (ref_block is None or destination.is_symlink() or
                                 ref_block.effective_sources != block.effective_sources)
-                if directory.exists() and ref_block is None:
-                    json_file = directory / constants.BLOCK_INFO_FILENAME
+                if destination.exists() and ref_block is None:
+                    json_file = destination / constants.BLOCK_INFO_FILENAME
                     if json_file.is_file():
                         print_warning(
                             loc,
@@ -890,69 +1053,50 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                     else:
                         print_error(loc, "Directory exists, but no JSON info file: removing it...\n")
                 if not copy_sources:
+                    assert ref_block is not None
                     try:
-                        actual = identities.source_snapshot(directory, source_names)
-                        generated = {constants.PROJECT_FILENAME,
-                                     constants.SPARK_PROJECT_FILENAME,
-                                     constants.PROJECT_PRAGMAS_FILENAME,
-                                     constants.SPARK_PROJECT_PRAGMAS_FILENAME}
-                        unexpected = {p.name for p in directory.iterdir()
+                        actual = identities.example_bytes(destination, ref_block, names)
+                        unexpected = {p.name for p in destination.iterdir()
                                       if p.is_file() and p.suffix in
                                       {".adb", ".ads", ".c", ".h", ".gpr", ".adc"}}
-                        copy_sources = (actual != block.effective_sources or
-                                        not unexpected.issubset(source_names | generated))
+                        copy_sources = actual != encoded or not unexpected.issubset(names)
                     except OSError:
                         copy_sources = True
                 if copy_sources:
-                    if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
-                        directory.unlink()
-                    elif directory.exists():
-                        shutil.rmtree(directory)
-                    directory.mkdir()
-                    for filename in sorted(source_names):
-                        shutil.copy2(Path(latest_project_dir) / filename,
-                                     directory / filename)
-                return project_block_dir, ref_block
+                    if destination.is_symlink() or (destination.exists() and not destination.is_dir()):
+                        destination.unlink()
+                    elif destination.exists():
+                        shutil.rmtree(destination)
+                    destination.mkdir()
+                    for filename in sorted(names):
+                        shutil.copy2(candidate / filename, destination / filename)
+                return destination
 
             try:
-                if not block.no_check and not block.syntax_only:
-                    if block.prove_it and block.language != "ada":
-                        raise ValueError("Wrong language selected for prove button")
-                    if not block.buttons:
-                        raise ValueError("Expected at least 'no_button' indicator, got none!")
-
                 directory = Path(work_dir) / project_dir
-                with _source_transaction(block, directory, current_sources, source_cache) as expanded:
-                    source_files, snapshot = expanded
-                    source_names = set(snapshot)
-                    block.source_files = [source.basename for source in source_files]
-                    block.effective_sources = snapshot
+                with _complete_example(block, directory, current_sources, source_cache) as expanded:
+                    source_files, candidate, names, encoded = expanded
+                    assert block.accumulated_text_hash_short is not None
+                    if block.accumulated_text_hash_short in seen_examples:
+                        earlier, earlier_bytes = seen_examples[block.accumulated_text_hash_short]
+                        kind = ("Duplicate complete example" if earlier_bytes == encoded
+                                else "MD5 collision")
+                        raise ValueError(f"{kind} in project {project}: "
+                                         f"{earlier.rst_file}:{earlier.line_start} and "
+                                         f"{rst_file}:{block.line_start} ({block.accumulated_text_hash_short})")
                     if block.active:
-                        os.chdir(directory)
-                        project_block_dir, _ = prepare_project_block_dir(latest_project_dir)
-                        os.chdir(project_block_dir)
+                        destination = prepare_project_block_dir(candidate, names, encoded)
+                        os.chdir(destination)
                         if block.no_check and verbose:
                             print("Skipping code block {}".format(loc))
-                        if not block.no_check and not block.syntax_only:
-                            if block.run_it:
-                                block.project_main_file = (block.main_file if block.main_file
-                                                           is not None else block.source_files[-1])
-                            if block.compile_it:
-                                block.project_filename = write_project_file(
-                                    block.project_main_file, block.compiler_switches,
-                                    spark_mode=False)
-                            if block.prove_it:
-                                block.spark_project_filename = write_project_file(
-                                    block.project_main_file, block.compiler_switches,
-                                    spark_mode=True)
                         block.to_json_file()
                     os.chdir(work_dir)
+                seen_examples[block.accumulated_text_hash_short] = (block, encoded)
                 current_sources.update(source.basename for source in source_files)
                 if publishing_directory is not None:
                     emitted_directories.add(publishing_directory.resolve())
-                    emitted_records.append(
-                        (publishing_directory / constants.BLOCK_INFO_FILENAME)
-                        .relative_to(work_dir).as_posix())
+                    reference = (publishing_directory / constants.BLOCK_INFO_FILENAME).relative_to(work_dir).as_posix()
+                    emitted_records.append(reference)
             except Exception as error:
                 analysis_error = True
                 os.chdir(work_dir)
@@ -961,35 +1105,79 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                         publishing_directory.unlink()
                     else:
                         shutil.rmtree(publishing_directory)
-                _remove_occurrence(Path(work_dir) / project_dir, block, work_dir)
                 print_error(loc, str(error))
                 print("Error while updating code for the block, continuing with next one!")
             finally:
                 os.chdir(work_dir)
 
         os.chdir(work_dir)
+        if code_block_at:
+            verified_records.extend(
+                path.relative_to(work_dir).as_posix()
+                for path in _refresh_unselected(Path(work_dir) / project_dir, current_examples))
+        preserved_records.update(
+            (directory / constants.BLOCK_INFO_FILENAME).relative_to(work_dir).as_posix()
+            for directory in preserved_directories)
         if not code_block_at:
             for directory in (Path(work_dir) / project_dir).iterdir():
-                if not directory.is_dir() or directory.name == latest_project_dir:
+                if (not directory.is_dir() or directory.name == latest_project_dir or
+                        directory.resolve() in (emitted_directories | preserved_directories)):
                     continue
+                metadata = directory / constants.BLOCK_INFO_FILENAME
+                reference = metadata.relative_to(work_dir).as_posix()
+                earlier = owned_records.get(reference)
                 try:
-                    info = json.loads((directory / constants.BLOCK_INFO_FILENAME).read_text())
-                    owned = (isinstance(info, dict) and info.get("project") == project and
-                             isinstance(info.get("rst_file"), str) and
-                             identities.source_path(info["rst_file"]) == rst_file)
-                except (OSError, ValueError):
-                    continue
-                if owned and directory.resolve() not in (emitted_directories | preserved_directories):
-                    if directory.is_symlink():
-                        directory.unlink()
+                    try:
+                        info = json.loads(metadata.read_text(encoding="utf-8"))
+                    except FileNotFoundError:
+                        # A project may contain subprojects without block metadata.
+                        if (not metadata.is_symlink() and
+                                (not re.fullmatch(r"[0-9a-f]{32}", directory.name) or
+                                 (directory / latest_project_dir).is_dir())):
+                            continue
+                        raise
+                    if not isinstance(info, dict):
+                        raise ValueError(f"{metadata.name} must contain a JSON object")
+                    stored_source = info.get("rst_file")
+                    stored_project = info.get("project")
+                    if (not isinstance(stored_source, str) or not stored_source or
+                            not isinstance(stored_project, str) or not stored_project):
+                        raise ValueError(f"{metadata.name} must name a source document and project")
+                    if (stored_project != project or
+                            identities.source_path(stored_source) != rst_file):
+                        continue
+                    if earlier is None:
+                        if info.get("accumulated_text_hash_short") != directory.name:
+                            raise ValueError("accumulated_text_hash_short does not match the directory name")
+                        saved_block = blocks.CodeBlock(**info)
+                        current_hash = hashlib.sha512(
+                            identities.saved_example_bytes(directory, saved_block)).hexdigest()
+                        if current_hash != saved_block.accumulated_text_hash:
+                            raise ValueError(f"recalculated accumulated_text_hash does not match {metadata.name}")
                     else:
-                        shutil.rmtree(directory)
+                        saved = earlier["block"]
+                        if (info.get("accumulated_text_hash_short") != saved["accumulated_text_hash_short"] or
+                                info.get("accumulated_text_hash") != saved["accumulated_text_hash"] or
+                                stored_project != saved["project"]):
+                            continue
+                except (OSError, ValueError, TypeError, RuntimeError) as error:
+                    # Inventory cleanup reports failures for directories it already knows.
+                    if earlier is None:
+                        fmt_utils.warning(str(directory),
+                                          f"Project cleanup skipped the example directory: {error}")
+                    continue
+                if directory.is_symlink():
+                    directory.unlink()
+                else:
+                    shutil.rmtree(directory)
 
     source_inventory.replace_source(
-        rst_file, inventory.digest(raw_content), emitted_records,
+        rst_file, inventory.digest(raw_content), [*emitted_records, *verified_records],
         complete=not analysis_error and not bool(code_block_at),
         partial=bool(code_block_at),
-        extraction=extraction_cache.source_provenance())
+        extraction=extraction_cache.source_provenance(),
+        current_references=current_references if code_block_at else None,
+        preserved=preserved_records)
 
     if extr_prjs is not None and extracted_projects_list_file is not None:
         extr_prjs.replace_records(rst_file, emitted_records, work_dir)

@@ -35,7 +35,7 @@ HINT_NAME = "hint.rst"
 SELECTION_NAME = "selected.json"
 UNCHANGED_COUNTS = {"parse": 0, "manual": 0, "compiler": 0}
 UNKNOWN_REVISION = "not-a-revision"
-RECORDED_EXTRACTION_KEY = "a" * 64
+RECORDED_EXTRACTION_KEY = "a" * 128
 SCOPED_FIRST = f"{SCOPE_NAME}/a.rst"
 SCOPED_SECOND = f"{SCOPE_NAME}/b.rst"
 SCOPED_LESSON = f"{SCOPE_NAME}/{LESSON_NAME}"
@@ -272,7 +272,7 @@ def semantic_state(build, source):
     """Compare observable incremental and fresh results without timing noise."""
     entry = inventory.Inventory(build).sources[str(source)]
     result: dict[str, Any] = {
-        "sha256": entry["sha256"],
+        "source_hash": entry["source_hash"],
         "complete": entry["complete"],
         "extraction": entry.get("extraction"),
         "records": {},
@@ -284,7 +284,7 @@ def semantic_state(build, source):
             str(path.parent / constants.BLOCK_CHECKS_FILENAME)
         )
         run_log = path.parent / RUN_LOG_NAME
-        result["records"][row["block"]["occurrence_id"]] = {
+        result["records"][reference] = {
             "block": row["block"],
             "fingerprint": row["fingerprint"],
             "files": {name: (path.parent / name).read_bytes() for name in row["files"]},

@@ -1,6 +1,7 @@
 """Rendered metadata and diagnostics belong to the displayed occurrence."""
 
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,7 +16,8 @@ from docutils.core import publish_doctree
 from docutils.parsers.rst import directives
 
 from code_block_info import CodeBlockInfo
-from rst_code_example_pipeline import blocks, constants, inventory
+from rst_code_example_pipeline import blocks, constants, inventory, identities
+from rst_code_example_pipeline.chop import manual_chop
 from widget_extension import WidgetCodeDirective
 
 from .pipeline_support import (
@@ -72,13 +74,22 @@ class TestCodeBlockInfo(PipelineWorkspace):
             classes=[],
             manual_chop=True,
             buttons=["no"],
+            accumulated_text_hash="a" * 128,
+            accumulated_text_hash_short="a" * 32,
         )
 
     def write_record(self, block, suffix="", output=None):
         directory = (
-            self.root / "projects" / block.project / (block.text_hash_short + suffix)
+            self.root / "projects" / block.project / (block.accumulated_text_hash_short + suffix)
         )
         directory.mkdir(parents=True, exist_ok=True)
+        sources = manual_chop(block.text.splitlines())
+        block.source_files = [source.basename for source in sources]
+        for source in sources:
+            (directory / source.basename).write_text(source.content)
+        block.accumulated_text_hash = hashlib.sha512(
+            identities.example_bytes(directory, block, block.source_files)
+        ).hexdigest()
         block.to_json_file(str(directory / constants.BLOCK_INFO_FILENAME))
 
         if output is not None:
@@ -91,14 +102,15 @@ class TestCodeBlockInfo(PipelineWorkspace):
             PROJECT,
             str(filename or self.source),
             line,
-            self.block.text_hash_short,
+            None,
         ).get_info()
 
     def test_each_occurrence_uses_its_own_logs_without_modifying_records(self):
         self.write_record(self.block, output=FIRST_OUTPUT)
         other = copy.deepcopy(self.block)
         other.line_start, other.line_end = 20, 25
-        self.write_record(other, "-secondary", SECOND_OUTPUT)
+        other.accumulated_text_hash_short = "b" * 32
+        self.write_record(other, output=SECOND_OUTPUT)
         before = file_snapshot(self.root)
 
         first = self.lookup()
@@ -122,7 +134,9 @@ class TestCodeBlockInfo(PipelineWorkspace):
 
     def test_ambiguous_occurrence_has_no_metadata(self):
         self.write_record(self.block)
-        self.write_record(self.block, "-duplicate")
+        other = copy.deepcopy(self.block)
+        other.accumulated_text_hash_short = "b" * 32
+        self.write_record(other)
 
         self.assertEqual(self.lookup(), MISSING_METADATA)
 
@@ -162,7 +176,10 @@ class TestDirectiveSourceOccurrence(PipelineWorkspace):
             (self.read_block(path), path)
             for path in self.build.rglob(constants.BLOCK_INFO_FILENAME)
         ]
+        self.assertEqual(len(records), 4)
+        records = [(block, path) for block, path in records if not block.no_check]
         self.assertEqual(len(records), 2)
+        self.assertNotEqual(records[0][0].accumulated_text_hash_short, records[1][0].accumulated_text_hash_short)
         records.sort(key=lambda pair: pair[0].line_start)
 
         for (_, path), output in zip(records, (FIRST_OUTPUT, SECOND_OUTPUT)):

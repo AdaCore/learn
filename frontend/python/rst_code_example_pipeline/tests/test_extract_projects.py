@@ -1235,7 +1235,7 @@ Explanatory paragraph.
 
         block_dir = self._block_dir(work_dir, "TestCompile")
         info = self._block_info(block_dir)
-        assert block_dir.name == info["text_hash_short"], \
+        assert block_dir.name == info["accumulated_text_hash_short"], \
             "the block directory must be named after the block's short hash"
         # The chopped source is what the compiler will see, so it must be the
         # author's code, unchanged and un-reindented.
