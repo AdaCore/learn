@@ -742,8 +742,8 @@ The `latest` directory holds the project's accumulated sources while extraction
 works through the document. The digest directory keeps the sources for this
 particular example, together with the files needed to check it later. Checking
 results and logs appear only after [checking runs](#saved-results). The build
-root also contains catalog and cache
-files, outside this
+root also contains [catalog and cache
+files](#storing-the-inventory-and-checking-results-in-the-catalog), outside this
 project directory.
 
 Both directories contain the extracted `greeting.ads`:
@@ -2672,7 +2672,7 @@ updates these source descriptions for one build directory. Its `sources`
 mapping is an in-memory copy: changing it alone does not save anything.
 Methods such as [replace_source()](src/rst_code_example_pipeline/inventory.py)
 and [save()](src/rst_code_example_pipeline/inventory.py) save updates through
-the Catalog class,
+the [Catalog class](#storing-the-inventory-and-checking-results-in-the-catalog),
 which manages the database. Inventory also prepares source descriptions for a
 [selection](#selecting-records-for-checking). A selection identifies the records
 intended for checking by one invocation; the inventory retains information
@@ -3184,7 +3184,7 @@ exist, be a regular file, and contain a valid selection. A selection with
 `"records": {}` checks zero examples without initializing a missing catalog.
 If the catalog is missing and the request needs records, the function
 first scans the saved files. It
-[initializes the catalog](#adopting-older-output) if
+[initializes the catalog](#initializing-the-catalog-from-saved-files) if
 that scan finds current records or discovery errors, then uses it to
 locate the requested records.
 
@@ -3860,7 +3860,7 @@ extraction record fingerprint.
 `Catalog.publish()` raises `ConflictError` when the record was removed or
 replaced. For example, if extraction changes another example in the same
 document while the check runs, the [document
-generation](#saving-source-snapshots) advances. The
+generation](#saving-inventory-entries-and-their-generations) advances. The
 checking token becomes stale even if the example being checked is identical. The
 check can run, but its result cannot be published with that token.
 
@@ -3946,7 +3946,7 @@ catalog token.
 
 A later `check-code` run on the same build directory can discover the
 example and
-[initialize a missing catalog](#adopting-older-output).
+[initialize a missing catalog](#initializing-the-catalog-from-saved-files).
 
 ```sh
 check-code --build-dir test_output
@@ -4163,20 +4163,198 @@ by a constructor during loading cannot show when the check ran.
 
 ## Shared catalog storage
 
-### Saving source snapshots
+Extraction and checking can run at different times, but both need to know
+which examples are current and which results belong to them. The shared
+catalog stores the document inventory and checking outcomes together, so
+either stage can validate its updates against the same saved state.
 
-[Inventory.__init__()](src/rst_code_example_pipeline/inventory.py) accepts
-an optional list of source names. With a catalog, it loads only those
-source payloads and their generation numbers; `None` loads all and an
-empty list loads no payloads. [Inventory.source_names()](src/rst_code_example_pipeline/inventory.py)
-can list known sources without loading every catalog payload. Extraction,
-selection refresh, and incremental validation use these scoped reads.
-Loading older inventory JSON still reads and validates that whole file
-before selecting the requested entries. Construction alone initializes
-neither a missing database nor its exports.
+The following diagram shows how the catalog supports both processing stages.
+Extraction saves the document inventory; checking saves outcomes for the
+extracted records:
 
-Each catalog source has a positive integer generation. A structural source
-change increments it; changing only descriptive `check` summaries does not.
+```mermaid
+flowchart LR
+    documents["ReST files"] --> extraction("Extraction")
+    extraction --> examples["Example files"]
+    examples --> checking("Checking")
+    checking --> results["Results"]
+    extraction -.- catalog[("Catalog")]
+    catalog -.- checking
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class documents,extraction,examples,checking,results context
+    class catalog store
+```
+
+The following diagram shows the steps the catalog takes when saving a source
+or result update. It validates the current state, commits the transaction,
+and then writes JSON exports for consumers:
+
+```mermaid
+flowchart LR
+    read("Read saved state") --> validate("Validate update")
+    validate --> commit("Commit update")
+    commit --> export("Write JSON exports")
+    read -.->|Export only| export
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class read,validate,commit,export code
+```
+
+In the diagram above, read-only queries use only the "Read saved state"
+step. Regenerating exports from a valid catalog follows the dashed arrow
+from "Read saved state" to "Write JSON exports" and does not commit a new
+source or result update. Catalog transactions do not include source-file
+changes or logs; those boundaries are explained in the subsections below.
+
+### Storing the inventory and checking results in the catalog
+
+The inventory describes documents and their extracted output; the catalog
+stores those descriptions together with the full saved checking results.
+
+**Diagram focus:** Read and update the state shared by extraction and checking.
+
+```mermaid
+flowchart LR
+    read("Read saved state") --> validate("Validate update")
+    validate --> commit("Commit update")
+    commit --> export("Write JSON exports")
+    read -.->|Export only| export
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class read,validate,commit,export code
+```
+
+The [Catalog class](src/rst_code_example_pipeline/catalog.py) manages this
+storage in `.rst_pipeline/catalog.sqlite3` below the build root. It uses
+[SQLite](https://www.sqlite.org/about.html), an embedded database stored in a
+file. A checking result includes the overall outcome and the results of the
+individual [checking phases](#saved-results). An inventory record can also
+contain a summary of that outcome.
+
+For the `simple_decl.rst` example, the important storage paths after extraction
+are arranged in the following directory tree. The tree shows only
+`block_info.json` inside the
+example directory; its other files were shown under
+[extracted files](#extracted-files). The cache file is present when the
+block's extracted filenames and source contents were saved successfully:
+
+```text
+test_output/
+|-- .rst_pipeline/
+|   |-- extract.lock
+|   |-- catalog.sqlite3
+|   |-- inventory.json
+|   `-- extraction/
+|       `-- <splitting-key>.json
+`-- projects/
+    `-- Greeting_Demo/
+        `-- 627e9167b788d0aec02e1ec5fdd6eec2/
+            `-- block_info.json
+```
+
+The database and inventory export cover the build directory as a whole.
+`inventory.json` has the [source-entry structure shown
+above](#information-recorded-for-each-document). Each cache file contains the
+[filenames and source contents extracted from one code
+block](#reusing-source-extraction). The per-example `block_info.json` describes
+just one extracted example. After checking, its directory also receives
+`block_checks.json` and logs, as shown under [saved results](#saved-results).
+
+Extraction and checking reach this database through different objects.
+[analyze_file()](src/rst_code_example_pipeline/extract_projects.py) uses
+[Inventory](src/rst_code_example_pipeline/inventory.py) to update document
+entries after extracting their examples.
+[check_block()](src/rst_code_example_pipeline/check_code_block.py) runs the
+requested checks and uses [CheckSession](#keeping-a-record-of-checking-outcomes)
+to load and save results. The following diagram shows how both objects use
+Catalog to access the database and write JSON exports:
+
+```mermaid
+flowchart TB
+    extraction("analyze_file()") --> inventory("Inventory")
+    checking("check_block()") --> session("CheckSession")
+    inventory -->|source entries| catalog("Catalog")
+    session -->|checking results| catalog
+    catalog --> database[("catalog.sqlite3")]
+    catalog --> exports["inventory.json and block_checks.json"]
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a
+    classDef database fill:#ecfdf5,stroke:#047857,color:#0f172a
+    class extraction,inventory,checking,session,catalog code
+    class database database
+    class exports data
+```
+
+In the diagram above, the arrows show the calls through which extraction and
+checking reach the catalog, followed by database storage and JSON export.
+The green cylinder represents the database, which holds the recorded
+descriptions and results. The blue rectangle represents the JSON exports;
+extracted source files and diagnostic logs remain separate files.
+Inventory manages source entries, and CheckSession
+manages saved results; neither object runs the checking tools.
+
+Once the database exists, pipeline operations use it as the authoritative saved
+state. The commands also export `inventory.json` and `block_checks.json` for
+consumers that read saved results and source descriptions as JSON. Those exports
+do not override the database: editing an export does not update the catalog.
+Before a catalog exists, Inventory can read the saved inventory JSON, as
+described under [initializing the catalog from saved
+files](#initializing-the-catalog-from-saved-files).
+
+Keeping related information in one database lets the catalog save source entries
+and associated result changes together. It also checks whether the state loaded
+by a caller is still current before accepting an update. For example, if a
+document is extracted again while an earlier check is running, a result for a
+record that has been replaced must not be saved as a result for the replacement.
+The [checking-outcome explanation](#keeping-a-record-of-checking-outcomes)
+describes how CheckSession captures and compares that record identity.
+
+#### Saving inventory entries and their generations
+
+The catalog saves each document's inventory entry with a version number,
+called its generation. An update checks the generation that was read
+earlier before replacing that entry. This detects intervening changes to
+the extraction data and prevents a caller from silently overwriting newer
+records.
+
+**Diagram focus:** Validate and commit a document inventory update.
+
+```mermaid
+flowchart LR
+    read("Read saved state") --> validate("Validate update")
+    validate --> commit("Commit update")
+    commit --> export("Write JSON exports")
+    read -.->|Export only| export
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class read context
+    class validate,commit,export code
+```
+
+[Inventory.__init__()](src/rst_code_example_pipeline/inventory.py) accepts an
+optional list of source names. With a catalog, it loads only those source
+payloads and their generation numbers; `None` loads all and an empty list loads
+no payloads.
+[Inventory.source_names()](src/rst_code_example_pipeline/inventory.py) can list
+known sources without loading every catalog payload. Extraction, selection
+refresh, and incremental validation use these scoped reads. Without a catalog,
+loading inventory JSON reads and validates the whole file before selecting the
+requested entries. Construction alone initializes neither a missing database nor
+its exports.
+
+Each document's catalog entry has a positive integer generation. For
+example, adding a block and extracting the document changes the source
+hash and adds an example record, so the catalog advances the generation.
+An update to `check` summaries alone keeps the same generation.
 The catalog retains generation history after deleting a source, so
 recreating that source assigns a later number even with identical content.
 Deleted sources remain absent from normal queries and JSON exports.
@@ -4185,14 +4363,21 @@ Deleted sources remain absent from normal queries and JSON exports.
 mutable entries with the snapshot loaded earlier and sends only changed or
 deleted source entries to
 [Catalog.apply()](src/rst_code_example_pipeline/catalog.py). That method checks
-the loaded generations and source structure before committing. An update to
-another source survives. A stale generation for a loaded source raises
+the loaded generations and source structure before committing. Saving changes to
+one document preserves updates other callers made to other documents' entries. A
+stale generation for a loaded source raises
 [ConflictError](src/rst_code_example_pipeline/catalog.py) and requires reloading
-before retrying. For a record present in both the loaded and current entries,
-the method also rejects a requested summary change when the current summary
-differs from the baseline. This applies even when the two changed summaries are
-equal. If the caller left a summary unchanged, compatible current summary data
-can be merged into the requested source update instead.
+before retrying.
+
+Suppose two callers both load a record whose `check` is `null`.
+The first saves a success summary with `status_ok: true` and timestamp
+`1700000000.0`. The second attempts to save the same summary. The
+catalog compares the second request and the current summary separately
+against the original `null`. Both have changed, so the second save
+reports a conflict even when their full values match. If the second
+caller instead leaves `check` at `null` and only changes a source field
+such as `source_hash`, the catalog can carry the first caller's summary
+forward when the record fingerprint and metadata digest still match.
 
 The database transaction covers source entries, current records, retained
 cleanup information, and related result changes. After commit, the method
@@ -4202,136 +4387,343 @@ update succeeded but export publication failed. A successful Inventory save
 reloads its source snapshot; an error can leave the object needing reload.
 Saving no changed entries to an existing catalog performs no write.
 
-### Updating one source and cleaning older output
+#### Updating one source and cleaning older output
 
-After writing the output for successfully extracted occurrences,
+Extracting a document again replaces its list of current examples and
+identifies earlier output that is no longer needed. Saving the new list and
+removing old directories are related operations: cleanup must preserve
+paths still used by current examples and verify which source produced any
+directory it removes.
+
+The extractor writes the example files, updates the inventory, and then
+writes the selection. If the database update fails, its transaction does
+not undo files already written or restore directories already deleted.
+
+**Diagram focus:** Validate the source update before committing and exporting
+it.
+
+```mermaid
+flowchart LR
+    read("Read saved state") --> validate("Validate update")
+    validate --> commit("Commit update")
+    commit --> export("Write JSON exports")
+    read -.->|Export only| export
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class read context
+    class validate,commit,export code
+```
+
+After writing the output for successfully extracted examples,
 [analyze_file()](src/rst_code_example_pipeline/extract_projects.py) performs its
-per-project directory cleanup, then calls
+per-project directory cleanup for a full extraction, then calls
 [Inventory.replace_source()](src/rst_code_example_pipeline/inventory.py) with
-the original-byte digest and emitted record paths. The method captures saved
-metadata and actual source/project file digests. A descriptive check summary
-survives at the same path only when both the record fingerprint and the block's
-splitting provenance match. The catalog preserves full raw results when the
-record fingerprint matches and rebinds them to the current source generation and
-metadata; the checking cache still decides whether those results can be reused.
+the original-byte digest and current record paths. The list includes
+paths for examples written in this run. During targeted extraction
+it also includes existing unselected examples whose files the extractor
+verified. The method captures saved metadata and actual source/project file
+digests. The `check` summary in the inventory entry stays at the same
+path if both the record fingerprint and the block's splitting information
+match. The full checking result in the catalog follows the record
+fingerprint. If the fingerprint stays the same but splitting information
+changes, the inventory clears the summary and the catalog keeps the full
+result associated with the updated record.
 
-For a full update, Inventory examines earlier current records and
-`retained_records` for this source. It can therefore reconcile output from
-removed or renamed projects, including when no supported blocks remain.
-It defers [_prune_records()](src/rst_code_example_pipeline/inventory.py)
-until all requested source and summary comparisons have succeeded, while
-the catalog writer lock and database transaction are held. These comparisons
-also run when the replacement source payload is unchanged. A conflict
-prevents this callback from removing directories. This protection does not
-cover occurrence files or the earlier cleanup already performed by the
-extractor.
+For example, when extraction [repairs a client directory missing
+`message.ads`](#updating-previously-extracted-examples), rebuilding it removes
+the old `run.log` and `block_checks.json`. Once the expected source files are
+restored, the record fingerprint can match the earlier fingerprint, so the
+SQLite result can survive. The next check cannot reuse a saved successful run
+without its required `run.log`. A fresh run writes the log and saves its new
+result to the catalog, which exports the updated `block_checks.json`.
+
+Inventory examines earlier current records and `retained_records` for this
+source. Full updates can therefore reconcile output from removed or renamed
+projects, including when no supported blocks remain. Targeted extraction
+supplies all current paths named by `accumulated_text_hash_short` in its
+successfully prepared projects, together with earlier paths that must be
+preserved after a collision, a preparation error, or because their project
+is outside the selection. Earlier
+paths absent from both the current set and the preserved set can be removed.
+The comparison is between saved and current paths, with no matching of old
+and edited block positions.
+
+Inventory calls [_prune_records()](src/rst_code_example_pipeline/inventory.py)
+under the catalog writer lock, after the source and summary comparisons
+succeed. These comparisons run even when the source payload is unchanged.
+A catalog conflict stops this inventory cleanup.
+
+For example, in
+[Checks before deleting a directory](#checks-before-deleting-a-directory),
+the restored client directory has no inventory entry. The extractor can
+verify its restored files and delete it in the project scan before the
+catalog update begins. Inventory cleanup has no row for that path.
+If the catalog then reports a conflict, the restored directory stays
+deleted. An obsolete directory waiting for the inventory callback, such
+as one from a project removed entirely from the document, stays on disk.
+
+The following timeline follows those two directories through the project
+scan and the catalog transaction. It assumes the restored files pass the
+project scan and the second directory passes the inventory cleanup
+checks if reached.
+
+```mermaid
+flowchart TB
+    scan("Project scan deletes the restored client directory")
+    scan --> verify{"Do the catalog source and summary comparisons succeed?"}
+    conflict["Catalog update fails. Removed project's directory stays on disk."]
+    prune("Inventory cleanup deletes the removed project's directory")
+    verify -->|No| conflict
+    verify -->|Yes| prune
+    prune --> commit("Commit the updated inventory to SQLite")
+    commit --> export("Write the inventory JSON export")
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    class conflict data
+    class scan,verify,prune,commit,export code
+```
+
+If the transaction fails after inventory cleanup has deleted the second
+directory, both directories stay deleted. The database can roll back its
+changes but cannot restore removed files.
 
 Before removing an obsolete directory, the helper loads its actual
-metadata and requires the saved source, project, and occurrence ID to match
-the earlier row. Older records without an ID also require the same line
-range. It preserves directories describing a different source, project, or
-occurrence, and paths resolving to a newly captured record. An already
-absent directory needs no removal. If an obsolete directory exists but its
-metadata is unavailable, reconciliation fails rather than forgetting the
-earlier relationship. A completed full replacement omits retained rows.
+metadata and requires its source, project, `accumulated_text_hash`, and
+`accumulated_text_hash_short` to match the earlier row. The
+`accumulated_text_hash_short` field identifies the path, and
+`accumulated_text_hash` identifies the complete example associated with that
+record. Cleanup uses these saved values to identify the obsolete directory,
+even if its extracted source files have been edited or deleted. Diagnostic
+line numbers do not determine removal. The helper warns and keeps a directory
+if its metadata identifies a different source, project, or accumulated
+digest from the inventory entry. Paths resolving to a current or protected
+directory are preserved. An already
+absent directory needs no removal. If the directory still exists but
+`_prune_records()` cannot read its metadata, inventory cleanup fails.
+It needs that description to verify that this document produced the
+example. A completed full replacement needs no retained rows
+unless protected paths still require their earlier cleanup information.
 
-For a targeted update, unselected physical output stays in place. When the
-original document bytes match the earlier entry, previous current rows can
-also survive if their metadata bytes still match; this comparison does not
-reread their source files. Other earlier paths are remembered only with the
-source, project, line range, and occurrence ID needed for later cleanup.
-Those rows contain no text, file digests, splitting provenance, or checking
-summary and are omitted from generated selections.
+For a targeted update, intact existing unselected examples verified by the
+extractor are captured as current records. A protected example that was already
+current can stay current if the document and its saved metadata are unchanged.
+For that retention check, the inventory compares the metadata bytes without
+rereading the example's source files. Other protected earlier paths remain only
+as `retained_records`, with the source, project, both accumulated digests, and
+diagnostic line bounds needed to describe that earlier output. Line bounds are
+retained for diagnostics, not removal decisions. These rows contain no text,
+individual file digests, splitting provenance, or checking summary and are
+omitted from generated selections. Those example directories remain on disk.
+Checking omits the examples because the catalog lists them only in
+`retained_records`. The new selection lists only the selected examples written
+in this run.
 
-A reconciliation callback failure aborts the database transaction, but
-removed directories are not restored. For a previously known source,
-replacement restores its earlier in-memory entry when cleanup itself fails.
-Without a previous entry, captured older output can be saved afterward as
-an incomplete entry containing only cleanup relationships. A failure to
-save that recovery entry also propagates. Conflicts and errors exporting
-already committed state do not trigger that cleanup-recovery entry.
+For API callers, `replace_source(partial=True)` without a complete
+`current_references` set preserves earlier paths without pruning them. The
+targeted extraction workflow supplies that set only after successful
+full-project preparation.
+
+If `_prune_records()` raises an error while removing an obsolete
+directory, the catalog transaction aborts. Any directories already
+removed stay deleted.
+
+- For a document already in the inventory, `replace_source()` restores
+  the earlier entry in memory.
+- For a document with no previous entry, `replace_source()` can save an
+  incomplete catalog entry describing the paths of earlier output it
+  found. A later cleanup can use those paths to find the leftover
+  directories.
+
+If saving that incomplete entry fails, the error propagates. Catalog
+conflicts and errors exporting committed state do not trigger this
+recovery.
 
 [Inventory.remove_source()](src/rst_code_example_pipeline/inventory.py) uses the
 same guarded callback for absent sources selected by an incremental run. It
 removes the persistent entry only after matching output has been pruned. If
 cleanup raises OSError, ValueError, or TypeError, remove_source() attempts to
-invalidate the source after the failed transaction ends. An entry that was
-deleted and recreated by another writer cannot make an old loaded generation
-current again.
+invalidate the source after the failed transaction ends. If another
+writer deletes and recreates the entry, the recreated entry has a later
+generation. A caller still holding the earlier generation must reload.
 
-If an Exception or SystemExit escapes document processing, the public
-`analyze_file()` wrapper attempts [Inventory.invalidate_source()](src/rst_code_example_pipeline/inventory.py).
-It saves unknown input identity, incomplete status, no current records, and
-the earlier relationships needed for cleanup. Initial inventory loading
-precedes this handler. Invalidation errors can propagate or be reported as
-described in the local API contract; invalidation does not restore physical
-output or an earlier selection.
+If an exception or `SystemExit` escapes document processing,
+`analyze_file()` attempts
+[Inventory.invalidate_source()](src/rst_code_example_pipeline/inventory.py).
+This marks the document incomplete and its input hash unknown. It clears
+the current examples while keeping the information needed for cleanup.
+Initial inventory loading precedes this handler.
 
-Occurrence output, cache records, catalog state, and the current selection
-have separate publication steps. The extractor writes occurrences and
-updates inventory before enriching and writing its selection. Catalog
-transactions do not roll back previously written sources or logs, completed
-occurrences, or directories removed by callbacks. The
-[block recovery rules](#handling-extraction-failures) still govern the
-project's accumulated source restoration after an individual block fails.
+If invalidation raises `OSError`, `ValueError`, or `TypeError`, the
+wrapper reports it and re-raises the original processing error. Other
+invalidation errors can propagate in its place. If invalidation fails
+before committing, the earlier catalog entry can still appear current.
+Checking validates that entry against the files it opens. Neither an
+invalidation failure nor a later JSON export failure restores files or
+an earlier selection.
 
-### Adopting older output
+Cache records and checking summaries also have separate saves. The
+[block recovery rules](#handling-extraction-failures) describe when
+extraction restores accumulated sources after an individual block fails.
 
-With no catalog, Inventory can load the older format-version-1
-`inventory.json`. The first actual save can initialize a catalog from those
-entries and readable older `block_info.json` files. Before checking requested
-record paths or searching projects, [check_projects.get_projects()](src/rst_code_example_pipeline/check_projects.py)
-can also call
-[Inventory.adopt_legacy()](src/rst_code_example_pipeline/inventory.py). That
-helper creates a catalog only if at least one current legacy record or
-discovery error exists. Known cleanup-only paths are
-not promoted to current records. Readable records for previously unknown
-sources are adopted as incomplete entries, without claiming a successful
-full extraction. Unknown unreadable or malformed records are stored as
-discovery errors so later checking reports the omission.
+<a id="adopting-older-output"></a>
 
-Matching metadata can supply raw result JSON for adoption.
-[Inventory._migration()](src/rst_code_example_pipeline/inventory.py) reports a
-warning for invalid results and excludes them. It does not construct new result
-times, rebuild completed-phase lists, or infer success merely from extracted
-files. Raw evidence follows [JSON
-serialization](https://docs.python.org/3/library/json.html), including its
-string decoding rules. Removing a malformed legacy file alone does not erase a
-discovery error already saved in the catalog; a newly captured valid record at
-that reference clears its error.
+#### Initializing the catalog from saved files
 
-An explicit empty record selection or read-only query leaves a missing catalog
-untouched. If the initial search finds neither current records nor discovery
-errors, Inventory.adopt_legacy() also leaves it absent.
-A first-use save can commit the initial adopted database before a later
-requested update fails. After a catalog exists, failures in its storage or
-schema do not authorize falling back to older JSON. Existing JSON export
-contents may be absent, stale, or malformed without becoming authoritative,
-but their core paths must still be valid for the operations that use them.
+A build directory can contain extracted examples and their saved checking
+results without a catalog. Before checking records in that directory,
+[check_projects.get_projects()](src/rst_code_example_pipeline/check_projects.py)
+can discover those files and initialize the catalog. This gives subsequent
+operations a common record of which source documents produced the examples
+and which checking results are available.
 
+**Diagram focus:** Create catalog entries from saved example descriptions and
+results.
+
+```mermaid
+flowchart LR
+    read("Read saved state") --> validate("Validate update")
+    validate --> commit("Commit update")
+    commit --> export("Write JSON exports")
+    read -.->|Export only| export
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class read,validate,commit,export code
+```
+
+Without a catalog, [Inventory](src/rst_code_example_pipeline/inventory.py) can
+also load `.rst_pipeline/inventory.json` using the [inventory JSON
+format](#information-recorded-for-each-document) shown above. Its top-level
+`schema` field must contain the integer `1`, and its `sources` entries must pass
+[validate_sources()](src/rst_code_example_pipeline/inventory.py). The first
+actual save can initialize a catalog from these entries and readable
+`block_info.json` files. Metadata for a source absent from the inventory
+produces an incomplete entry: discovering its files does not establish that the
+entire source document was extracted successfully. Paths retained only for
+cleanup are not promoted to current records.
+
+Discovery saves a diagnostic for unreadable or malformed metadata. Later
+checks report it when they include that path in their discovery scope.
+Deleting the old file or directory leaves the diagnostic in the catalog.
+A valid record saved at the same path clears it. For a permanently removed
+example, checking outside that path's scope can proceed. There is no
+command to clear the diagnostic on its own. A full check can start with
+a fresh build directory and the examples extracted from the current
+documents.
+
+To import an existing `block_checks.json`, initialization compares the
+current `block_info.json` bytes with the metadata digest in the inventory
+or the newly captured record. It also validates the result JSON's
+structure. An old but well-formed result file copied beside newer metadata
+can pass those import checks. Invalid result data produces a warning and
+is excluded. Initialization preserves recorded fields and times.
+
+Before [reusing the result](#reusing-a-saved-result), checking compares the
+saved checking fingerprint with the fingerprint for the current files,
+settings, and tools. It also verifies timestamps, required phase data,
+and referenced logs.
+
+If there is no catalog, opening an Inventory, making a read-only query,
+or supplying an empty `records` selection does not create one. Checking creates
+a catalog from saved files only when discovery finds at least one current
+record or a discovery error. A first-use save can commit this initial
+catalog before a later requested update fails.
+
+Once a catalog exists, storage and validation errors fail the operation.
+The commands do not replace it with inventory or result JSON. Export files
+may be absent, stale, or malformed without becoming authoritative, but their
+paths must still be valid for the operations that use them.
 
 ### Querying raw saved results
 
+Saved checking outcomes can be inspected without running the tools again.
+Queries let a caller find recorded failures, results for particular phases
+or versions, and records lacking a requested phase/version pair. They report
+what was saved; deciding whether a result can be reused remains a separate
+checking operation.
+
+**Diagram focus:** Read stored evidence without running tools or writing
+results.
+
+```mermaid
+flowchart LR
+    read("Read saved state") --> validate("Validate update")
+    validate --> commit("Commit update")
+    commit --> export("Write JSON exports")
+    read -.->|Export only| export
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class validate,commit,export context
+    class read code
+```
+
 [Catalog.query_results()](src/rst_code_example_pipeline/catalog.py) returns
-reference/result pairs containing the full saved payload, without constructing
-new times or rebuilding phase inventories. `status_ok` filters the overall
-outcome. `phase` and `version` must match one recorded phase together; that
-phase need not have passed. `before` includes results strictly older than
-the given overall timestamp and results with unknown times. `None` leaves
-a filter unrestricted.
+reference/result pairs. Each pair includes the saved result with its original
+timestamps and recorded phases. `status_ok` filters the overall outcome. If you
+supply both `phase` and `version`, the same saved step must have that name and
+version. A failed step can match. `before` includes results strictly older than
+the given overall timestamp and results with unknown times. `None` leaves a
+filter unrestricted.
 
-[Catalog.unverified()](src/rst_code_example_pipeline/catalog.py) lists current
-references with no recorded phase/version pair. A matching failed phase
-still counts as recorded. These queries describe saved evidence, not
-current tool compatibility, completed expectations, or available logs.
+[Catalog.unverified()](src/rst_code_example_pipeline/catalog.py) lists
+current examples for which no saved phase matches both the phase name
+and the version the caller requested. For example,
+suppose two examples have a `PROVE` entry with version `"GNATprove 12.1"`.
+One passed, one failed, and a third example never ran proof. All other
+recorded phases passed. `unverified("PROVE", "GNATprove 12.1")` returns the
+third example. `query_results(phase="PROVE", version="GNATprove 12.1",
+status_ok=False)` returns the example with the failed proof.
 
-Source, project, and reference keys use [filesystem encoding](https://docs.python.org/3/library/os.html#os.fsencode).
-Results are serialized as JSON, then decoded before their query fields are
-stored. Phase and version filters must use those returned strings; JSON
-surrogate-pair decoding can combine code points. Result string fields use
-[UTF-8 with surrogatepass](https://docs.python.org/3/library/codecs.html#error-handlers),
-separately from filesystem keys. Saved discovery messages retain their
-original string values with that same UTF-8 error handler.
+This read-only query opens the catalog under `test_output` and prints
+the relative `block_info.json` path of each current example with no
+recorded proof attempt for the requested version.
+
+```python
+from rst_code_example_pipeline.catalog import Catalog
+
+catalog = Catalog("test_output")
+for reference in catalog.unverified("PROVE", "GNATprove 12.1"):
+    print(reference)
+```
+
+If an example's build failed but its proof passed with that same version,
+the query would also return that example. The overall status is false,
+and the requested proof entry exists. The following excerpt shows
+its reference and proof outcome. The reference identifies the example's
+`block_info.json` relative to the build directory.
+
+```json
+{
+    "reference": "projects/Proof_Demo/<example-hash>/block_info.json",
+    "result": {
+        "status_ok": false,
+        "checks": {
+            "PROVE": {"version": "GNATprove 12.1", "status_ok": true}
+        }
+    }
+}
+```
+
+A saved phase entry shows that the phase was recorded for that version.
+It counts for that purpose even if the phase failed. Read the recorded
+outcome to determine whether the example behaved as expected.
+
+Source, project, and reference keys use [filesystem
+encoding](https://docs.python.org/3/library/os.html#os.fsencode). Results are
+serialized as JSON, then decoded before their query fields are stored. Use the
+decoded strings from the returned result as filters, such as
+`pair["result"]["checks"]["PROVE"]["version"]` for the prover version. If the
+JSON represents a character with two surrogate escapes such as `\ud834\udd1e`,
+pass the decoded value returned by the query. The escape sequences are part of
+the JSON spelling. Result string fields use [UTF-8 with
+surrogatepass](https://docs.python.org/3/library/codecs.html#error-handlers),
+separately from filesystem keys. Saved discovery messages retain their original
+string values with that same UTF-8 error handler.
 
 ### Recovering catalog storage and exports
 
