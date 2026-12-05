@@ -3301,77 +3301,164 @@ of all filesystem changes after interruption.
 
 ### Toolchain setup
 
-The pipeline must use the same installed executable when it probes a tool,
-identifies cached inputs, and runs the requested command.
-[toolchain_setup.environment()](src/rst_code_example_pipeline/toolchain_setup.py)
-provides subprocess variables and temporary command links for that purpose.
-It copies the parent process's variables and uses each block's requested
-versions with installation directories from
-[toolchain_info](src/rst_code_example_pipeline/toolchain_info.py) and
-[toolchain.ini](src/rst_code_example_pipeline/data/toolchain.ini). It changes
-neither `os.environ` nor the configured shared selected/default links.
+Examples can request different versions of the development tools. The
+pipeline must use the same installed executable when it probes a tool,
+identifies cached inputs, and runs the requested command, so the saved
+checking inputs describe the tools actually used.
 
-The three families are GNAT (`gcc`, `gnat`, `gnatchop`), GNATprove (`gnatprove`),
-and GPRbuild (`gprbuild`, `gprclean`). A default selection uses the current
-configured release label, even if the saved block names an earlier default.
-An explicit selection uses its requested label. [version()](src/rst_code_example_pipeline/toolchain_setup.py)
-returns that label; it is separate from the version banner measured from the
-executable. These tools are introduced in the [README](README.md#introduction).
+**Diagram focus:** Prepare the tools used for the check.
 
-The context examines all three families. An explicit selection must supply
-its configured `family/version/bin` directory and every known command in that
-family, even when the immediate operation requests another family's tool.
-If an explicitly selected directory or command is missing, environment()
-raises FileNotFoundError. Default commands can fall back to the
-remaining inherited executable search path when their configured executable
-is unavailable. Missing irrelevant default commands need not reject an operation;
-its caller separately names the commands required for that operation.
+```mermaid
+flowchart LR
+    select("Select records") --> prepare("Prepare check")
+    prepare --> reuse{"Reuse result?"}
+    reuse -->|No| run("Run checks")
+    run --> save("Save result")
+    reuse -->|Yes| confirm("Confirm saved result")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,reuse,run,save,confirm context
+    class prepare code
+```
 
-Before resolving fallback commands, the context removes inherited
-[PATH](https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap08.html#tag_08_03)
+[toolchain_setup.environment()](
+src/rst_code_example_pipeline/toolchain_setup.py) provides subprocess variables
+and temporary command links for that purpose. It copies the parent process's
+variables and uses each block's requested versions with installation directories
+from [toolchain_info](src/rst_code_example_pipeline/toolchain_info.py) and
+[toolchain.ini](src/rst_code_example_pipeline/data/toolchain.ini). It leaves
+`os.environ` and the shared links for the selected and default versions in
+place. Direct callers can use
+[set_toolchain()](src/rst_code_example_pipeline/toolchain_setup.py) and
+[reset_toolchain()](src/rst_code_example_pipeline/toolchain_setup.py) to change
+the shared links that select a version of a tool family.
+
+The pipeline invokes development tools installed separately from the
+package. Configure their installation directories and default version
+labels in [toolchain.ini](src/rst_code_example_pipeline/data/toolchain.ini).
+The three tool families provide the following commands:
+
+| Family | Commands | Role |
+| --- | --- | --- |
+| GNAT | `gcc`, `gnat`, `gnatchop` | Compile and check Ada code, report tool versions, and split compilation units into source files. |
+| GNATprove | `gnatprove` | Perform Ada proof checking and clean its generated files. |
+| GPRbuild | `gprbuild`, `gprclean` | Build examples using generated project files and clean build output. |
+
+For the `Hello` walkthrough, this `toolchain.ini` supplies one configured
+release per family. Set `root` to the directory containing your
+installations. The version labels below match the examples in this
+document.
+
+```ini
+[toolchain_path]
+root = /opt/ada
+selected = /opt/ada/selected
+default = /opt/ada/default
+
+[default_version]
+gnat = 16.1.0-1
+gnatprove = 16.1.0-1
+gprbuild = 26.0.0-1
+
+[toolchains]
+gnat = 16.1.0-1
+gnatprove = 16.1.0-1
+gprbuild = 26.0.0-1
+```
+
+The GNAT commands are in
+`/opt/ada/gnat/16.1.0-1/bin/`, for example. Extraction uses `gnatchop`.
+Checking uses `gcc` for syntax, `gprbuild` for the build, and the compiled
+program for the run. It also uses `gnat` for version identification and
+requires `gprclean` and `gnatprove` for the cleanup of an Ada project.
+The walkthrough requests no proof.
+
+C examples use `gcc` for compilation. The saved `["default", "16.1.0-1"]`
+in the `Hello` example means the author omitted `gnat=` and `16.1.0-1` was
+the default at extraction. If the default changes, checking uses the newly
+configured default. With `gnat=16.1.0-1`, the parser saves
+`["selected", "16.1.0-1"]`, and checking still requires that release.
+[version()](src/rst_code_example_pipeline/toolchain_setup.py) returns the
+release label, separately from the executable's measured version banner.
+
+The context examines all three families. If the author selects a particular
+release, its configured `family/version/bin` directory must exist and contain
+every known command in that family, even when the immediate operation uses a
+tool from another family. If an explicitly selected directory or command is
+missing, environment() raises FileNotFoundError. Default commands can fall back
+to the remaining inherited executable search path when their configured
+executable is unavailable. An operation can proceed if a default command it does
+not need is missing. The caller specifies which commands it requires.
+
+Before resolving fallback commands, the context removes inherited [PATH](
+https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap08.html#tag_08_03)
 entries at or below the configured shared `selected` and `default` paths after
 making those entries absolute. It creates a temporary directory with links to
 the chosen executables and places it first on the subprocess PATH, followed by
-available configured tool directories and the remaining inherited entries.
-Thus a driver that searches PATH for another known command uses the same
-choices. Private absolute executable paths inside an external tool remain
-outside this policy.
+available configured tool directories and the remaining inherited entries. Thus
+a driver that searches PATH for another known command uses the same choices. If
+an external tool invokes an executable by absolute path, changing `PATH` does
+not affect that choice.
 
-[executable()](src/rst_code_example_pipeline/toolchain_setup.py) resolves command
-links to their target paths. Version probes, checking fingerprints, and
+[executable()](src/rst_code_example_pipeline/toolchain_setup.py) resolves
+command links to their target paths. Version probes, checking fingerprints, and
 splitting provenance use those paths rather than temporary link names.
 Compiler-based splitting passes the same environment to input probing and
-`gnatchop`; manual splitting needs no compiler environment. Context exit removes
-the temporary links, so callers must keep subprocesses within its body. This
-does not terminate a subprocess that outlives the context.
+`gnatchop`; manual splitting needs no compiler environment. Wait for
+subprocesses using the temporary links to finish before leaving the `with`
+block. Context exit removes the links while any subprocess that outlives the
+context continues to run.
 
 To choose proof switches,
-[_check_block()](src/rst_code_example_pipeline/check_code_block.py) searches
-the measured prover banner for the first major version number that starts with
-a digit from 1 through 9 and is followed by a period and one or more digits,
-such as `12.1`. The major number must begin at a [word
-boundary](https://docs.python.org/3/library/re.html#regular-expression-syntax).
-A measured major version of 12 selects the older flags. If no such version
-matches, the helper selects those flags only when the current configured or
-requested release label starts with `12`. A bare `12` or a zero placeholder
-such as `0.0w` alone does not match the banner pattern. The saved tool
-identity still records the measured banner. The older
-[set_toolchain()](src/rst_code_example_pipeline/toolchain_setup.py) and
-[reset_toolchain()](src/rst_code_example_pipeline/toolchain_setup.py) APIs
-remain available for explicit callers that need to change shared
-selected-family links; the pipeline no longer uses them.
+[_check_block()](src/rst_code_example_pipeline/check_code_block.py) reads
+the version line printed by `gnatprove --version`. It looks for the first
+version number starting at a [word
+boundary](https://docs.python.org/3/library/re.html#regular-expression-syntax)
+with a nonzero first digit, a period, and at least one following digit,
+such as `12.1`. A major version of 12 selects the GNATprove 12 flags.
+If the line contains no matching version number, the helper selects those
+flags only when the configured or requested release label starts with
+`12`. A bare `12` or `0.0w` does not match the pattern. The saved tool
+identity keeps the version line printed by the tool.
 
 ### Identifying the inputs to a check
 
-The [cache.input_fingerprint() function](src/rst_code_example_pipeline/cache.py)
-computes a digest of the inputs used to decide whether a saved result still
-applies. Its caller has already changed into the example's directory. It
-includes:
+A saved checking result describes particular source files, settings, and
+tools. Before reusing it, checking needs a way to recognize whether those
+inputs still match. It combines the relevant inputs into a fingerprint that
+can be compared with the fingerprint recorded by an earlier check.
 
-- The `CodeBlock` fields, including the recorded source digests in
-  `effective_sources`. The original document path, source line numbers, active
-  state, and `occurrence_id` are excluded. [CodeBlock.extraction](src/rst_code_example_pipeline/blocks.py),
-  which records the block's source-splitting inputs, is excluded too.
+**Diagram focus:** Identify the inputs before deciding whether to reuse a
+result.
+
+```mermaid
+flowchart LR
+    select("Select records") --> prepare("Prepare check")
+    prepare --> reuse{"Reuse result?"}
+    reuse -->|No| run("Run checks")
+    run --> save("Save result")
+    reuse -->|Yes| confirm("Confirm saved result")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,run,save,confirm context
+    class prepare,reuse code
+```
+
+The [cache.input_fingerprint() function](src/rst_code_example_pipeline/cache.py)
+calculates a fingerprint from the inputs used to decide whether a saved
+result still applies. Its caller has already changed into the example's
+directory. It includes:
+
+- The `CodeBlock` fields, including all four local and accumulated hash
+  fields, the source digests in `effective_sources`, and any saved
+  `accumulation_failures`. The block's own document path, line bounds,
+  and active state are excluded.
+  [CodeBlock.extraction](src/rst_code_example_pipeline/blocks.py),
+  which keeps a record of the block's source-splitting inputs, is excluded too.
 - The contents of the block's named source and project files, plus regular
   files in the current directory ending in `.adb`, `.ads`, `.c`, `.h`, `.gpr`,
   or `.adc`. This also covers accumulated sources from earlier blocks.
@@ -3379,32 +3466,65 @@ includes:
 - The resolved executable path and version string of each relevant tool.
   Ada checks require identities for `gcc` and `gnat`; Ada builds and proofs
   also require `gprbuild`, and proofs require `gnatprove`. C checks require
-  `gcc`. The [README's tool descriptions](README.md#introduction)
-  explain these development tools.
+  `gcc`. Their roles and version selection are explained under
+  [toolchain setup](#toolchain-setup).
 - The contents of [cache.py](src/rst_code_example_pipeline/cache.py),
   [check_code_block.py](src/rst_code_example_pipeline/check_code_block.py),
   [checks.py](src/rst_code_example_pipeline/checks.py), and the shared names in
   [constants.py](src/rst_code_example_pipeline/constants.py), plus
   [toolchain_setup.py](src/rst_code_example_pipeline/toolchain_setup.py),
-  [toolchain_info.py](src/rst_code_example_pipeline/toolchain_info.py),
-  the [occurrence-lock implementation](src/rst_code_example_pipeline/execution.py),
-  and [toolchain.ini](src/rst_code_example_pipeline/data/toolchain.ini), so changes
+  [toolchain_info.py](src/rst_code_example_pipeline/toolchain_info.py), the
+  [example-lock implementation](src/rst_code_example_pipeline/execution.py), and
+  [toolchain.ini](src/rst_code_example_pipeline/data/toolchain.ini), so changes
   to those files also invalidate earlier results.
 
-If a required executable cannot be found, its version is unknown, an input
-cannot be read, or serialization fails, the function returns `None`.
-`check_block()` still attempts fresh checks; it cannot reuse that result
-while its input identity is unavailable. The fingerprint describes the
-extracted files available to checking. It does not verify that extraction
-has incorporated an edit to the original document.
+If [toolchain setup](#toolchain-setup) cannot find a required executable,
+it raises an error before checking runs any phases or saves a result.
+
+After setup succeeds, a failed version probe for a tool needed by the
+fingerprint can still leave the fingerprint unknown. Unreadable inputs
+or serialization errors can also make the function return `None`.
+`check_block()` attempts fresh checks in those cases. If the checks run
+and their result can be saved, it has a null fingerprint and cannot be
+reused. The fingerprint describes the files available to checking.
+To reflect an edit to the original document, extraction must run first.
 
 ### Reusing a saved result
 
-After CheckSession has accepted actual overall and phase times, the
-[cache.can_reuse() function](src/rst_code_example_pipeline/cache.py)
-compares the current fingerprint with a loaded `BlockCheck` and checks
-whether its phase records support reuse. It runs no compiler or prover and
-does not read source contents. It checks that:
+Checking can reuse a saved outcome when it matches the current inputs and
+contains the required phase results and supporting data. The command still
+sets up the required tools and attempts a `--version` probe for `gcc`,
+`gnat`, `gnatprove`, and `gprbuild`. The
+[input fingerprint](#identifying-the-inputs-to-a-check) requires only
+the identities relevant to the request. For example, a C check needs
+the `gcc` identity. An Ada build needs `gcc`, `gnat`, and `gprbuild`.
+An Ada proof request also needs the `gnatprove` identity. On a
+cache hit, checking skips syntax compilation, build, program execution,
+and proof.
+
+**Diagram focus:** Choose between a compatible saved result and fresh checks.
+
+```mermaid
+flowchart LR
+    select("Select records") --> prepare("Prepare check")
+    prepare --> reuse{"Reuse result?"}
+    reuse -->|No| run("Run checks")
+    run --> save("Save result")
+    reuse -->|Yes| confirm("Confirm saved result")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,prepare,run,save,confirm context
+    class reuse code
+```
+
+[CheckSession.load()](#recording-checking-outcomes) first checks the
+timestamps saved with the whole result and each recorded phase. The
+[cache.can_reuse() function](src/rst_code_example_pipeline/cache.py) then
+compares the current fingerprint with the one in the loaded `BlockCheck` and
+checks whether its phase records support reuse. It runs no compiler or prover
+and does not read source contents. It checks that:
 
 - The current fingerprint is available and matches the saved fingerprint.
 - The overall status and each recorded phase status are Boolean values.
@@ -3413,8 +3533,8 @@ does not read source contents. It checks that:
   and the phases required by the current block declarations are present.
 - For a block that is not syntax-only, any recorded build has an integer
   command exit code consistent with its status and the example's declared
-  expectation of a compilation error. Older build records without that exit
-  code cannot be reused for such a block.
+  expectation of a compilation error. A saved build without that exit code
+  cannot be reused for such a block.
 - The run phase is present for a runnable Ada or C example unless syntax or
   build checking failed, or an expected compiler error produced a nonzero
   exit code.
@@ -3424,10 +3544,15 @@ does not read source contents. It checks that:
   contents.
 
 Both passing and failing overall outcomes can be reused. A compatible
-saved failure therefore still causes a checking command to fail. An older
-record without an input fingerprint can be loaded, but cannot pass this
-reuse check. The checking commands' `--force` option bypasses reuse while
+saved failure therefore still causes a checking command to fail. A result
+without an input fingerprint can be loaded, but cannot pass this reuse
+check. The checking commands' `--force` option bypasses reuse while
 continuing to honor no-check declarations.
+
+When a block carries [saved accumulation failures](
+#continuing-after-a-block-fails), checking runs the requested checks
+afresh each time. This produces current tool diagnostics for the
+available files alongside the errors reported by extraction.
 
 ### Running the requested checks
 
