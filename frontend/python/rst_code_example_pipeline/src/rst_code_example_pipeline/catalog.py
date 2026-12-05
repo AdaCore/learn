@@ -820,15 +820,25 @@ class Catalog:
                 except (OSError, ValueError, TypeError) as error:
                     raise ExportError("Catalog initialized; inventory export failed; regenerate exports: " + str(error)) from error
 
-    def _export_inventory(self) -> None:
+    def _export_inventory(self, *, if_changed: bool = False) -> None:
         """Write inventory JSON from the catalog's current source entries.
 
-        The method returns None after replacing the export. Read, path, serialization,
-        and file-write errors propagate. Deleted-source generation history and full
-        raw result rows are not added to the source-entry export.
+        With if_changed, keep an existing export that already has these contents.
+        Replace a missing export from the catalog. Warn before replacing invalid
+        JSON. Other read, path, serialization, and file-write errors propagate.
         """
         sources, _ = self.sources()
-        _atomic_json(_state_path(self.root, "inventory.json"), {"schema": 1, "sources": sources})
+        path = _state_path(self.root, "inventory.json")
+        value = {"schema": 1, "sources": sources}
+        if if_changed:
+            try:
+                if json.loads(path.read_text(encoding="utf-8")) == value:
+                    return
+            except FileNotFoundError:
+                pass
+            except (UnicodeError, json.JSONDecodeError) as error:
+                fmt_utils.warning(str(path), "Regenerating invalid inventory JSON: " + str(error))
+        _atomic_json(path, value)
 
     def apply(self, changes: dict[str, dict[str, Any] | None], baseline: dict[str, Any],
               generations: dict[str, int], initial_sources: dict[str, Any],
@@ -919,7 +929,8 @@ class Catalog:
 
     def publish(self, reference: str, result: dict[str, Any], token: dict[str, Any],
                 current_fingerprint: str | None,
-                expected_result: dict[str, Any] | None = None) -> None:
+                expected_result: dict[str, Any] | None = None, *,
+                export_inventory: bool = True) -> None:
         """Commit a full result and summary for the occurrence identified before checking.
 
         reference resolves inside root. result is raw overall/per-phase evidence.
@@ -942,6 +953,8 @@ class Catalog:
         Changed JSON exports are written afterward; ExportError leaves committed
         catalog state in place. Storage errors also propagate. This method neither
         recomputes the checking inputs nor locks compiler execution or physical files.
+        With export_inventory=False, the caller refreshes inventory.json later via
+        [refresh_inventory_export()](catalog.py). Result JSON is still exported.
         """
         from .inventory import _is_digest
         validate_result(result)
@@ -995,12 +1008,23 @@ class Catalog:
                     connection.execute("UPDATE records SET payload=? WHERE reference=?", (_json(selected), _key(reference)))
                 connection.execute("COMMIT")
             try:
-                if summary_changed:
+                if summary_changed and export_inventory:
                     self._export_inventory()
                 if changed:
                     _atomic_json((self.root / reference).parent / "block_checks.json", result)
             except (OSError, ValueError, TypeError) as error:
                 raise ExportError("Catalog committed; checking export failed; regenerate exports: " + str(error)) from error
+
+    def refresh_inventory_export(self) -> None:
+        """Bring inventory.json up to date after parallel checking.
+
+        Read and export the latest source entries under the writer lock. Keep
+        an up-to-date export untouched. A missing catalog needs no export.
+        Storage and export errors propagate without undoing committed results.
+        """
+        if self.exists:
+            with self._writer():
+                self._export_inventory(if_changed=True)
 
     def regenerate_exports(self) -> None:
         """Rewrite inventory and result JSON from an existing catalog's raw state.

@@ -1033,7 +1033,8 @@ class CheckSession:
     """
 
     def __init__(self, json_file: str,
-                 expected_block: blocks.CodeBlock | None = None) -> None:
+                 expected_block: blocks.CodeBlock | None = None, *,
+                 defer_inventory_for: Path | None = None) -> None:
         """Capture the current catalog identity for a block-info path.
 
         json_file is resolved from the caller's working directory. The
@@ -1051,9 +1052,14 @@ class CheckSession:
         performed. Metadata decoding, object construction, and serialization
         errors can propagate. The constructor creates no state, runs no tools,
         and loads no checking result.
+
+        defer_inventory_for is the resolved build root whose inventory JSON the
+        parent checking process refreshes after parallel checks. Other catalogs
+        keep exporting their own inventory during result publication.
         """
         self.path = Path(json_file).resolve()
         self.catalog = catalog.locate(self.path)
+        self._defer_inventory_for = defer_inventory_for
         self.reference = (self.path.relative_to(self.catalog.root).as_posix()
                           if self.catalog is not None else "")
         self.token = self.catalog.token(self.reference) if self.catalog is not None else None
@@ -1145,7 +1151,8 @@ class CheckSession:
                     raise catalog.CatalogError("Reused result must match evidence loaded by this session")
                 value = copy.deepcopy(self._loaded_raw)
             self.catalog.publish(self.reference, value, self.token, current_fingerprint,
-                                 expected_result=value if reused else None)
+                                 expected_result=value if reused else None,
+                                 export_inventory=self.catalog.root != self._defer_inventory_for)
             return
         if catalog.locate(self.path) is not None:
             raise catalog.ConflictError("Catalog ownership initialized during checking; rerun: " + str(self.path))
