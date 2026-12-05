@@ -91,6 +91,12 @@ def check_block(block: blocks.CodeBlock,
     environment from [toolchain_setup.environment()](toolchain_setup.py) and
     delegates checking to [_check_block()](check_code_block.py).
 
+    Saved source accumulation errors are reported before tool setup. The
+    requested checks still run with the available sources and keep their
+    individual outcomes. The overall result remains a failure and is checked
+    fresh on each invocation so diagnostics are reported again. A no-check
+    block with this error reports it without running tools or saving a result.
+
     Before capturing the current catalog record with
     [inventory.CheckSession](inventory.py), the helper reports run classes
     naming another language. It carries these errors into the returned flag
@@ -136,8 +142,9 @@ def check_block(block: blocks.CodeBlock,
             this option.
 
     Returns:
-        bool: True when a check or declaration fails, including a reused failure;
-        False when the block passes or is skipped. This is an error flag, which
+        bool: True when a check, declaration, or source accumulation fails,
+        including a reused failure. False when the block passes or is
+        skipped without an error. This is an error flag, which
         callers combine across examples.
 
     Note:
@@ -187,11 +194,15 @@ def check_block(block: blocks.CodeBlock,
         explanation](../../ARCHITECTURE.md#running-the-requested-checks)
         describes the phases and their relationship to saved results.
     """
+    for failure in block.accumulation_failures or ():
+        fmt_utils.error(f"at {block.rst_file}:{block.line_start}",
+                        f"Source accumulation failed at {block.rst_file}:{failure['line']} "
+                        f"during extraction. {failure['message']}")
     if block.no_check:
         if verbose:
             print("Skipping code block at {}:{} (code block hash: {})".format(
                 block.rst_file, block.line_start, block.accumulated_text_hash_short))
-        return False
+        return bool(block.accumulation_failures)
     json_file = os.path.abspath(json_file)
     caller_directory = os.getcwd()
     commands = []
@@ -363,7 +374,8 @@ def _check_block(block: blocks.CodeBlock,
         "gnatprove": gnat_prove_version, "gprbuild": gprbuild_version,
     }, env=env)
 
-    if reuse_previous:
+    accumulation_error = bool(block.accumulation_failures)
+    if reuse_previous and not accumulation_error:
         ref_block_check = None
 
         try:
@@ -411,6 +423,8 @@ def _check_block(block: blocks.CodeBlock,
                                    accumulated_text_hash_short=block.accumulated_text_hash_short,
                                    fingerprint=fingerprint)
     block_check.status_ok = True
+    if accumulation_error:
+        block_check.add_check("ACCUMULATION", checks.CodeCheck(status_ok=False))
 
     # Syntax check
     if constants.CLASS_NOSYNTAX_CHECK not in block.classes:
@@ -450,7 +464,7 @@ def _check_block(block: blocks.CodeBlock,
                         block.project_main_file)
         # Reported above; carried into the result here, because this
         # return comes before the declaration checks that would carry it.
-        has_error = has_error or bool(wrong_language_classes)
+        has_error = has_error or accumulation_error or bool(wrong_language_classes)
         block_check.status_ok = not has_error
         check_session.save(block_check, fingerprint)
         return has_error
@@ -750,9 +764,7 @@ def _check_block(block: blocks.CodeBlock,
 
     block_check.add_check("BUTTONS", code_check)
 
-    if check_error:
-        has_error = True
-
+    has_error = has_error or check_error or accumulation_error
     if not has_error and verbose:
         fmt_utils.simple_success("SUCCESS")
 
