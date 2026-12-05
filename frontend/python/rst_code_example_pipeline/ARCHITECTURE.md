@@ -465,7 +465,7 @@ and `None`.
 
 A CodeBlock has two pairs of hash fields. The local pair describes the
 block's own text. The accumulated pair describes the
-complete example, including source files
+[complete example](#identifying-a-complete-example), including source files
 from preceding blocks, generated configuration, and requested operations:
 
 | Field | Input | Purpose |
@@ -844,7 +844,7 @@ shown above and the fields for splitting and recovery.
 | `project_main_file` | The main program selected for running. For a run, extraction uses the declared `main_file` or, if absent, the last file introduced by the block. A block that only requests compilation has no selected main program. |
 | `text_hash` | The hash of this block's own text. |
 | `text_hash_short` | The compact hash of this block's own text. |
-| `accumulated_text_hash` | The hash of the complete example, used for internal verification. |
+| `accumulated_text_hash` | The hash of the [complete example](#identifying-a-complete-example), used for internal verification. |
 | `accumulated_text_hash_short` | The compact hash of the encoded files and settings. For a complete example, it is the public reference and directory name. |
 | `effective_sources` | Every source file available to this example, mapped to its byte digest. It includes files supplied by preceding blocks of the same project. |
 | `extraction` | The splitting inputs and their cache key when known, or `null` otherwise. It is omitted from this excerpt; the cache and metadata excerpts show how the field refers to a separate file containing the cached source text. |
@@ -1185,6 +1185,299 @@ and configure the required tools on that machine. Checking reads the
 extracted sources and can decide anew whether a saved result is reusable.
 It does not need to reopen the original ReST document.
 
+#### Assembling the complete example
+
+The following diagram shows how extraction reconstructs one example's
+sources. Both paths in the diagram combine the current block's files with
+the preceding blocks' files:
+
+```mermaid
+flowchart TB
+    block["ReST block"] --> lookup{"Reuse files?"}
+    lookup -->|Yes| reuse("Load saved files")
+    lookup -->|No| split("Split block")
+    reuse --> combine("Assemble sources")
+    split --> combine
+    preceding["Earlier files"] --> combine
+    combine --> snapshot["Source snapshot"]
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a
+    class block,preceding,snapshot data
+    class lookup,reuse,split,combine code
+```
+
+[_source_transaction()](src/rst_code_example_pipeline/extract_projects.py)
+writes this block's files into a working directory containing the earlier
+blocks' sources. Cached files and freshly split files enter at that same
+step. The helper hashes the resulting files and makes the working
+directory the project's `latest` directory.
+
+[_complete_example()](src/rst_code_example_pipeline/extract_projects.py)
+copies the accumulated sources from `latest` to a temporary directory,
+generates the project and configuration files, and calculates both
+accumulated hashes. For an active block,
+[_analyze_file()](src/rst_code_example_pipeline/extract_projects.py)
+uses `accumulated_text_hash_short` to choose the example directory and
+writes its files and description there.
+
+For example, if a client directory lacks `message.ads`, the earlier package
+declaration supplies it during extraction, from its own cache entry or by fresh
+splitting. Combining that file with the client's cached `print_message.adb`
+supplies both sources to the temporary directory. When extraction checks the
+existing directory, it finds the
+missing file and rebuilds the accepted client directory from the prepared files.
+
+When the extractor can identify this block's splitting inputs, it keeps
+them with their cache key in
+[CodeBlock.extraction](src/rst_code_example_pipeline/blocks.py).
+Checking separately decides whether it can reuse an earlier checking result.
+
+#### Identifying a complete example
+
+An extracted example needs a reference that identifies its saved files and
+requested settings. In the repeated-client example, this must distinguish
+the two package versions even though the client text is identical.
+
+A complete example consists of the sources accumulated through the current
+block, the generated project and configuration files, and the declarations
+that say how to use those files.
+
+**Diagram focus:** Calculate a public reference from the complete files and
+settings.
+
+```mermaid
+flowchart LR
+    select("Select documents") --> parse("Parse blocks")
+    parse --> sources("Split or reuse")
+    sources --> snapshot("Write snapshots")
+    snapshot --> inventory("Save inventory")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,parse,sources,inventory context
+    class snapshot code
+```
+
+To calculate the accumulated hashes, the pipeline combines the example's
+settings, relative filenames, and file contents into a single sequence of bytes.
+The [identities.example_bytes()
+function](src/rst_code_example_pipeline/identities.py) performs this encoding.
+[_complete_example()](src/rst_code_example_pipeline/extract_projects.py)
+calculates `accumulated_text_hash` and `accumulated_text_hash_short` from those
+same bytes. The `accumulated_text_hash` field supports internal verification of
+a saved example. For a complete example, `accumulated_text_hash_short`
+names its public directory within the project location. The diagnostic
+copies saved after a failure have separate
+directory names, even when their available inputs are identical to a
+complete example's. The block's local `text_hash` and
+`text_hash_short` describe only its own text.
+
+The byte sequence starts with the version marker `rst-code-example\x00v1\x00`,
+where `\x00` denotes a zero byte. The encoder sorts the JSON keys, encodes the
+settings in UTF-8, and writes their byte count followed by the bytes. For each
+distinct file, in relative filename order, the encoder appends the length of the
+name, the name in UTF-8, the length of the contents, and the exact contents.
+Every length takes eight unsigned bytes, most significant byte first, so the
+reader can tell where each value ends. Names use forward slashes. The encoder
+rejects absolute paths and names that escape the example directory.
+
+[example_settings()](src/rst_code_example_pipeline/identities.py) supplies the
+language, requested toolchain selections, compiler switches, classes, buttons,
+splitting mode, checking flags, and generated project filenames. `main_file`
+holds the name supplied by the author. `project_main_file` holds the main
+program selected by extraction for a run. Classes and buttons are sorted and
+deduplicated; switches and version-selection lists retain their order. The
+encoding excludes the source document's path, project name, source position,
+extraction-cache information, saved hashes, checking results, and logs. It
+includes the requested version labels, while the [checking
+fingerprint](#identifying-the-inputs-to-a-check) also identifies the executables
+actually used.
+
+For a worked example, return to `simple_decl.rst` from
+[extracted files](#extracted-files). Its requested settings become the
+following JSON. The line breaks and indentation here are for readability;
+the encoding uses a single compact line with no spaces outside strings:
+
+```json
+{
+    "buttons": ["run"],
+    "classes": [],
+    "compile_it": true,
+    "compiler_switches": ["-gnata"],
+    "gnat_version": ["default", "16.1.0-1"],
+    "gnatprove_version": ["default", "16.1.0-1"],
+    "gprbuild_version": ["default", "26.0.0-1"],
+    "language": "ada",
+    "main_file": "show_greeting.adb",
+    "manual_chop": false,
+    "no_check": false,
+    "project_filename": "main.gpr",
+    "project_main_file": "show_greeting.adb",
+    "prove_it": false,
+    "run_it": true,
+    "spark_project_filename": null,
+    "syntax_only": false
+}
+```
+
+With the version selections and switches shown here, that compact JSON is
+441 UTF-8 bytes. The following table shows how the complete input is
+constructed. Read the rows from top to bottom, appending each row's length
+prefix followed by its value. The prefixes are written in hexadecimal to
+show their eight bytes; they are stored as bytes, not as hexadecimal text.
+The version marker has no prefix.
+
+| Order | Eight-byte length prefix (hex) | Value appended | Value size (bytes) |
+| --- | --- | --- | --- |
+| 1 | None | `rst-code-example\x00v1\x00` | 20 |
+| 2 | `00000000000001b9` | The compact settings JSON shown above. | 441 |
+| 3 | `000000000000000c` | The filename `greeting.ads`. | 12 |
+| 4 | `0000000000000047` | The complete contents of `greeting.ads`. | 71 |
+| 5 | `0000000000000008` | The filename `main.adc`. | 8 |
+| 6 | `0000000000000167` | The complete contents of `main.adc`. | 359 |
+| 7 | `0000000000000008` | The filename `main.gpr`. | 8 |
+| 8 | `000000000000015b` | The complete contents of `main.gpr`. | 347 |
+| 9 | `0000000000000011` | The filename `show_greeting.adb`. | 17 |
+| 10 | `000000000000007e` | The complete contents of `show_greeting.adb`. | 126 |
+
+For example, rows 3 and 4 append the eight-byte representation of 12, the
+text `greeting.ads`, the eight-byte representation of 71, and then this
+package text. Here `\n` represents one newline; the extracted file has no
+newline after `end Greeting;`:
+
+```text
+package Greeting is\n   Text : constant String := "Hello";\nend Greeting;
+```
+
+The file-content rows use the exact extracted files, including whitespace
+and line endings. Joining all ten rows produces
+`20 + 441 + 45 + 903 + (9 * 8) = 1481` bytes: the marker, settings,
+filenames, file contents, and nine length prefixes, respectively. Calculating
+both accumulated hash fields from this complete sequence gives:
+
+```text
+accumulated_text_hash: 87a66df135ef12e2afddcb37d181f2fdba3e8644f6201c041df4be659c474be7f9382e73219d1e7037f7c7b82c47084c8ec2c43716f9971a3abf80baf69a737a
+accumulated_text_hash_short: 627e9167b788d0aec02e1ec5fdd6eec2
+```
+
+The calculated `accumulated_text_hash_short` matches the example directory's
+name. The calculated `accumulated_text_hash` matches the value saved in
+`block_info.json`. Each field is calculated independently from the same
+bytes. Changes to the files or requested settings can change both values
+and the directory name.
+
+The same calculation applies to the repeated clients above. Both encodings
+contain the same `print_message.adb`, `main.gpr`, and `main.adc`. One contains
+`message.ads` with `"First"`, while the other contains `message.ads` with
+`"Second"`.
+Their different `accumulated_text_hash_short` values distinguish the two
+complete examples even though their displayed client code is identical.
+
+Adding prose or inserting an unrelated block leaves a reference unchanged
+when the example's files and settings stay the same. Changing an accumulated
+dependency, a relative filename, or a requested operation can change the
+reference.
+
+The hash calculation leaves out the project name. Identical complete inputs
+can have the same `accumulated_text_hash_short` in different projects.
+Each project uses the hash as a directory name under its own path.
+This field supplies a lookup reference; the
+[checking cache](#reusing-a-saved-result) separately evaluates whether a
+saved checking result can be reused.
+
+The [identities.source_path()
+function](src/rst_code_example_pipeline/identities.py) separately normalizes a
+document's filename to an absolute path with symbolic links resolved. The
+inventory uses that path to keep track of which document produced an example.
+Tools use the saved line bounds to report errors and [find an extracted example
+for a source line](#finding-a-record-for-a-source-location). The extractor
+leaves the document path and line bounds out of `accumulated_text_hash_short`.
+After an edit, extraction calculates the short hashes of the complete
+examples in the current document. Cleanup compares those names with the
+document's earlier paths in the inventory to decide
+[which output is obsolete](#updating-one-source-and-cleaning-older-output). Full extraction
+can also inspect an earlier directory that is absent from the inventory.
+
+#### Describing the sources available to a block
+
+Some of an example's source files can come from earlier blocks. Extraction
+must keep a record of the full source set, including the version of each
+dependency, so later checking can identify all of its source inputs.
+
+**Diagram focus:** Describe the complete source snapshot.
+
+```mermaid
+flowchart LR
+    select("Select documents") --> parse("Parse blocks")
+    parse --> sources("Split or reuse")
+    sources --> snapshot("Write snapshots")
+    snapshot --> inventory("Save inventory")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,parse,sources,inventory context
+    class snapshot code
+```
+
+The [identities.source_snapshot()
+function](src/rst_code_example_pipeline/identities.py) reads each distinct
+source file and maps its filename to a hash of the file's contents. The
+extractor saves that mapping as `CodeBlock.effective_sources`. It describes
+every source file available to the example, while `CodeBlock.source_files` names
+only the files introduced by that block.
+
+For example, the last client introduces only `print_message.adb`, but it also
+receives the preceding `message.ads` containing `"Second"`. Its saved
+`block_info.json` includes the following fields. The angle-bracketed labels
+stand for computed source digests:
+
+```json
+{
+    "rst_file": "/work/course/message_versions.rst",
+    "project": "Messages",
+    "accumulated_text_hash": "7cb26f8c41cf7e08d2280aa750a6295a1b9b96cae7338c2299b46b692f0a6d4b36f713b0d7c698a529a557f2a588c36a1990a873e915ea04d39e4cc99c7d4ca0",
+    "accumulated_text_hash_short": "2b15bdec61fb4a59827edeac72c29312",
+    "source_files": ["print_message.adb"],
+    "effective_sources": {
+        "message.ads": "<Second declaration digest>",
+        "print_message.adb": "<shared client digest>"
+    }
+}
+```
+
+The `accumulated_text_hash_short` field identifies the complete example within
+its project. To verify the complete inputs, the pipeline calculates their hash
+and compares it with the saved `accumulated_text_hash`. The individual source
+digests in `effective_sources` describe the files that example can use.
+Generated project and configuration files contribute to both accumulated hashes,
+but are not entries in `effective_sources`. The following diagram shows how
+extraction saves the accumulated pair and the source-file digests in
+`block_info.json`:
+
+```mermaid
+flowchart TB
+    sources["Accumulated message.ads and print_message.adb"]
+    sources --> snapshot("source_snapshot()")
+    sources --> encoding("example_bytes()")
+    settings["Generated configuration and requested settings"] --> encoding
+    hashes("_complete_example() calculates both accumulated hashes")
+    encoding -->|Encoded bytes| hashes
+    snapshot -->|effective_sources| record["block_info.json"]
+    hashes -->|accumulated_text_hash and accumulated_text_hash_short| record
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a
+    class sources,settings,record data
+    class encoding,snapshot,hashes code
+```
+
+The [checking input fingerprint](#identifying-the-inputs-to-a-check) includes
+these recorded source digests and the actual extracted file contents. It also
+includes tools and checking options that `accumulated_text_hash_short` does
+not describe. A saved `accumulated_text_hash_short` value or source-digest
+mapping alone cannot establish that a checking result remains valid.
+
 ### Handling extraction failures
 
 For a failed block, restoring accumulated sources and removing saved
@@ -1302,42 +1595,111 @@ its physical source files remain unchanged.
 
 ### Finding a record for a source location
 
-A consumer that displays saved output needs to distinguish repeated blocks
-without assuming a directory name. [identities.find_block_directory()](src/rst_code_example_pipeline/identities.py)
-searches a project's original text-hash directory and its suffixed variants.
-It reads their block information and requires a matching project, normalized
-source filename, public `text_hash_short` value, and source line range.
-Exactly one readable match is required. If there is no match or more than
-one match, the function returns `None`, so the consumer can leave output
-unavailable instead of choosing arbitrarily.
+A tool displaying an example from a ReST document may know its source path,
+line number, and text without knowing its accumulated dependencies. It
+needs to connect that location to the directory containing the matching
+extracted files. Lookup searches the saved records and verifies a matching
+directory's inputs before returning its path.
 
-The caller supplies a line index in the original source document, with zero
-for the first line. The saved `line_start` and `line_end` use the same indices;
-the lookup includes `line_start` and excludes `line_end`. Relative source
-names in older saved records are resolved from the build directory, while
+The lookup in the following diagram works directly with files on disk.
+A directory kept only for cleanup can match if the metadata and files
+pass the same checks. `check-code` uses the catalog's list of current
+examples and excludes a directory kept only for cleanup.
+
+```mermaid
+flowchart TB
+    input["Build directory, project, source path, and line index"]
+    input --> lookup("find_block_directory()")
+    lookup --> validate{"Exactly one matching example with verified files?"}
+    validate -->|Yes| found["Verified example directory"]
+    validate -->|No| missing["None"]
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a
+    class input,found,missing data
+    class lookup,validate code
+```
+
+[identities.find_block_directory()](src/rst_code_example_pipeline/identities.py)
+searches a project's saved example directories, skipping `latest`. A candidate
+must match the requested project and normalized source filename. Its saved line
+range must contain the requested line. Its `accumulated_text_hash_short` must
+match the directory name. Supplying a known `accumulated_text_hash_short`
+restricts the search to that directory; supplying `None` permits lookup without
+knowing the public reference in advance. The lookup excludes copies saved
+for diagnostic checking because their
+files describe incomplete source accumulation.
+
+Lookup also recalculates `accumulated_text_hash` to verify the complete
+saved inputs. It uses
+[identities.saved_example_bytes()](src/rst_code_example_pipeline/identities.py)
+to read and encode the source files named in `effective_sources`, or in
+`source_files` when the accumulated source mapping is empty, together with
+regular `.gpr` and `.adc` files directly inside the example directory. The
+recalculated `accumulated_text_hash` must equal the saved value. Missing or
+unreadable named files and mismatched accumulated hashes exclude that
+candidate. A directory name matching `accumulated_text_hash_short` alone
+does not verify its contents.
+
+The saved source names determine which sources enter this comparison.
+Compiler-generated source files that are not in that list, logs, object
+files, and generated subdirectories are excluded. Checking an example can
+therefore create build output without making that output part of the
+complete-example hash.
+
+The caller supplies a zero-based line index in the original source document.
+The saved `line_start` is inclusive and `line_end` is exclusive. Relative
+source filenames in saved metadata are resolved from the build directory;
 the requested source path is resolved from the caller's working directory.
-The function does not run checks, compare `occurrence_id`, or inspect source
-contents. Its result identifies a stored record, not proof that extraction
-or checking is up to date.
 
-The optional `text_sha256` argument adds an independent
-[SHA-256](https://docs.python.org/3/library/hashlib.html#hashlib.sha256)
-comparison with the current block body. The caller hashes its exact UTF-8
-text, including any trailing newline. For each otherwise matching record, the
-function requires the block text stored in its `text` field to be a string. It
-encodes that string as UTF-8, computes its SHA-256 digest, and compares the
-result with `text_sha256`. It applies no whitespace or newline normalization
-and does not use a stored digest field in place of this comparison. A
-different body with the same public lookup value is therefore excluded when
-its SHA-256 digest differs.
+The caller can hash the exact UTF-8 bytes of the displayed block body,
+including any trailing newline, and pass the result as `text_hash`.
+For a candidate that otherwise matches, the function hashes the saved
+`text` exactly as stored and compares the two hashes. Both calculations
+preserve the body whitespace and newlines. The optional argument follows
+`base_project_dir`. Omitting it skips only this body comparison. Lookup
+still verifies the complete saved files.
 
-This argument follows the existing `base_project_dir` parameter, preserving
-older positional calls. Omitting it retains the earlier lookup without the
-additional body comparison. Older metadata needs no new field when its text
-matches. The function reads no accumulated source files or tool versions and
-validates no checking phases. Consumers must keep extraction and checking
-current; a body match alone cannot establish that preceding declarations or
-saved results remain valid.
+Exactly one valid candidate is required. No match or multiple matches produce
+`None`. If searching the project directory raises `OSError` or `ValueError`, the
+function returns `None`. It skips individual candidates that raise `OSError`,
+`ValueError`, or `TypeError`. Other loading or path-resolution errors can
+propagate. A caller can read the matching metadata's
+`accumulated_text_hash_short` to display the public reference or locate the
+example in a source archive.
+
+For example, an editor showing `with Ada.Text_IO;` on printed line 6 of
+`first_steps.rst` passes index 5. In this example, `current_rst` is the
+document text currently open in the editor. Parsing it computes the
+block's `text_hash` from the de-indented body, including the newline
+after `end Hello;`. The editor can pass that hash while leaving the
+complete example reference unknown.
+
+```python
+from rst_code_example_pipeline.blocks import Block
+from rst_code_example_pipeline.identities import find_block_directory
+
+current_block = Block.get_blocks_from_rst("first_steps.rst", current_rst)[0]
+body_hash = current_block.text_hash
+
+example_directory = find_block_directory(
+    "test_output",
+    "Hello",
+    "first_steps.rst",
+    5,
+    accumulated_text_hash_short=None,
+    text_hash=body_hash,
+)
+```
+
+For the settings in [the saved results example](#saved-results), this returns
+the absolute path ending in
+`test_output/projects/Hello/118ec30f455860e8e7e4cdaadec8550b`.
+
+If the greeting in the editor changes to `Hello!`, the current body
+has a different `text_hash`. Passing the old hash can still find the old
+example because it matches the saved body. A match also supplies no
+information about changes to an earlier declaration. To check the
+current dependencies or tools, extract and check again.
 
 ## Checking
 
