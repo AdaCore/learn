@@ -887,7 +887,7 @@ shown above and the fields for splitting and recovery.
 | `accumulated_text_hash_short` | The compact hash of the encoded files and settings. For a complete example, it is the public reference and directory name. |
 | `effective_sources` | Every source file available to this example, mapped to its byte digest. It includes files supplied by preceding blocks of the same project. |
 | `extraction` | The splitting inputs and their cache key when known, or `null` otherwise. It is omitted from this excerpt; the [cache and metadata excerpts](#loading-and-validating-a-cache-entry) show how the field refers to a separate file containing the cached source text. |
-| `accumulation_failures` | A list of dictionaries describing failures in preceding blocks when extraction saved this block for diagnostic checking. |
+| `accumulation_failures` | A list of dictionaries describing failures in preceding blocks when extraction saved this block for [diagnostic checking](#continuing-after-a-block-fails). |
 
 ### Keeping the sources for each example
 
@@ -1306,8 +1306,8 @@ function](src/rst_code_example_pipeline/identities.py) performs this encoding.
 calculates `accumulated_text_hash` and `accumulated_text_hash_short` from those
 same bytes. The `accumulated_text_hash` field supports internal verification of
 a saved example. For a complete example, `accumulated_text_hash_short`
-names its public directory within the project location. The diagnostic
-copies saved after a failure have separate
+names its public directory within the project location. The [diagnostic
+copies saved after a failure](#continuing-after-a-block-fails) have separate
 directory names, even when their available inputs are identical to a
 complete example's. The block's local `text_hash` and
 `text_hash_short` describe only its own text.
@@ -1752,69 +1752,454 @@ warnings and do not reject the extracted example.
 Saving the cache file happens before saving the final checking selection;
 a later failure does not undo a cache file already written.
 
+#### Block failures during extraction
+
+A block fails when an error prevents the extractor from preparing or
+saving that block's example. The parser can read a block successfully
+even when extraction later rejects one of its declarations.
+
+##### A required button option is missing
+
+The middle block of the [Recovery example](#handling-extraction-failures)
+declares project `Recovery` and the Ada package `Message`. Its directive
+omits the required button option.
+
+```rst
+.. code:: ada project=Recovery
+
+    package Message is
+       Text : constant String := "Rejected";
+    end Message;
+```
+
+The parser reads the package text. The extractor reports the missing
+button option before it splits the block or changes `message.ads`.
+The `no_button` option supplies the required declaration for this block
+when no build, run, or proof is requested.
+
+##### Splitting produces no source files
+
+For C blocks, a filename marker such as `!hello.c` tells the extractor
+where to put the lines that follow it. The block below contains a C
+function and omits the marker.
+
+```rst
+.. code:: c compile_button project=Return_Zero
+
+    int main(void) {
+        return 0;
+    }
+
+The program returns zero.
+```
+
+The splitter produces no files, so extraction reports
+`Failed to chop example, skipping`. It cannot build an example directory
+for this block. Adding `!hello.c` before the function gives the splitter
+a filename for those lines.
+
+##### Two blocks produce the same example
+
+In the [repeated-client
+example](#repeating-a-client-after-changing-the-package), removing the
+second package declaration leaves both clients using
+`message.ads` with `"First"`. Their files and settings match, so both clients
+would use the same directory. Extraction saves the first client and
+reports a duplicate for the second. The first client's directory stays
+associated with the first block.
+
+##### Writing the block description fails
+
+Suppose extraction has prepared the source files, accepted the
+destination, and copied the files there. If writing `block_info.json`
+then raises a filesystem error, extraction reports a failure for that
+block. Checking would still need the missing description to know which
+checks the declaration requested. The extractor leaves the block out of
+the current records and attempts to remove the partial directory. The
+[Recovery example](#handling-extraction-failures) also follows the effect
+of this failure on the sources available to later blocks.
+
+When the cache has no usable entry, the extractor splits the block.
+If the split and the remaining work succeed, extraction saves the
+example normally.
+
+During full extraction, `extract-code` reports a block failure at the
+block's source location and leaves that block out of the examples saved
+in the run. A missing project name stops extraction before it prepares
+individual blocks. Build and program outcomes come later, during
+[checking](#checking).
+
+#### Continuing after a block fails
+
+Full extraction continues after a block fails so one run can reveal errors
+in several blocks. Later blocks in the same project use the files that
+extraction could collect. These blocks have a source accumulation error
+because their inputs exclude the changes from an earlier failed block.
+Earlier blocks and other projects in the document keep their own outcomes.
+
+**Diagram focus:** Recover accumulated sources before continuing a full
+extraction.
+
+```mermaid
+flowchart LR
+    select("Select documents") --> parse("Parse blocks")
+    parse --> sources("Split or reuse")
+    sources --> snapshot("Write snapshots")
+    snapshot --> inventory("Save inventory")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,parse,inventory context
+    class sources,snapshot code
+```
+
+After a failure, [analyze_file()](
+src/rst_code_example_pipeline/extract_projects.py) attempts to restore the
+project's sources to their state before the failed block. That block
+produces no saved record for checking. For each later block in the same
+project and document, extraction reports where earlier blocks failed and
+tries to prepare the later block's files. It reports any new error at
+that block's location. When preparation and saving succeed, the later
+block's `block_info.json` keeps a record of the preceding failures in
+`accumulation_failures`.
+
+Each failure is a dictionary with three keys.
+
+- `line` points to the failed block in the version of the document that
+  extraction read.
+- `text_hash` identifies the failed block's own code body, which can help
+  recognize it after it moves. The value is `null` when unavailable.
+- `message` explains what went wrong during extraction.
+
+For example, if blocks at lines 9 and 33 fail in the same project, a
+client at line 18 records the failure at line 9. A client at line 39
+records both failures in document order. The checking command reports the
+saved failures for each client alongside any errors it finds in that
+client's requested checks.
+
+For example, suppose extraction of the second package declaration fails in
+the [four-block `message_versions.rst` example](
+#repeating-a-client-after-changing-the-package). The final client receives
+`message.ads` containing `"First"`. Its files and settings now match the
+first client's, so the extractor saves the final client in a separate
+directory whose name starts with `incomplete-`. The suffix is derived
+from the later block's document path, its line, and its
+`accumulated_text_hash_short`. The first client's directory stays
+available under its original reference. Checking can still build and
+run the final client and reports a failure even if it
+prints `First` successfully. The [Recovery example](
+#handling-extraction-failures) shows the commands and the saved outcome
+for a similar case.
+
+The extractor removes a failed block's partially written example directory if it
+had accepted that destination for writing. After a full extraction,
+[cleanup](#updating-one-source-and-cleaning-older-output) looks for earlier example directories
+that this run no longer produces. It preserves destinations protected by a
+duplicate or collision error.
+
+Targeted extraction first prepares every block in the selected project
+using temporary files. If preparation fails, extraction stops updating that
+project before changing any of its saved examples. See
+targeted extraction for when this pass runs and
+[extraction failures](#handling-extraction-failures) for the effects of a
+failure during recovery.
+
 ### Handling extraction failures
 
-For a failed block, restoring accumulated sources and removing saved
-occurrence output are separate operations. Restoring the project's `latest`
-directory lets later blocks continue with earlier declarations. Removing
-the failed occurrence's output prevents consumers from reading its older
-saved result as the output of a successful extraction.
+After [an error in one block](#block-failures-during-extraction), earlier
+completed examples stay on disk. Extraction can also fail when saving
+the document's inventory entry or the selection file. The recovery steps
+depend on which operation failed and whether the extractor had already
+changed the project's accumulated sources.
 
-Before changing sources, [analyze_file()](src/rst_code_example_pipeline/extract_projects.py)
-validates the block's declarations. It requires a
-button indicator unless a [no-check or syntax-only declaration](#code-block-declarations)
-exempts the block. A [no_button indicator](src/rst_code_example_pipeline/blocks.py)
-explicitly requests none of the build, run, or proof actions. Proof requires
-Ada unless one of those same exemptions applies. Exempt blocks still need successful source extraction.
+**Diagram focus:** Recover sources and keep an accurate record of completed
+output.
 
-The [_source_transaction() helper](src/rst_code_example_pipeline/extract_projects.py)
-is a [context manager](https://docs.python.org/3/library/contextlib.html#contextlib.contextmanager).
-Its caller uses a with statement: the helper prepares sources before the
-body runs and handles recovery if the body raises an error. It backs up the
-project's accumulated `latest` directory and prepares a temporary copy with
-the block's source changes. The helper obtains this block's source contents
-from the extraction cache or by splitting again. The result must contain at
-least one file, and each output filename must contain no directory components. After writing
-and hashing those files, the helper installs the prepared tree as `latest`.
-While that tree is installed, the caller writes the occurrence's source
-directory, generated project files, and block information. Only after the
-context exits normally does the caller retain the new source filenames and
-add the active occurrence to the records emitted by this input file.
+```mermaid
+flowchart LR
+    select("Select documents") --> parse("Parse blocks")
+    parse --> sources("Split or reuse")
+    sources --> snapshot("Write snapshots")
+    snapshot --> inventory("Save inventory")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,parse context
+    class sources,snapshot,inventory code
+```
+
+After a block fails, extraction attempts to restore the project's `latest`
+directory so later blocks can use the earlier declarations. It also removes a
+partial example directory if it had accepted that destination for writing, and
+checks which directories from earlier runs the document still needs. A directory
+protected after a [duplicate or collision
+error](#rejecting-duplicate-examples-and-hash-collisions) stays in place.
+
+[analyze_file()](src/rst_code_example_pipeline/extract_projects.py) uses
+[execution.extract_build()](src/rst_code_example_pipeline/execution.py) to lock
+the build directory while it loads the inventory, prepares and writes examples,
+and saves the catalog and selection. The lock is stored in the build root's
+`.rst_pipeline/extract.lock`. It uses an exclusive local
+[flock](https://docs.python.org/3/library/fcntl.html#fcntl.flock) without an
+overall wait deadline. Concurrent extraction calls for that build root wait for
+one another before reading the inventory or claiming destinations. The state
+directory and lock file must not be symbolic links, and the lock must be a
+regular file. The helper closes its file descriptors on exit but retains the
+lock file; do not unlink it while extraction processes might use it. This lock
+does not coordinate with the per-example [checking
+lock](#serializing-checks-of-one-example), and it provides no filesystem
+rollback after a process dies.
+
+A multi-document incremental invocation holds `extract.lock` once per
+document extracted. Its operations run in this order.
+
+1. `incremental.select()` reads the earlier inventory to select work
+   before any call acquires `extract.lock`.
+2. The command cleans up output for deleted documents. Inventory writes
+   can take the [catalog writer lock](#recovering-catalog-storage-and-exports).
+3. Each call to `analyze_file()` acquires `extract.lock` before loading
+   that document's current inventory and releases it on exit. Another
+   invocation can run its own selection or cleanup while a document is
+   being extracted, or acquire the lock between document updates.
+
+Before changing sources,
+[analyze_file()](src/rst_code_example_pipeline/extract_projects.py) validates
+the block's declarations. It requires a button indicator unless a [no-check or
+syntax-only declaration](#code-block-declarations) exempts the block. A
+[no_button indicator](src/rst_code_example_pipeline/blocks.py) explicitly
+requests none of the build, run, or proof actions. Proof requires Ada unless one
+of those same exemptions applies. Exempt blocks still need successful source
+extraction.
+
+The example below uses `recovery_example.rst` to show how checking can
+still run a client after extraction misses a change to its dependencies.
+The middle block deliberately omits the required button indicator.
+
+```rst
+Continue after an invalid declaration
+=====================================
+
+.. code:: ada no_button project=Recovery
+
+    package Message is
+       Text : constant String := "Kept";
+    end Message;
+
+The next block is invalid because it has no button indicator.
+
+.. code:: ada project=Recovery
+
+    package Message is
+       Text : constant String := "Rejected";
+    end Message;
+
+The final client needs the package declaration from the preceding block.
+
+.. code:: ada run_button project=Recovery main=print_message.adb
+
+    with Ada.Text_IO;
+    with Message;
+
+    procedure Print_Message is
+    begin
+       Ada.Text_IO.Put_Line (Message.Text);
+    end Print_Message;
+
+The value printed by the client depends on which declaration is available.
+```
+
+The extraction command runs from the document's directory.
+
+```sh
+extract-code --build-dir test_output recovery_example.rst
+```
+
+The command reports the missing button indicator for the middle block and
+the source accumulation error for the final client. It exits with status `1`.
+It saves the first declaration and a copy of the final client for checking.
+The client's `message.ads` still contains `Kept`. Immediately after
+extraction, these files are present in the project directory.
+
+```text
+test_output/projects/Recovery/
+|-- latest/
+|   |-- message.ads
+|   `-- print_message.adb
+|-- <first-declaration-directory>/
+|   |-- message.ads
+|   `-- block_info.json
+`-- incomplete-<directory-suffix>/
+    |-- message.ads
+    |-- print_message.adb
+    |-- main.gpr
+    |-- main.adc
+    `-- block_info.json
+```
+
+The directory labels stand for the emitted names. All three copies of
+`message.ads` contain the first declaration.
+
+```ada
+package Message is
+   Text : constant String := "Kept";
+end Message;
+```
+
+The final client's `block_info.json` contains this dictionary in its
+`accumulation_failures` list. The `text_hash` identifies the package
+declaration containing `"Rejected"`.
+
+```json
+{
+  "line": 12,
+  "text_hash": "78f243485ef97322bf835cb6fbe30f597c211b193955c7034928af0b779e80a5a852b50a55e6c11afe37f9bb4ff91e2fbd3ac56351c1281d17a9bf2163114079",
+  "message": "Expected at least 'no_button' indicator, got none!"
+}
+```
+
+The checking command can run separately after extraction reports the failure.
+
+```sh
+check-code --build-dir test_output
+```
+
+The client's `run.log` contains `Kept`. Its `block_checks.json` records that
+the `RUN` phase succeeded, the `ACCUMULATION` phase failed, and the overall
+`status_ok` is `false`. `check-code` reports the earlier failure's location
+and missing button indicator from `block_info.json` and exits with
+status `1`. If the client also contains a misspelled name, checking
+reports the compiler diagnostic as well.
+
+The inventory entry is incomplete because the middle block failed during
+declaration validation. The diagram shows how extraction records that
+failure and how it affects the checking result for the final client.
+
+```mermaid
+flowchart TB
+    first["First declaration"] --> sources["message.ads: Kept"]
+    invalid["Missing button indicator"] --> error("Report declaration failure")
+    sources --> client["Final client with Kept"]
+    error --> client
+    client --> mark("Save sources and earlier failure")
+    mark --> outcome("Extraction exits with status 1")
+    mark --> check("Checking reports the earlier failure")
+    check --> result["RUN passes, overall result fails"]
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a
+    class first,sources,invalid,client,result data
+    class error,mark,outcome,check code
+```
+
+Failures during source preparation or example writing need additional
+recovery, described below. The declaration example does not exercise those
+later restoration steps.
+
+The [_source_transaction()
+helper](src/rst_code_example_pipeline/extract_projects.py) is a [context
+manager](
+https://docs.python.org/3/library/contextlib.html#contextlib.contextmanager).
+Its caller uses a with statement: the helper prepares sources before the body
+runs and handles recovery if the body raises an error. It backs up the project's
+accumulated `latest` directory and prepares a temporary copy with the block's
+source changes. The helper obtains this block's source contents from the
+extraction cache or by splitting again. The result must contain at least one
+file, and each output filename must contain no directory components. After
+writing and hashing those files, the helper installs the prepared tree as
+`latest`. While that tree is installed,
+[_complete_example()](src/rst_code_example_pipeline/extract_projects.py) copies
+the accumulated sources into a temporary candidate directory, generates the
+requested project files, and calculates `accumulated_text_hash` and
+`accumulated_text_hash_short`.
+
+[_analyze_file()](src/rst_code_example_pipeline/extract_projects.py)
+validates the destination and writes the active example and its description.
+After writing the example files and `block_info.json` and completing
+source preparation, it keeps the new source filenames and adds the example
+to the list of records for the document. The inventory update comes later.
 
 Preparation failures leave the preceding `latest` tree untouched. If
 installation or the with statement's body fails, `_source_transaction()`
-attempts to restore the preceding tree and re-raises the error. If no
-preceding tree existed, recovery removes the new tree instead. This helper
-restores only `latest`, not an older occurrence directory. Its caller
-separately removes partial output and uses [_remove_occurrence()](src/rst_code_example_pipeline/extract_projects.py)
-to remove saved directories under the [source, project, and occurrence
-matching rules](#keeping-the-sources-for-each-example). A directory rejected
-because its saved occurrence ID belongs to another block is preserved,
-including during full extraction's cleanup.
+attempts to restore the preceding tree and re-raises the error. If no preceding
+tree existed, recovery removes the new tree instead. This helper restores only
+`latest`, not an older example directory. Its caller separately removes partial
+output for a destination it had accepted for writing. Cleanup compares
+earlier directory names with the paths saved for the current examples to
+decide [which directories it can remove](#updating-one-source-and-cleaning-older-output).
+Cleanup preserves a destination protected after a duplicate or collision
+error, including after full extraction.
 
-These steps do not provide a whole-document rollback. Earlier completed
-occurrences remain saved when a later block or final selection write fails.
-Errors during restoration can interrupt recovery. Temporary-directory cleanup
-after installation can fail without restoring the preceding `latest` tree. The
-public `analyze_file()` wrapper restores the caller's working directory. For
-compiler-based extraction, `_source_transaction()` keeps its temporary tool
-environment open while identifying the splitting inputs and obtaining the
-source contents, either from the cache or by splitting the block. It closes
-the environment when that work finishes. Failures in those cleanup operations
-can also propagate.
+Earlier completed examples remain saved when a later block or the final
+selection write fails. A restoration error can leave `latest` only
+partly restored. Removing a temporary working directory after installation
+can also fail after the new `latest` is already in place.
 
-The [extract-code command](README.md#exit-status) combines
-returned failure flags across its input documents. It also catches
-[OSError](https://docs.python.org/3/library/exceptions.html#OSError),
-[ValueError](https://docs.python.org/3/library/exceptions.html#ValueError), and
-[TypeError](https://docs.python.org/3/library/exceptions.html#TypeError) from
-processing one input file, reports the error, and attempts later files. If
-one of those errors occurs while initializing the selection file, the
-command continues extraction without selection updates. These failures
-produce exit status `1`. A run without extraction errors exits with status
-`0`. A missing project name raises [SystemExit](https://docs.python.org/3/library/exceptions.html#SystemExit)
-and stops immediately. Other unhandled errors, including build root setup
+During compiler-based extraction, `_source_transaction()` closes its
+temporary tool environment after it obtains the source contents.
+The per-block handler reports an exception removing those links or
+temporary directories as a block failure. If source restoration raises
+another error, that error can replace the original one. Errors outside the
+per-block handler, such as a failure restoring the caller's working
+directory, can propagate from `analyze_file()`.
+
+Consider the same `Recovery` document with `no_button` added to the middle
+block. Suppose extraction installs the `"Rejected"` version of `message.ads` in
+`latest` and then fails while writing that block's `block_info.json`. If
+recovery succeeds, it restores the `"Kept"` version of `message.ads` in `latest`
+and removes the partial example directory. Extraction can then save the final
+client with the restored `message.ads` and the accumulation error. When
+checked, the client prints `Kept` and its overall result is a failure.
+
+Targeted extraction adds a preparation step before resetting the project's
+`latest` directory in the build tree or writing selected examples. It prepares
+every block in the selected project using temporary files and copied block
+descriptions. If preparation fails, the project's existing examples stay in
+place and extraction reports failure. If preparation succeeds but writing the
+selected example fails, the extractor attempts to restore the earlier sources
+and remove any partial output it accepted for writing.
+
+For example, after a new invalid declaration prevents preparation for
+the last client in `message_versions.rst`, its old directory stays on
+disk. Since the document changed and the extractor could not verify the
+current example, the old path is kept for cleanup in `retained_records`.
+`check-code` does not select it as current. If the document bytes are
+unchanged and the saved metadata still matches, the inventory can keep
+the protected record current. See
+[Updating one source and cleaning older
+output](#updating-one-source-and-cleaning-older-output).
+
+The [extract-code command](#extracted-files) reports a document failure
+and continues to later documents when it receives a failure flag or
+catches [OSError](https://docs.python.org/3/library/exceptions.html#OSError),
+[ValueError](https://docs.python.org/3/library/exceptions.html#ValueError), or
+[TypeError](https://docs.python.org/3/library/exceptions.html#TypeError).
+Any such failure gives the command exit status `1`. A run without
+extraction errors exits with status `0`.
+
+If initializing the selection file raises one of those errors, the command
+also exits with status `1` after continuing extraction without writing a
+new selection. An older selection may still exist and can be read by
+`check-code` if it passes validation. Its contents cannot be assumed to
+describe this extraction. See
+[Selecting records for checking](#selecting-records-for-checking) for the
+checks performed on a named file.
+
+A missing project name raises
+[SystemExit](https://docs.python.org/3/library/exceptions.html#SystemExit)
+and stops immediately. Other unhandled errors, including build-root setup
 failures, can also stop the run.
+
+Use the following cases to determine what checking can select after a full
+extraction fails. The [inventory update and invalidation
+rules](#updating-one-source-and-cleaning-older-output) explain when earlier
+records are cleared.
+
+| Failure | Later blocks in the document | Later documents | What checking can select from this document |
+| --- | --- | --- | --- |
+| A [block fails](#block-failures-during-extraction) and extraction recovers successfully. | Extraction continues. It reports preceding failures for later blocks in the same project. | Extraction continues. | Current records, including later blocks saved for diagnostic checks. |
+| An error escapes document processing. | Extraction stops processing that document. | Extraction continues if the command handles the exception. | No current examples from the document if invalidation succeeds. |
+| A selected block has no project name. | Extraction stops with `SystemExit`. | The command exits. | No current examples from the document if invalidation succeeds. |
 
 ### Tracking sources across extractions
 
@@ -1900,7 +2285,7 @@ range must contain the requested line. Its `accumulated_text_hash_short` must
 match the directory name. Supplying a known `accumulated_text_hash_short`
 restricts the search to that directory; supplying `None` permits lookup without
 knowing the public reference in advance. The lookup excludes copies saved
-for diagnostic checking because their
+for [diagnostic checking](#continuing-after-a-block-fails) because their
 files describe incomplete source accumulation.
 
 Lookup also recalculates `accumulated_text_hash` to verify the complete
