@@ -219,6 +219,20 @@ LOCKED_SAVE = processes.WORKERS / "catalog_locked_save.py"
 # ---------------------------------------------------------------------------
 
 class TestCatalogLocks:
+    @pytest.mark.parametrize("checking_mode, milliseconds", [
+        ("inline", 1000), ("parallel", 5000), ("other_catalog", 1000),
+    ])
+    def test_check_session_configures_sqlite_wait_for_its_parallel_catalog(
+        self, tmp_path, checking_mode, milliseconds
+    ):
+        store, _, _, metadata, _, _ = _published(tmp_path)
+        roots = {"inline": None, "parallel": store.root, "other_catalog": tmp_path}
+        session = inventory.CheckSession(str(metadata), defer_inventory_for=roots[checking_mode])
+        assert session.catalog is not None
+
+        with session.catalog._connection() as connection:
+            assert connection.execute("PRAGMA busy_timeout").fetchone()[0] == milliseconds
+
     @pytest.mark.parametrize("release_before_deadline", [False, True])
     def test_writer_lock_really_contends_and_is_bounded(
         self, tmp_path, release_before_deadline
