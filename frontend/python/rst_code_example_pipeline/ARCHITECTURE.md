@@ -3229,75 +3229,194 @@ fail after some results have been saved to the catalog.
 
 ### Checking independent examples in parallel
 
-[check_projects.check_projects()](src/rst_code_example_pipeline/check_projects.py)
-controls scheduling for `check-code`. Its positive `jobs` argument defaults
-to one. It first discovers records, excludes inactive blocks, resolves metadata
-paths through symbolic links, and keeps each resulting path once. It sorts
-work by project name and then resolved metadata path. The count reported for
-a project in verbose output describes that project's resulting work list.
+Checks of separate example directories can run at the same time. Parallel
+checking distributes selected records among a limited number of worker
+processes, while the parent process collects their outcomes and diagnostics.
+Each worker uses the same checking procedure as a sequential run. The
+[per-example lock](#serializing-checks-of-one-example) coordinates workers
+and other commands that select the same directory.
 
-With `jobs=1`, the function calls its local [check_block() helper](src/rst_code_example_pipeline/check_projects.py)
-in the same process using the current module options. Larger counts use
-[ProcessPoolExecutor](https://docs.python.org/3/library/concurrent.futures.html#concurrent.futures.ProcessPoolExecutor)
-with Python's [spawn start method](https://docs.python.org/3/library/multiprocessing.html#contexts-and-start-methods).
-Each worker starts a separate interpreter and can handle multiple tasks.
-The parent limits the number of these worker processes to `jobs`; tools
-launched by a worker may create more processes or threads. Python API callers
-using parallel mode must follow the start method's requirement for a safely
-importable main module, usually with an `if __name__ == "__main__"` entry guard.
-The installed command already supplies its entry guard.
+The parent submits `Greeting_Demo` first and `Hello` second in the
+following diagram. Suppose `Hello` finishes first. Each worker commits
+its fresh result and writes the result export before returning its
+messages. The parent still displays the `Greeting_Demo` messages first.
+
+```mermaid
+sequenceDiagram
+    participant P as Parent process
+    participant G as Greeting_Demo worker
+    participant H as Hello worker
+    participant C as Catalog
+    P->>G: Submit first check
+    P->>H: Submit second check
+    H->>C: Commit Hello result
+    Note over H: Export Hello block_checks.json
+    H-->>P: Return Hello messages
+    Note over P: Wait for the first check
+    G->>C: Commit Greeting_Demo result
+    Note over G: Export Greeting_Demo block_checks.json
+    G-->>P: Return Greeting_Demo messages
+    Note over P: Print Greeting_Demo messages, then Hello messages
+    P->>C: Refresh the build directory's inventory.json
+```
+
+With a catalog, each worker saves the result under its own example
+reference and exports `block_checks.json` beside that example's metadata.
+After the workers finish, the parent refreshes `inventory.json` for the
+build directory from the committed results. This avoids rewriting the full
+inventory each time a worker saves one result. The parent attempts the
+refresh even if a worker reports an error.
+
+[check_projects.check_projects()](
+src/rst_code_example_pipeline/check_projects.py) controls scheduling for
+`check-code`. Its positive `jobs` argument defaults to one. It first discovers
+records, excludes inactive blocks, resolves metadata paths through symbolic
+links, and keeps each resulting path once. It sorts work by project name and
+then resolved metadata path. The count reported for a project in verbose output
+describes that project's resulting work list.
+
+With `jobs=1`, the function calls its local [check_block()
+helper](src/rst_code_example_pipeline/check_projects.py) in the same process
+using the current module options. Larger counts use [ProcessPoolExecutor](
+https://docs.python.org/3/library/concurrent.futures.html#concurrent.futures.ProcessPoolExecutor)
+with Python's [spawn start method](
+https://docs.python.org/3/library/multiprocessing.html#contexts-and-start-methods).
+Each worker starts a separate interpreter and can handle multiple tasks. The
+parent limits the number of these worker processes to `jobs`; tools launched by
+a worker may create more processes or threads. Python API callers using parallel
+mode must follow the start method's requirement for a safely importable main
+module, usually with an `if __name__ == "__main__"` entry guard. The installed
+command already supplies its entry guard.
+
+From the directory containing `simple_decl.rst` and `first_steps.rst`,
+save a selection containing `Greeting_Demo` and `Hello`, then check
+those records with two workers. Use the existing `test_output` directory
+from the walkthroughs.
+
+```sh
+extract-code --build-dir test_output \
+  --extracted_projects test_output/selected.json \
+  simple_decl.rst first_steps.rst
+check-code --build-dir test_output \
+  --extracted_projects test_output/selected.json --jobs 2 --verbose
+```
+
+The parent prints the diagnostics for `Greeting_Demo` before those for
+`Hello`, regardless of which worker finishes first.
 
 #### Passing options into a worker
 
-Before submitting tasks, the parent calls [workers.capture_options()](src/rst_code_example_pipeline/workers.py).
-It copies verbosity, diagnostic settings, column limit, force and reuse flags,
-and the toolchain configuration into a [CheckOptions](src/rst_code_example_pipeline/workers.py)
-object. Configuration is serialized JSON containing paths, defaults, and version
-lists. Each task receives that object, a copied `CodeBlock`, and the resolved
-metadata filename. It receives no open catalog connection and does not depend
-on module changes inherited from the parent.
+A worker starts in a separate Python interpreter, so it needs an explicit
+copy of the selected record and checking configuration. Passing those
+options with each task keeps its requested tools and checking behavior
+consistent with the parent command.
 
-[workers.check_record()](src/rst_code_example_pipeline/workers.py) saves the worker
-process's earlier configuration, installs the supplied configuration, and redirects
-standard output and error to separate text buffers. It calls the same public
-[check_code_block.check_block()](src/rst_code_example_pipeline/check_code_block.py)
-API used for inline checking. The worker attempts to restore its working
-directory and earlier configuration in a `finally` clause, so later tasks in
-that process can begin with the prior values. An error during restoration can
-escape instead of producing a result.
+**Diagram focus:** Pass the selected record and checking options to a worker.
 
-For an existing catalog, [CheckSession](src/rst_code_example_pipeline/inventory.py)
-compares the supplied block's serialized fields with a `CodeBlock` reconstructed
-from the current metadata bytes before any tool-version probe. This rejects
-queued declarations that no longer describe that catalog record. The usual
-metadata digest and later publication-token checks still apply. Standalone
-checking without a catalog does not perform this additional declaration
-comparison. No-check blocks return before opening a session or preparing tools.
+```mermaid
+flowchart TB
+    select("Select records") --> parent("Parent submits task")
+    parent -->|Copied CodeBlock, metadata path, and CheckOptions| worker
+    worker("Worker receives task") --> prepare("Prepare check")
+    prepare --> reuse{"Reuse result?"}
+    reuse -->|No| run("Run checks")
+    run --> save("Save result")
+    reuse -->|Yes| confirm("Confirm saved result")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class reuse,run,save,confirm context
+    class select,parent,worker,prepare code
+```
 
-#### Serializing checks of one example
+Before submitting tasks, the parent calls
+[workers.capture_options()](src/rst_code_example_pipeline/workers.py). It copies
+verbosity, diagnostic settings, column limit, force and reuse flags, and the
+toolchain configuration into a
+[CheckOptions](src/rst_code_example_pipeline/workers.py) object. Configuration
+is serialized JSON containing paths, defaults, and version lists. Each task
+receives that object, a copied `CodeBlock`, and the resolved metadata filename.
+It receives no open catalog connection and does not depend on module changes
+inherited from the parent.
 
-The public checking function uses [execution.check_record()](src/rst_code_example_pipeline/execution.py)
-to lock the resolved metadata directory before it prepares the tool environment.
-The lock lives in that occurrence's `.rst_pipeline/check.lock`, independently
-of whether a catalog exists. Both checking commands hold it across result lookup,
+[workers.check_record()](src/rst_code_example_pipeline/workers.py) saves the
+worker process's earlier configuration, installs the supplied configuration, and
+redirects standard output and error to separate text buffers. It calls the same
+public [check_code_block.check_block()](
+src/rst_code_example_pipeline/check_code_block.py) API used for inline checking.
+The worker attempts to restore its working directory and earlier configuration
+in a `finally` clause, so later tasks in that process can begin with the prior
+values. An error during restoration can escape instead of producing a result.
+
+For an existing catalog,
+[CheckSession](src/rst_code_example_pipeline/inventory.py) compares the supplied
+block's serialized fields with a `CodeBlock` reconstructed from the current
+metadata bytes before any tool-version probe. It detects declarations
+that changed while the block was queued. While the worker is running,
+extraction can still replace or remove the current record. The session
+[checks the record again before saving](#keeping-a-record-of-checking-outcomes).
+The declaration comparison requires a catalog. No-check blocks return
+before opening a session or preparing tools.
+
+### Serializing checks of one example
+
+Two checking commands can select the same example directory at the same
+time. Because both can write build files, logs, and results, they must take
+turns for that directory. An example lock enforces this while allowing
+checks of different directories to proceed independently.
+
+**Diagram focus:** Hold the example lock across preparation, reuse, checks, and
+saving.
+
+```mermaid
+flowchart LR
+    select("Select records") --> prepare("Prepare check")
+    prepare --> reuse{"Reuse result?"}
+    reuse -->|No| run("Run checks")
+    run --> save("Save result")
+    reuse -->|Yes| confirm("Confirm saved result")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select context
+    class prepare,reuse,run,save,confirm code
+```
+
+The public checking function uses
+[execution.check_record()](src/rst_code_example_pipeline/execution.py) to lock
+the resolved metadata directory before it prepares the tool environment. The
+lock lives in that example's `.rst_pipeline/check.lock`, independently of
+whether a catalog exists. Both checking commands hold it across result lookup,
 tool execution, generated-file cleanup, and result publication. This lets
 different examples proceed independently while separate invocations checking the
 same resolved directory wait for each other.
 
-The helper uses an exclusive local [flock](https://docs.python.org/3/library/fcntl.html#fcntl.flock)
-with no overall wait deadline. Its state directory and lock file must not be
-symlinks, and its lock must be a regular file. It closes descriptors on exit but
-keeps the lock file between calls. Do not unlink that file while a checking
-process may use it: a new file at the same path would no longer be the file
-another process locked. This occurrence lock differs from the catalog's bounded
-writer lock. It coordinates checking of the physical output, not extraction or
-source-inventory updates.
+The helper uses an exclusive local
+[flock](https://docs.python.org/3/library/fcntl.html#fcntl.flock) with no
+overall wait deadline. Its state directory and lock file must not be symlinks,
+and its lock must be a regular file. It closes descriptors on exit but keeps the
+lock file between calls. Do not unlink that file while a checking process may
+use it: a new file at the same path would no longer be the file another process
+locked. The pipeline uses separate locks for checking files, document
+extraction, and catalog writes.
 
-Parent KeyboardInterrupt propagates, and process-pool shutdown can wait for
-running tasks. Completed catalog results and written files remain. Abrupt worker
-death can release its lock while external tools remain alive. The pipeline does
-not guarantee external-process termination, safe automatic retry, or a rollback
-of all filesystem changes after interruption.
+| Lock | Work it protects | When another command needs to wait |
+| --- | --- | --- |
+| Per-example checking lock | Tool setup, result lookup, checks, and result saving for one example directory. | Another check of that same directory waits. Checks of other directories can proceed. |
+| [Extraction lock](#handling-extraction-failures) | Preparing and writing examples and updating the inventory for one document in a build directory. | Another document extraction in that build directory waits. A check of `Hello` does not hold this lock. |
+| [Catalog writer lock](#recovering-catalog-storage-and-exports) | Catalog transactions and their JSON exports. | Checking and extraction writers using the same build directory can contend when they save. The lock has a one-second wait budget. |
+
+While one command checks `Hello`, a second check of `Hello` waits for the
+example lock before preparing tools. An extractor can process source files
+during that check. It may have to wait for the catalog writer lock if
+the checker is saving a result at the same time.
+
+Abrupt worker death can release its lock while external tools remain
+alive. The pipeline does not guarantee external-process termination,
+safe automatic retry, or a rollback of all filesystem changes after
+interruption.
 
 ### Toolchain setup
 
