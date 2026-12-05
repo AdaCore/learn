@@ -310,40 +310,199 @@ physical output after a later failure.
 
 ### Code-block declarations
 
+The declarations on a ReST code block supply the instructions used when the
+extractor [parses the block](#extraction) and checking runs the example. They
+identify the language and project, select the requested operations, and can
+specify a main program or an expected failure. The parser keeps these
+instructions with the example's text so later stages can use the declarations
+saved during extraction.
+
+**Diagram focus:** Parse the declarations that control extraction and checking.
+
+```mermaid
+flowchart LR
+    select("Select documents") --> parse("Parse blocks")
+    parse --> sources("Split or reuse")
+    sources --> snapshot("Write snapshots")
+    snapshot --> inventory("Save inventory")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,sources,snapshot,inventory context
+    class parse code
+```
+
 A [CodeBlock](src/rst_code_example_pipeline/blocks.py) object describes one
-example parsed from a [reStructuredText](https://docutils.sourceforge.io/rst.html)
-document. Its fields include the example text, language, project name,
-requested checks, and filenames produced by extraction. The parser reads
-checking instructions from additions to the `.. code::` directive and its
-`:class:` line. A project name groups related examples; dots in that name
-become directory separators in the extracted output.
+example parsed from a
+[reStructuredText](https://docutils.sourceforge.io/rst.html) document. It holds
+the example text, language, project name, and requested checks. Extraction later
+adds the generated filenames. The [Block.get_blocks_from_rst()
+parser](src/rst_code_example_pipeline/blocks.py) reads the `.. code::` directive
+and its optional `:class:` values to determine how to extract and check the
+example.
 
-For example, the README's `run_button` requests a build and a run, while
-`main=hello.adb` identifies the file that supplies the main program. A
-`compile_button` requests a build without a run, and `prove_button` requests
-Ada proof checking. Class values such as `ada-run` and `c-run` request a run
-for the named language. A run class naming the wrong language is reported
-as a failure.
+Extraction processes Ada and C directives and ignores code blocks in
+other languages. A supported block selected for extraction must name a
+project. If it has no project, `extract-code` stops with an error.
+[Checking](#running-the-requested-checks) can also receive a saved or
+caller-supplied CodeBlock directly. Such a record can name a language
+that ordinary extraction skips.
 
-Some declarations limit the work. The `ada-nocheck` and `c-nocheck` classes
-skip all checks. `nosyntax-check` suppresses syntax checking, and
-`ada-syntax-only` stops after syntax checking. Expected-failure classes,
-including `ada-expect-compile-error`, `c-expect-compile-error`, and
-`ada-run-expect-failure`, make the specified failure an expected outcome.
-They do not make an absent check count as a completed one.
+The `project=` option groups related examples under a common project name.
+That name also determines where extraction writes their files. For example,
+`project=Examples.Hello` places the examples under `projects/Examples/Hello/`,
+with a directory for each part of the name.
 
-The same object retains two public text-hash fields for existing callers and
-saved records. When omitted, `text_hash` is the hexadecimal
-[SHA-512 digest](https://docs.python.org/3/library/hashlib.html#hash-algorithms)
-and `text_hash_short` is the complete hexadecimal
-[MD5 digest](https://docs.python.org/3/library/hashlib.html#hash-algorithms), despite its name.
-Both are computed from `str(text).encode("utf-8")`; supplied values are retained.
-`text_hash_short` supplies an extracted directory-name prefix. Repeated
-occurrences and different bodies with colliding public hash values can share
-that prefix, so it does not establish equal text or accumulated sources.
-[Source snapshots](#keeping-the-sources-for-each-occurrence) and the separate
-[input fingerprint](#identifying-the-inputs-to-a-check) describe the files,
-text, tools, and options used for checking.
+The `run_button` option requests a build followed by a run.
+The `main=hello.adb` option identifies the source file containing the main
+program. The `compile_button` option requests a build without a run, and
+`prove_button` requests Ada proof checking. Class values such as `ada-run`
+and `c-run` request a run for the named language. During checking, a run
+class such as `c-run` causes an error if its language differs from the
+block's language.
+
+For the [`Hello` example](#the-hello-example), the parser creates a
+CodeBlock with language `ada`, project `Hello`, and main filename
+`hello.adb`. It keeps the `run_button` request as `run` in the `buttons`
+list and the de-indented Ada program as `text`.
+
+Authors can use the `:class:` line to request particular checks. Put it
+immediately below the directive, indented to the same level as the code
+body, and leave a blank line before the body. The following declaration
+uses `ada-run` to request a run.
+
+```rst
+.. code:: ada no_button project=Hello main=hello.adb
+    :class: ada-run
+
+    procedure Hello is
+    begin
+       null;
+    end Hello;
+```
+
+Unless a block skips all checks or asks for syntax checking only, its
+directive needs a button option. In the declaration above, `no_button`
+supplies an entry in `buttons` without requesting a build, run, or proof
+itself. The `ada-run` class requests the run and its build. A class
+alone leaves the button list empty. A block can also use `no_button`
+to request syntax checking without requesting a build, run, or proof.
+
+For blocks that reach the [`BUTTONS` phase](#running-the-requested-checks),
+pinning a toolchain version requires exactly the `no_button` option.
+The following example uses `gnat=16.1.0-1` to choose a release and the
+`ada-run` class to request the build and run. The release must be
+available under the [toolchain settings](#toolchain-setup).
+
+```rst
+.. code:: ada no_button project=Pinned_Hello main=hello.adb gnat=16.1.0-1
+    :class: ada-run
+
+    procedure Hello is
+    begin
+       null;
+    end Hello;
+```
+
+Proof requests require Ada.
+
+The `ada-nocheck` and `c-nocheck` classes skip all checks.
+`nosyntax-check` suppresses syntax checking, and `ada-syntax-only` limits
+checking to syntax. Expected-failure classes such as
+`ada-expect-compile-error`, `c-expect-compile-error`, and
+`ada-run-expect-failure` change the expected outcome of the specified step.
+
+The freshly parsed CodeBlock can be serialized as
+[JSON](https://www.json.org/json-en.html). This excerpt shows the
+declarations and hash fields for [`first_steps.rst`](#the-hello-example).
+Extraction fills in other output fields later. The tool-version entries
+come from configuration. With the [zero-based
+bounds](#finding-a-record-for-a-source-location) `[4, 12)`, a lookup covers
+printed lines 5 through 12 (the blank line after the directive, the program, and
+the blank line before the prose). The directive on printed line 4 is outside
+that range. In the excerpt, `\n` inside `text` represents a newline:
+
+```json
+{
+    "rst_file": "first_steps.rst",
+    "line_start": 4,
+    "line_end": 12,
+    "text": "with Ada.Text_IO;\n\nprocedure Hello is\nbegin\n   Ada.Text_IO.Put_Line (\"Hello\");\nend Hello;\n",
+    "language": "ada",
+    "project": "Hello",
+    "main_file": "hello.adb",
+    "gnat_version": ["default", "16.1.0-1"],
+    "gnatprove_version": ["default", "16.1.0-1"],
+    "gprbuild_version": ["default", "26.0.0-1"],
+    "compiler_switches": ["-gnata"],
+    "classes": [],
+    "manual_chop": false,
+    "buttons": ["run"],
+    "active": true,
+    "no_check": false,
+    "syntax_only": false,
+    "run_it": true,
+    "compile_it": true,
+    "prove_it": false,
+    "text_hash": "b64a44bba069b4724e4a29769c9cbff4833a7a9ab5c20c3f8d54d5dc2c7dcdb662515df089bc4b64890aa9c1fa2e558b490a1caf6d55f2716896053d41f99b72",
+    "text_hash_short": "2ac95659bea65632333f6a740d7ada36",
+    "accumulated_text_hash": null,
+    "accumulated_text_hash_short": null
+}
+```
+
+The declarations and their derived flags appear together: `buttons` contains
+`run`, and both `run_it` and `compile_it` are `true`. These flags describe the
+work requested; they do not mean a build or run has happened.
+
+Both accumulated hash fields are `null` because extraction has not yet prepared
+the complete example's files and settings. See the
+saved block description
+for values that extraction assigns to the other output fields.
+JSON uses `true`, `false`, and `null` where Python uses `True`, `False`,
+and `None`.
+
+A CodeBlock has two pairs of hash fields. The local pair describes the
+block's own text. The accumulated pair describes the
+[complete example](#keeping-the-sources-for-each-occurrence), including source files
+from preceding blocks, generated configuration, and requested operations:
+
+| Field | Input | Purpose |
+| --- | --- | --- |
+| `text_hash` | This block's own text. | Used for comparisons with the actual block body. |
+| `text_hash_short` | This block's own text. | A compact hash stored alongside `text_hash`. |
+| `accumulated_text_hash` | The complete example's encoded files and settings. | Used to verify the complete example described by a saved record. |
+| `accumulated_text_hash_short` | The same complete inputs as `accumulated_text_hash`. | An editor or documentation tool can use it with the project path to find the extracted example's directory. |
+
+The CodeBlock constructor keeps any of the four hash values supplied by
+its caller. It calculates any missing `text_hash` and `text_hash_short`
+values from `str(text).encode("utf-8")`. A missing accumulated value stays
+`None` until extraction prepares the complete example and calculates its
+hashes.
+
+The `text_hash_short` and `accumulated_text_hash_short` values contain 32
+lowercase hexadecimal characters. The `text_hash` and
+`accumulated_text_hash` values contain 128. Internal file digests, metadata
+digests, cache keys, and fingerprints also contain 128 lowercase hexadecimal
+characters. Directory names and displayed references use
+`accumulated_text_hash_short`; complete-input verification uses
+`accumulated_text_hash`.
+
+For the parsed `Hello` block, `text_hash_short` is
+`2ac95659bea65632333f6a740d7ada36`. After extraction, the example's
+directory under `projects/Hello/` is named by `accumulated_text_hash_short`,
+as shown under [saved results](#saved-results). An editor can use
+[record lookup](#finding-a-record-for-a-source-location) to find that
+directory for a line in the ReST document. The separate
+[checking input fingerprint](#identifying-the-inputs-to-a-check) determines
+whether an earlier checking result still applies.
+
+The `active` field tells targeted extraction
+whether to write an example and include it in the selection for checking.
+An inactive package declaration can still supply a source file to a
+selected client. The `no_check` field comes from the author's declaration
+and tells checking to skip the example's checks.
 
 ### Reusing source extraction
 
