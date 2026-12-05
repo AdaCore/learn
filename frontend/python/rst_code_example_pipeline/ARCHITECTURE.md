@@ -1,17 +1,233 @@
-# How examples become saved check results
+# Architecture of the reStructuredText Code Example Pipeline
 
-The package separates turning documentation examples into files from
-checking those files. This lets a user inspect an extracted example or check
-it again without parsing the original document. The
-[README](README.md#simple-usage) shows a complete first example.
-This document explains the components that carry out that workflow and decide
-whether an earlier result can be reused.
+The package extracts documentation examples into files and then checks
+those files. Saved files let readers inspect an example and run checks
+separately from extraction. The pipeline can reuse earlier work at
+three points.
 
-This is documentation for a source checkout. It is not included in an
-installed wheel; the source docstrings retain the contracts needed to call
-the APIs without it.
+- [Incremental extraction](#selecting-documents-for-incremental-extraction)
+  can skip an unchanged document when its saved output passes validation.
+- [Source extraction](#reusing-source-extraction) can reuse the files split
+  from one block when its splitting inputs match a valid cache entry.
+- [Checking](#reusing-a-saved-result) can reuse a saved outcome when it
+  still applies to the current files, settings, and tools.
+
+## Pipeline overview
+
+This walkthrough follows the Ada program in `first_steps.rst`.
+`extract-code` prepares the files for the example. `check-code` uses
+those files to build and run the program and save the outcome.
+
+```mermaid
+flowchart LR
+    documents["ReST files"] --> extraction("Extraction")
+    extraction --> examples["Example files"]
+    examples --> checking("Checking")
+    checking --> results["Results"]
+    extraction -.- catalog[("Catalog")]
+    catalog -.- checking
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class documents,examples,results data
+    class extraction,checking code
+    class catalog store
+```
+
+Solid arrows in the diagram show which files or results each stage
+receives and produces. Dashed lines connect extraction and checking to
+the catalog they share. Rectangles represent files and results, rounded
+boxes represent processing steps, and the cylinder represents the catalog.
+
+In diagrams that highlight particular steps, heavier colored borders
+mark the steps being discussed. Gray shapes show the surrounding steps.
+
+### The Hello example
+
+The example starts with a ReST document named `first_steps.rst`.
+Its code block asks the pipeline to build and run the Ada program `Hello`.
+
+```rst
+A first program
+===============
+
+.. code:: ada run_button project=Hello main=hello.adb
+
+    with Ada.Text_IO;
+
+    procedure Hello is
+    begin
+       Ada.Text_IO.Put_Line ("Hello");
+    end Hello;
+
+The program writes a greeting.
+```
+
+The command examples assume a Unix-like system with Python installed.
+From the package directory containing [pyproject.toml](pyproject.toml),
+this command installs the package and its command-line tools.
+
+```sh
+python3 -m pip install -e .
+```
+
+The development tools are installed separately. Their locations come
+from [toolchain.ini](src/rst_code_example_pipeline/data/toolchain.ini).
+The [toolchain setup](#toolchain-setup) section explains that configuration.
+
+### Extracting examples
+
+Extraction prepares the source files and instructions that the checker
+needs. The diagram below expands the **Extraction** box in the first
+diagram.
+
+```mermaid
+flowchart LR
+    select("Select documents") --> parse("Parse blocks")
+    parse --> sources("Split or reuse")
+    sources --> snapshot("Write snapshots")
+    snapshot --> inventory("Save inventory")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,parse,sources,snapshot,inventory code
+```
+
+The diagrams in [Extraction](#extraction) highlight the steps each section
+explains.
+
+#### Select documents
+
+With `first_steps.rst` in the current directory, this command selects it
+for extraction and uses `test_output` as the build directory.
+
+```sh
+extract-code --build-dir test_output first_steps.rst
+```
+
+On a later incremental run, `extract-code` can read the previous
+inventory from the shared catalog to identify the documents that need
+work. See Selecting documents.
+
+#### Parse blocks
+
+The parser reads the `.. code::` directive and the Ada body underneath it.
+The directive identifies the project as `Hello`, names the main source
+file `hello.adb`, and requests a build and a run. The parser keeps those
+instructions with the Ada text for the remaining steps. See
+[Code-block declarations](#code-block-declarations).
+
+#### Split or reuse
+
+The splitter turns the Ada text into `hello.adb`. When extracting the same
+block again, the extractor can load the filename and contents from the
+source extraction cache if the block text and splitting inputs still
+match. Each cache entry describes the files produced by one block. See
+[Reusing source extraction](#reusing-source-extraction).
+
+#### Write snapshots
+
+Extraction writes `hello.adb` and the generated project files to a directory
+under `test_output/projects/Hello/`. It writes the checking instructions
+to `block_info.json` beside those files. For a block that uses a declaration
+from earlier in the same document and project, the directory also contains the
+source file for that declaration. The **Example files** box in the first
+diagram represents the files that **Checking** reads from this directory. See
+[Extracted files](#extracted-files).
+
+#### Save inventory
+
+The **Catalog** in the first diagram is the database stored as
+`.rst_pipeline/catalog.sqlite3` under the build directory. Extraction
+updates the inventory there to keep a record of which example directory
+it wrote for `first_steps.rst`.
+Extraction can also write a separate selection file that identifies
+which saved examples `check-code` should process. See
+[Shared catalog storage](#shared-catalog-storage).
+
+### Checking examples
+
+From the same directory, this command checks the examples in
+`test_output` in verbose mode.
+
+```sh
+check-code --verbose --build-dir test_output
+```
+
+With just the build directory, `check-code` can check all current examples
+there. A [selection file](#selecting-records-for-checking) can limit checking
+to a specific example.
+
+For `Hello`, checking reads the instructions in `block_info.json` and
+uses the sources and project files beside it. A saved result can be reused
+when it still applies to the current files, settings, and tools.
+
+On a successful fresh check, `check-code` builds and runs the program, and
+`run.log` contains `Hello`. The catalog keeps the outcome, and
+`block_checks.json` shows which steps succeeded. The command's verbose
+output ends with `TEST SUCCESS` when all requested checks pass. See
+[Checking](#checking).
 
 ## Extraction
+
+Extraction prepares documentation examples for checking by turning their
+declarations and code into source files, generated configuration, and a saved
+description. It writes each example's files to its own directory. The inventory
+keeps a record of which document supplied each example.
+
+The following diagram highlights extraction within the complete pipeline:
+
+```mermaid
+flowchart LR
+    documents["ReST files"] --> extraction("Extraction")
+    extraction --> examples["Example files"]
+    examples --> checking("Checking")
+    checking --> results["Results"]
+    extraction -.- catalog[("Catalog")]
+    catalog -.- checking
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class checking,results,catalog context
+    class documents,examples data
+    class extraction code
+```
+
+The following diagram shows the steps within extraction. The input tells
+extraction which ReST documents to read and can limit output to
+one block. If you target the second example in a
+chapter, extraction reads the chapter and uses any sources that example
+needs from earlier blocks. The optional output is a
+[selection file for checking](#selecting-records-for-checking) that lists
+the saved record for the second example. In the `Hello` walkthrough,
+`check-code` looks up the current example in the catalog and gets the
+path to its `block_info.json` there.
+
+```mermaid
+flowchart TB
+    request["ReST documents and optional block location"]
+    request --> select("Select documents")
+    select --> parse("Parse blocks")
+    sources("Split block or load saved source contents")
+    parse -->|Block text and declarations| sources
+    sources -->|Named source files| snapshot("Write complete example directory")
+    snapshot -->|Saved example descriptions| inventory("Save inventory")
+    inventory --> catalog[("Catalog")]
+    inventory --> selection["Optional example records for checking"]
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,parse,sources,snapshot,inventory code
+    class request,selection data
+    class catalog store
+```
+
+Source splitting and checking share the [toolchain setup](#toolchain-setup)
+described in the checking stage.
 
 ### Selecting documents for incremental extraction
 
