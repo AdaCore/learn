@@ -3,7 +3,7 @@
 The package separates turning documentation examples into files from
 checking those files. This lets a user inspect an extracted example or check
 it again without parsing the original document. The
-[README](README.md#extract-and-check-an-example) shows a complete first example.
+[README](README.md#simple-usage) shows a complete first example.
 This document explains the components that carry out that workflow and decide
 whether an earlier result can be reused.
 
@@ -11,7 +11,88 @@ This is documentation for a source checkout. It is not included in an
 installed wheel; the source docstrings retain the contracts needed to call
 the APIs without it.
 
-## Code-block declarations
+## Extraction
+
+### Selecting documents for incremental extraction
+
+The ordinary extraction API processes the document supplied by its caller.
+The command's [incremental modes](README.md#incremental-extraction)
+first use [incremental.select()](src/rst_code_example_pipeline/incremental.py)
+to decide which documents need that work. The
+[README](README.md#incremental-extraction) introduces
+both modes. Their scope consists of explicit source files and existing
+directories; it bounds discovery and removal. Explicit files accept any
+suffix, while directory discovery selects `.rst` files without regard to
+suffix case. Earlier inventoried paths within scope are also considered,
+including missing files.
+
+[Selection](src/rst_code_example_pipeline/incremental.py) holds sorted
+absolute `changed` paths for full-source extraction, sorted `removed` paths
+for cleanup, and `reasons` describing each selected path. Unchanged
+compatible sources are omitted. Explicit `--changed-files` paths and Git
+changes from `--since-commit` supply hints: they force their present files
+to be refreshed, but do not excuse the other candidates from baseline
+validation. Git discovery includes tracked and nonignored untracked paths;
+explicit changed-files mode also discovers files directly from its scope.
+Both modes add earlier inventoried paths within scope. `--force-extraction` selects every present candidate. An absent
+candidate is removal work even when no earlier inventory entry exists.
+
+[extraction_cache.source_provenance()](src/rst_code_example_pipeline/extraction_cache.py)
+identifies the extraction implementation and toolchain configuration plus
+the interpreter's [cache tag](https://docs.python.org/3/library/sys.html#sys.implementation).
+The extractor saves that mapping as the source entry's `extraction` field,
+including for complete sources without supported blocks. It is separate
+from each block's own splitting provenance and is omitted from generated
+selections. Missing or different source information prevents retention;
+per-block records alone cannot establish compatibility for an empty source.
+
+For a candidate not forced or named by a change hint,
+[incremental._current()](src/rst_code_example_pipeline/incremental.py)
+requires a complete source entry, matching source-level extraction
+information, and matching original source bytes. It then compares every
+record's metadata bytes and recorded file digests with the files now
+present. An additional source or generated-project file with a recognized
+suffix also requires a refresh. The method reconstructs saved block
+objects without parsing the original document and compares each block's
+current splitting inputs with its saved provenance.
+
+For compiler-based splitting, validation uses
+[toolchain_setup.environment()](src/rst_code_example_pipeline/toolchain_setup.py)
+to prepare temporary command links and probe `gnatchop`. The context removes
+those links afterward. Probe
+results are shared for blocks requesting the same GNAT selection within
+this invocation. Manual splitting needs no compiler probe. Handled errors
+reading or validating one baseline make that candidate require extraction.
+Errors loading inventory, validating scope or Git input, or obtaining the
+common source-level implementation/configuration information can instead
+abort selection. Selection writes no inventory, occurrence, or selection
+file and leaves the working directory unchanged; creating and removing the
+temporary tool environment are its temporary filesystem effects.
+
+The command completes selection before creating the build directory or
+replacing the current selection file. It then processes removed sources
+through [Inventory.remove_source()](src/rst_code_example_pipeline/inventory.py)
+and extracts changed sources through `analyze_file()`. Each refreshed
+source starts from its beginning, so all preceding declarations rebuild
+later source contexts. Compatible unchanged output is left in place and
+contributes no records to the new selection. A no-work invocation still
+initializes an empty enriched selection when a selection path is supplied.
+
+`remove_source()` uses current and retained records, or readable older
+output when the source has no inventory entry. Its
+[_prune_records() helper](src/rst_code_example_pipeline/inventory.py)
+applies the same exact source, project, occurrence, and older-line-range
+checks as full extraction cleanup. The helper preserves directories whose
+metadata identifies a different source, project, or occurrence.
+A cleanup failure can leave some directories removed; the method attempts
+invalidation when pruning raises OSError, ValueError, or TypeError, then
+re-raises the error. If invalidation itself fails, that error can propagate
+instead.
+Only after pruning does it remove the source entry and save inventory.
+Neither step adds a record to the current selection or restores earlier
+physical output after a later failure.
+
+### Code-block declarations
 
 A [CodeBlock](src/rst_code_example_pipeline/blocks.py) object describes one
 example parsed from a [reStructuredText](https://docutils.sourceforge.io/rst.html)
@@ -48,9 +129,77 @@ that prefix, so it does not establish equal text or accumulated sources.
 [input fingerprint](#identifying-the-inputs-to-a-check) describe the files,
 text, tools, and options used for checking.
 
-## Extracted files
+### Reusing source extraction
 
-The [extract-code command](README.md#extract-and-check-an-example) calls
+Splitting the same block repeatedly can run the same tool on unchanged
+text. The [extraction_cache.SourceCache class](src/rst_code_example_pipeline/extraction_cache.py)
+lets extraction save those results under the build root's
+`.rst_pipeline/extraction` directory. A saved contribution is the ordered
+list of filenames and source contents produced by this block alone. It
+excludes preceding blocks' accumulated sources. The [README](README.md#forced-check)
+shows ordinary use and the `--force-extraction` option.
+
+The [extraction_cache.inputs() function](src/rst_code_example_pipeline/extraction_cache.py)
+collects the information that must match before those source contents can
+be reused: the actual block text, language, splitting mode, compiler
+switches, loaded toolchain configuration, and digests of the package files
+that implement parsing, splitting, source identities, extraction, incremental
+selection, inventory management, the [catalog](#tracking-sources-across-extractions),
+and toolchain setup. It reads
+the text itself rather than trusting the saved text-hash fields. For
+compiler-based splitting, it also includes the requested GNAT selection and
+the resolved [gnatchop executable](https://docs.adacore.com/gnat_ugn-docs/html/gnat_ugn/gnat_ugn/the_gnat_compilation_model.html#renaming-files-with-gnatchop)
+path and first version-output line. Manual splitting needs no executable
+version probe. Source location, project, and preceding source contents do
+not affect this identity.
+
+[SourceCache.prepare()](src/rst_code_example_pipeline/extraction_cache.py)
+calculates a key from that information and reads `<key>.json` from the cache.
+It accepts record format version 1, requires matching input information and
+key, and checks a nonempty ordered list of source entries. Each entry must
+have a basename ending in `.adb`, `.ads`, `.c`, or `.h`, text contents, and
+a matching content digest. Missing records or unavailable required input
+information cause fresh splitting. Read or validation errors handled by
+this method produce a warning and also cause fresh splitting. A cache
+directory that resolves outside the build root disables cache reads and
+writes; it does not disable extraction.
+
+A reused contribution still passes through [_source_transaction()](src/rst_code_example_pipeline/extract_projects.py).
+The helper writes the contribution's source contents into the current
+accumulated tree, hashes the resulting files, and installs the tree as
+`latest` before yielding to its caller. That caller, [_analyze_file()](src/rst_code_example_pipeline/extract_projects.py),
+implements `analyze_file()` and writes the active occurrence's source
+directory, generated project files, and block information.
+Reusing a block's own files therefore preserves the earlier declarations
+needed by this particular occurrence. It also restores missing or changed
+extracted source copies. The extractor records the computed key and input
+information, when available, in [CodeBlock.extraction](src/rst_code_example_pipeline/blocks.py).
+That field describes how splitting inputs were identified; it does not say
+that a saved checking result is reusable.
+
+The helper calls
+[SourceCache.publish()](src/rst_code_example_pipeline/extraction_cache.py) after
+the caller's with statement body completes successfully and before the helper's
+temporary-directory cleanup. For an active block, that body has written its
+sources, generated project files, and block information. The helper can also
+publish a contribution from an inactive predecessor without that predecessor
+emitting its own occurrence record. A new contribution is written through a
+temporary file that replaces its cache record; an already reused or unkeyed
+contribution needs no write. The method reports its handled write and validation
+errors as warnings, so those errors do not reject extracted output. Publication
+also precedes the final selection save; a later failure does not undo a cache
+record already written.
+
+`--force-extraction` bypasses loading saved contributions, while still
+identifying the inputs and allowing freshly split contents to be saved.
+The checking commands' [`--force` option](README.md#forced-check)
+controls reuse of checking results separately. Their [input fingerprint](#identifying-the-inputs-to-a-check)
+excludes `CodeBlock.extraction` and continues to include the actual source
+contents and recorded accumulated-source digests.
+
+### Extracted files
+
+The [extract-code command](README.md#simple-usage) calls
 [extract_projects.analyze_file()](src/rst_code_example_pipeline/extract_projects.py)
 for each document. The function parses declarations, splits each example
 into source files, and writes those files below the chosen build directory.
@@ -74,7 +223,7 @@ requested build or proof work. Checking commands read these files rather
 than reopening the original document. Running extraction is therefore a
 prerequisite after changing a document.
 
-## Keeping the sources for each occurrence
+### Keeping the sources for each occurrence
 
 A later example can rely on a declaration introduced by an earlier block
 of the same project. Extraction processes a project's blocks in document
@@ -159,75 +308,7 @@ digest, its source lines may have moved. When the extractor uses an older
 directory, it writes the current block information, including the occurrence
 ID and source snapshot, and replaces its source files as needed.
 
-## Reusing source extraction
-
-Splitting the same block repeatedly can run the same tool on unchanged
-text. The [extraction_cache.SourceCache class](src/rst_code_example_pipeline/extraction_cache.py)
-lets extraction save those results under the build root's
-`.rst_pipeline/extraction` directory. A saved contribution is the ordered
-list of filenames and source contents produced by this block alone. It
-excludes preceding blocks' accumulated sources. The [README](README.md#reuse-source-extraction)
-shows ordinary use and the `--force-extraction` option.
-
-The [extraction_cache.inputs() function](src/rst_code_example_pipeline/extraction_cache.py)
-collects the information that must match before those source contents can
-be reused: the actual block text, language, splitting mode, compiler
-switches, loaded toolchain configuration, and digests of the package files
-that implement parsing, splitting, source identities, extraction, incremental
-selection, inventory management, the [catalog](#tracking-sources-across-extractions),
-and toolchain setup. It reads
-the text itself rather than trusting the saved text-hash fields. For
-compiler-based splitting, it also includes the requested GNAT selection and
-the resolved [gnatchop executable](https://docs.adacore.com/gnat_ugn-docs/html/gnat_ugn/gnat_ugn/the_gnat_compilation_model.html#renaming-files-with-gnatchop)
-path and first version-output line. Manual splitting needs no executable
-version probe. Source location, project, and preceding source contents do
-not affect this identity.
-
-[SourceCache.prepare()](src/rst_code_example_pipeline/extraction_cache.py)
-calculates a key from that information and reads `<key>.json` from the cache.
-It accepts record format version 1, requires matching input information and
-key, and checks a nonempty ordered list of source entries. Each entry must
-have a basename ending in `.adb`, `.ads`, `.c`, or `.h`, text contents, and
-a matching content digest. Missing records or unavailable required input
-information cause fresh splitting. Read or validation errors handled by
-this method produce a warning and also cause fresh splitting. A cache
-directory that resolves outside the build root disables cache reads and
-writes; it does not disable extraction.
-
-A reused contribution still passes through [_source_transaction()](src/rst_code_example_pipeline/extract_projects.py).
-The helper writes the contribution's source contents into the current
-accumulated tree, hashes the resulting files, and installs the tree as
-`latest` before yielding to its caller. That caller, [_analyze_file()](src/rst_code_example_pipeline/extract_projects.py),
-implements `analyze_file()` and writes the active occurrence's source
-directory, generated project files, and block information.
-Reusing a block's own files therefore preserves the earlier declarations
-needed by this particular occurrence. It also restores missing or changed
-extracted source copies. The extractor records the computed key and input
-information, when available, in [CodeBlock.extraction](src/rst_code_example_pipeline/blocks.py).
-That field describes how splitting inputs were identified; it does not say
-that a saved checking result is reusable.
-
-The helper calls
-[SourceCache.publish()](src/rst_code_example_pipeline/extraction_cache.py) after
-the caller's with statement body completes successfully and before the helper's
-temporary-directory cleanup. For an active block, that body has written its
-sources, generated project files, and block information. The helper can also
-publish a contribution from an inactive predecessor without that predecessor
-emitting its own occurrence record. A new contribution is written through a
-temporary file that replaces its cache record; an already reused or unkeyed
-contribution needs no write. The method reports its handled write and validation
-errors as warnings, so those errors do not reject extracted output. Publication
-also precedes the final selection save; a later failure does not undo a cache
-record already written.
-
-`--force-extraction` bypasses loading saved contributions, while still
-identifying the inputs and allowing freshly split contents to be saved.
-The checking commands' [`--force` option](README.md#reuse-check-results)
-controls reuse of checking results separately. Their [input fingerprint](#identifying-the-inputs-to-a-check)
-excludes `CodeBlock.extraction` and continues to include the actual source
-contents and recorded accumulated-source digests.
-
-## Handling extraction failures
+### Handling extraction failures
 
 For a failed block, restoring accumulated sources and removing saved
 occurrence output are separate operations. Restoring the project's `latest`
@@ -278,7 +359,7 @@ source contents, either from the cache or by splitting the block. It closes
 the environment when that work finishes. Failures in those cleanup operations
 can also propagate.
 
-The [extract-code command](README.md#read-diagnostics-and-exit-status) combines
+The [extract-code command](README.md#exit-status) combines
 returned failure flags across its input documents. It also catches
 [OSError](https://docs.python.org/3/library/exceptions.html#OSError),
 [ValueError](https://docs.python.org/3/library/exceptions.html#ValueError), and
@@ -291,7 +372,7 @@ produce exit status `1`. A run without extraction errors exits with status
 and stops immediately. Other unhandled errors, including build root setup
 failures, can also stop the run.
 
-## Tracking sources across extractions
+### Tracking sources across extractions
 
 A selection describes one command's intended records. The
 [catalog.Catalog class](src/rst_code_example_pipeline/catalog.py) stores
@@ -305,7 +386,7 @@ than importing older JSON contents.
 mutable source snapshots for extraction and selections. Loading an object
 reads detached entries from the catalog; edits become persistent only when
 a method saves them. It also reads older inventory JSON when no catalog
-exists. The [README](README.md#keep-track-of-extracted-documents) shows how
+exists. The [README](README.md#json-file-and-build-directory) shows how
 to inspect current source entries. The commands export `inventory.json` and
 `block_checks.json` so existing consumers can continue reading JSON; those
 files do not override an existing catalog.
@@ -341,6 +422,468 @@ the current checking tool versions, required phases, or logs. Only the
 [checking cache](#reusing-a-saved-result) decides whether a check can be
 reused. Retaining an inventory entry does not independently establish that
 its physical source files remain unchanged.
+
+### Finding a record for a source location
+
+A consumer that displays saved output needs to distinguish repeated blocks
+without assuming a directory name. [identities.find_block_directory()](src/rst_code_example_pipeline/identities.py)
+searches a project's original text-hash directory and its suffixed variants.
+It reads their block information and requires a matching project, normalized
+source filename, public `text_hash_short` value, and source line range.
+Exactly one readable match is required. If there is no match or more than
+one match, the function returns `None`, so the consumer can leave output
+unavailable instead of choosing arbitrarily.
+
+The caller supplies a line index in the original source document, with zero
+for the first line. The saved `line_start` and `line_end` use the same indices;
+the lookup includes `line_start` and excludes `line_end`. Relative source
+names in older saved records are resolved from the build directory, while
+the requested source path is resolved from the caller's working directory.
+The function does not run checks, compare `occurrence_id`, or inspect source
+contents. Its result identifies a stored record, not proof that extraction
+or checking is up to date.
+
+The optional `text_sha256` argument adds an independent
+[SHA-256](https://docs.python.org/3/library/hashlib.html#hashlib.sha256)
+comparison with the current block body. The caller hashes its exact UTF-8
+text, including any trailing newline. For each otherwise matching record, the
+function requires the block text stored in its `text` field to be a string. It
+encodes that string as UTF-8, computes its SHA-256 digest, and compares the
+result with `text_sha256`. It applies no whitespace or newline normalization
+and does not use a stored digest field in place of this comparison. A
+different body with the same public lookup value is therefore excluded when
+its SHA-256 digest differs.
+
+This argument follows the existing `base_project_dir` parameter, preserving
+older positional calls. Omitting it retains the earlier lookup without the
+additional body comparison. Older metadata needs no new field when its text
+matches. The function reads no accumulated source files or tool versions and
+validates no checking phases. Consumers must keep extraction and checking
+current; a body match alone cannot establish that preceding declarations or
+saved results remain valid.
+
+## Checking
+
+### Selecting records for checking
+
+The [ProjectsList class](src/rst_code_example_pipeline/extract_projects.py)
+represents the selection exchanged by extraction and checking. Its
+`projects` mapping names projects. Its optional `records` mapping groups
+relative `block_info.json` paths under normalized absolute source filenames,
+even when the selection file is stored outside the build directory.
+
+The `extract-code` command starts an empty selection for each invocation.
+The `analyze_file()` API instead loads an existing selection and replaces
+only its current source entry with [ProjectsList.replace_records()](src/rst_code_example_pipeline/extract_projects.py).
+That method retains other source entries and captures older project-only
+selections before replacing the entry. [refresh_inventory()](src/rst_code_example_pipeline/extract_projects.py)
+normalizes and deduplicates paths, loads only the selected catalog source
+subset, and rebuilds source descriptions and project names. Available
+output absent from a source's entry can be captured for the selection;
+a previously unknown source is also saved as an incomplete persistent
+entry. Generated selections omit cleanup-only rows and source-level
+extraction information. [to_json_file()](src/rst_code_example_pipeline/extract_projects.py)
+is the separate selection-file write.
+
+[check_projects.get_projects()](src/rst_code_example_pipeline/check_projects.py)
+first constructs an Inventory without loading source payloads, validating any
+existing catalog's schema and core paths. An explicit missing, nonregular, or
+malformed selection is an error. A present empty `records` mapping selects no
+work without initializing a missing catalog. Before loading requested exact
+paths or searching all records or selected projects, the function can [import
+older output](#adopting-older-output). It creates a catalog only when that
+search supplies current records or discovery errors.
+
+For explicit `records`, the function resolves literal paths within the
+build root, requires matching source assignments, and considers repeated
+resolved paths once. With an existing catalog, every selected path must
+be a current record belonging to that source; old physical metadata alone
+is insufficient. Enriched `sources` entries are looked up under each
+supplied reference before normalization. Conflicting entries for one
+resolved path are reported. [get_blocks()](src/rst_code_example_pipeline/check_projects.py)
+reads the physical metadata, checks the selected source, and, for enriched
+selections, compares its bytes with the selection's saved digest.
+Non-skipped checking additionally verifies the catalog metadata through
+its CheckSession.
+
+Without a `records` mapping, older project selections query the catalog's
+named project subtrees; no selection queries all current catalog records.
+These routes use catalog-provided metadata digests when loading physical
+records and report saved adoption errors in the same scope. The catalog
+queries use literal filesystem-encoded keys, not wildcard matching.
+Cleanup-only paths and older directories absent from current ownership
+are excluded. Only when no catalog is established does discovery retain
+its older directory-search behavior. Catalog errors are reported rather
+than causing a fallback scan.
+
+[check_projects()](src/rst_code_example_pipeline/check_projects.py) skips
+inactive records. Discovery failures, per-block handled exceptions, or failed
+checks make its result an error. After checking, it refreshes a nonempty
+enriched selection only if discovery reported no skipped paths and no
+check/recording exception was handled. A check that returns a failure result
+does not prevent that selection refresh. Older unenriched and empty selections
+need no refresh. Selection writing remains separate from catalog updates and
+can fail after some results have committed.
+
+### Checking independent examples in parallel
+
+[check_projects.check_projects()](src/rst_code_example_pipeline/check_projects.py)
+controls scheduling for `check-code`. Its positive `jobs` argument defaults
+to one. It first discovers records, excludes inactive blocks, resolves metadata
+paths through symbolic links, and keeps each resulting path once. It sorts
+work by project name and then resolved metadata path. The count reported for
+a project in verbose output describes that project's resulting work list.
+
+With `jobs=1`, the function calls its local [check_block() helper](src/rst_code_example_pipeline/check_projects.py)
+in the same process using the current module options. Larger counts use
+[ProcessPoolExecutor](https://docs.python.org/3/library/concurrent.futures.html#concurrent.futures.ProcessPoolExecutor)
+with Python's [spawn start method](https://docs.python.org/3/library/multiprocessing.html#contexts-and-start-methods).
+Each worker starts a separate interpreter and can handle multiple tasks.
+The parent limits the number of these worker processes to `jobs`; tools
+launched by a worker may create more processes or threads. Python API callers
+using parallel mode must follow the start method's requirement for a safely
+importable main module, usually with an `if __name__ == "__main__"` entry guard.
+The installed command already supplies its entry guard.
+
+#### Passing options into a worker
+
+Before submitting tasks, the parent calls [workers.capture_options()](src/rst_code_example_pipeline/workers.py).
+It copies verbosity, diagnostic settings, column limit, force and reuse flags,
+and the toolchain configuration into a [CheckOptions](src/rst_code_example_pipeline/workers.py)
+object. Configuration is serialized JSON containing paths, defaults, and version
+lists. Each task receives that object, a copied `CodeBlock`, and the resolved
+metadata filename. It receives no open catalog connection and does not depend
+on module changes inherited from the parent.
+
+[workers.check_record()](src/rst_code_example_pipeline/workers.py) saves the worker
+process's earlier configuration, installs the supplied configuration, and redirects
+standard output and error to separate text buffers. It calls the same public
+[check_code_block.check_block()](src/rst_code_example_pipeline/check_code_block.py)
+API used for inline checking. The worker attempts to restore its working
+directory and earlier configuration in a `finally` clause, so later tasks in
+that process can begin with the prior values. An error during restoration can
+escape instead of producing a result.
+
+For an existing catalog, [CheckSession](src/rst_code_example_pipeline/inventory.py)
+compares the supplied block's serialized fields with a `CodeBlock` reconstructed
+from the current metadata bytes before any tool-version probe. This rejects
+queued declarations that no longer describe that catalog record. The usual
+metadata digest and later publication-token checks still apply. Standalone
+checking without a catalog does not perform this additional declaration
+comparison. No-check blocks return before opening a session or preparing tools.
+
+#### Serializing checks of one example
+
+The public checking function uses [execution.check_record()](src/rst_code_example_pipeline/execution.py)
+to lock the resolved metadata directory before it prepares the tool environment.
+The lock lives in that occurrence's `.rst_pipeline/check.lock`, independently
+of whether a catalog exists. Both checking commands hold it across result lookup,
+tool execution, generated-file cleanup, and result publication. This lets
+different examples proceed independently while separate invocations checking the
+same resolved directory wait for each other.
+
+The helper uses an exclusive local [flock](https://docs.python.org/3/library/fcntl.html#fcntl.flock)
+with no overall wait deadline. Its state directory and lock file must not be
+symlinks, and its lock must be a regular file. It closes descriptors on exit but
+keeps the lock file between calls. Do not unlink that file while a checking
+process may use it: a new file at the same path would no longer be the file
+another process locked. This occurrence lock differs from the catalog's bounded
+writer lock. It coordinates checking of the physical output, not extraction or
+source-inventory updates.
+
+Parent KeyboardInterrupt propagates, and process-pool shutdown can wait for
+running tasks. Completed catalog results and written files remain. Abrupt worker
+death can release its lock while external tools remain alive. The pipeline does
+not guarantee external-process termination, safe automatic retry, or a rollback
+of all filesystem changes after interruption.
+
+### Toolchain setup
+
+The pipeline must use the same installed executable when it probes a tool,
+identifies cached inputs, and runs the requested command.
+[toolchain_setup.environment()](src/rst_code_example_pipeline/toolchain_setup.py)
+provides subprocess variables and temporary command links for that purpose.
+It copies the parent process's variables and uses each block's requested
+versions with installation directories from
+[toolchain_info](src/rst_code_example_pipeline/toolchain_info.py) and
+[toolchain.ini](src/rst_code_example_pipeline/data/toolchain.ini). It changes
+neither `os.environ` nor the configured shared selected/default links.
+
+The three families are GNAT (`gcc`, `gnat`, `gnatchop`), GNATprove (`gnatprove`),
+and GPRbuild (`gprbuild`, `gprclean`). A default selection uses the current
+configured release label, even if the saved block names an earlier default.
+An explicit selection uses its requested label. [version()](src/rst_code_example_pipeline/toolchain_setup.py)
+returns that label; it is separate from the version banner measured from the
+executable. These tools are introduced in the [README](README.md#introduction).
+
+The context examines all three families. An explicit selection must supply
+its configured `family/version/bin` directory and every known command in that
+family, even when the immediate operation requests another family's tool.
+If an explicitly selected directory or command is missing, environment()
+raises FileNotFoundError. Default commands can fall back to the
+remaining inherited executable search path when their configured executable
+is unavailable. Missing irrelevant default commands need not reject an operation;
+its caller separately names the commands required for that operation.
+
+Before resolving fallback commands, the context removes inherited
+[PATH](https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap08.html#tag_08_03)
+entries at or below the configured shared `selected` and `default` paths after
+making those entries absolute. It creates a temporary directory with links to
+the chosen executables and places it first on the subprocess PATH, followed by
+available configured tool directories and the remaining inherited entries.
+Thus a driver that searches PATH for another known command uses the same
+choices. Private absolute executable paths inside an external tool remain
+outside this policy.
+
+[executable()](src/rst_code_example_pipeline/toolchain_setup.py) resolves command
+links to their target paths. Version probes, checking fingerprints, and
+splitting provenance use those paths rather than temporary link names.
+Compiler-based splitting passes the same environment to input probing and
+`gnatchop`; manual splitting needs no compiler environment. Context exit removes
+the temporary links, so callers must keep subprocesses within its body. This
+does not terminate a subprocess that outlives the context.
+
+To choose proof switches,
+[_check_block()](src/rst_code_example_pipeline/check_code_block.py) searches
+the measured prover banner for the first major version number that starts with
+a digit from 1 through 9 and is followed by a period and one or more digits,
+such as `12.1`. The major number must begin at a [word
+boundary](https://docs.python.org/3/library/re.html#regular-expression-syntax).
+A measured major version of 12 selects the older flags. If no such version
+matches, the helper selects those flags only when the current configured or
+requested release label starts with `12`. A bare `12` or a zero placeholder
+such as `0.0w` alone does not match the banner pattern. The saved tool
+identity still records the measured banner. The older
+[set_toolchain()](src/rst_code_example_pipeline/toolchain_setup.py) and
+[reset_toolchain()](src/rst_code_example_pipeline/toolchain_setup.py) APIs
+remain available for explicit callers that need to change shared
+selected-family links; the pipeline no longer uses them.
+
+### Identifying the inputs to a check
+
+The [cache.input_fingerprint() function](src/rst_code_example_pipeline/cache.py)
+computes a digest of the inputs used to decide whether a saved result still
+applies. Its caller has already changed into the example's directory. It
+includes:
+
+- The `CodeBlock` fields, including the recorded source digests in
+  `effective_sources`. The original document path, source line numbers, active
+  state, and `occurrence_id` are excluded. [CodeBlock.extraction](src/rst_code_example_pipeline/blocks.py),
+  which records the block's source-splitting inputs, is excluded too.
+- The contents of the block's named source and project files, plus regular
+  files in the current directory ending in `.adb`, `.ads`, `.c`, `.h`, `.gpr`,
+  or `.adc`. This also covers accumulated sources from earlier blocks.
+- The syntax check's `max_columns` setting.
+- The resolved executable path and version string of each relevant tool.
+  Ada checks require identities for `gcc` and `gnat`; Ada builds and proofs
+  also require `gprbuild`, and proofs require `gnatprove`. C checks require
+  `gcc`. The [README's tool descriptions](README.md#introduction)
+  explain these development tools.
+- The contents of [cache.py](src/rst_code_example_pipeline/cache.py),
+  [check_code_block.py](src/rst_code_example_pipeline/check_code_block.py),
+  [checks.py](src/rst_code_example_pipeline/checks.py), and the shared names in
+  [constants.py](src/rst_code_example_pipeline/constants.py), plus
+  [toolchain_setup.py](src/rst_code_example_pipeline/toolchain_setup.py),
+  [toolchain_info.py](src/rst_code_example_pipeline/toolchain_info.py),
+  the [occurrence-lock implementation](src/rst_code_example_pipeline/execution.py),
+  and [toolchain.ini](src/rst_code_example_pipeline/data/toolchain.ini), so changes
+  to those files also invalidate earlier results.
+
+If a required executable cannot be found, its version is unknown, an input
+cannot be read, or serialization fails, the function returns `None`.
+`check_block()` still attempts fresh checks; it cannot reuse that result
+while its input identity is unavailable. The fingerprint describes the
+extracted files available to checking. It does not verify that extraction
+has incorporated an edit to the original document.
+
+### Reusing a saved result
+
+After CheckSession has accepted actual overall and phase times, the
+[cache.can_reuse() function](src/rst_code_example_pipeline/cache.py)
+compares the current fingerprint with a loaded `BlockCheck` and checks
+whether its phase records support reuse. It runs no compiler or prover and
+does not read source contents. It checks that:
+
+- The current fingerprint is available and matches the saved fingerprint.
+- The overall status and each recorded phase status are Boolean values.
+  A saved overall success cannot contain a failed phase.
+- The saved `completed_checks` list matches the phase names actually present,
+  and the phases required by the current block declarations are present.
+- For a block that is not syntax-only, any recorded build has an integer
+  command exit code consistent with its status and the example's declared
+  expectation of a compilation error. Older build records without that exit
+  code cannot be reused for such a block.
+- The run phase is present for a runnable Ada or C example unless syntax or
+  build checking failed, or an expected compiler error produced a nonzero
+  exit code.
+- Build and run phases name diagnostic logs, as do Ada proof phases. Every
+  referenced log exists as a regular file in the current working directory
+  or at the specified absolute path. The function does not inspect log
+  contents.
+
+Both passing and failing overall outcomes can be reused. A compatible
+saved failure therefore still causes a checking command to fail. An older
+record without an input fingerprint can be loaded, but cannot pass this
+reuse check. The checking commands' `--force` option bypasses reuse while
+continuing to honor no-check declarations.
+
+### Running the requested checks
+
+The [check-code command](README.md#simple-usage) uses
+[check_projects.check_projects()](src/rst_code_example_pipeline/check_projects.py)
+to [find selected records](#selecting-records-for-checking) and check active
+examples. Without a selection it queries all current catalog records. Directory
+scanning is a fallback only if no catalog was established. The
+[check-block command](README.md#checking-single-code-blocks) instead takes
+individual paths and also checks examples marked inactive. Both routes
+call [check_code_block.check_block()](src/rst_code_example_pipeline/check_code_block.py),
+which performs the work and returns `True` when there is an error.
+
+For a no-check example, `check_block()` returns before opening a lock or
+preparing a tool environment. Otherwise, it locks the resolved metadata
+directory, prepares a tool environment, and calls
+[_check_block()](src/rst_code_example_pipeline/check_code_block.py). That
+helper changes into the metadata directory and reports run classes naming
+another language before opening a checking session or looking for a reusable
+result. These errors affect the returned flag even for reused and syntax-only
+results. The helper then obtains tool versions and consults earlier results
+when loading and reuse are enabled. On normal return and exceptions, the
+public wrapper runs context cleanup and attempts to restore its caller's
+directory. Cleanup or restoration errors can propagate and replace an earlier
+exception.
+
+When it runs fresh checks, it records the following phases:
+
+| Phase name | What the checking function does |
+| --- | --- |
+| `SYNTAX` | For Ada and C, it invokes the compiler on the example's own source files, unless `nosyntax-check` suppresses this phase. For other languages, it records the phase without invoking a compiler. |
+| `BUILD` | It builds a requested Ada or C example. A request to run also requests a build. |
+| `RUN` | It runs the Ada or C executable after a successful build if no earlier syntax error prevents execution. An expected compilation failure also suppresses the run. |
+| `PROVE` | It invokes the Ada prover when requested, independently of the build. A request for proof in another language is recorded as a failure. |
+| `BUTTONS` | It checks the example's declarations, including whether a required expected failure actually happened, and includes any wrong-language errors reported earlier. |
+
+For a syntax-only example, `check_block()` returns after the syntax-checking
+step without running the remaining phases. The `nosyntax-check` declaration
+can suppress that step.
+For other blocks, `check_block()` still attempts requested builds and proofs
+after a syntax failure, but does not run the executable. Diagnostic files such as `build.log`, `run.log`,
+and `prove.log` retain command output for the phases that create them.
+
+### Recording checking outcomes
+
+For an example without a no-check declaration,
+[check_block()](src/rst_code_example_pipeline/check_code_block.py) constructs
+an [inventory.CheckSession](src/rst_code_example_pipeline/inventory.py)
+before collecting tool versions and deciding whether to reuse an earlier
+result. The session captures the current catalog record's source,
+generation, metadata-byte digest, and extraction record fingerprint.
+[Catalog.token()](src/rst_code_example_pipeline/catalog.py) returns that
+mapping: it describes which occurrence the check started from. The session constructor raises a conflict if the record is no longer current
+or metadata bytes differ. It also compares a supplied or queued block's serialized
+fields with the CodeBlock reconstructed from those same metadata bytes. This
+additional check applies only when a catalog exists; standalone checking does
+not gain that declaration comparison. For no-check blocks, check_block() returns before
+constructing a session.
+
+[CheckSession.load()](src/rst_code_example_pipeline/inventory.py) reads raw
+catalog evidence, or standalone result JSON when no catalog exists. Actual
+valid times must be present for the overall result and every recorded phase
+before it constructs a BlockCheck. Unknown times cause fresh checking
+rather than becoming a constructor's default current time. Other
+[reuse requirements](#reusing-a-saved-result), including phase completeness
+and logs, remain the checking function's responsibility. Catalog failures
+propagate; they do not select older JSON as a fallback.
+
+After fresh checking, [CheckSession.save()](src/rst_code_example_pipeline/inventory.py)
+records completed phase names and calls [Catalog.publish()](src/rst_code_example_pipeline/catalog.py).
+The method compares the starting token with current ownership, rereads the
+metadata bytes, and requires a Boolean outcome, an actual overall time,
+and a checking fingerprint matching the caller's supplied identity. That
+fingerprint can be unavailable, represented by `None`; it differs from the
+extraction fingerprint in the token. Full result evidence and its source
+summary commit together. Catalog.publish() raises ConflictError when the record was removed or replaced.
+The method does not recompute source contents or tool versions during
+publication and does not lock the compiler run.
+
+Reuse also requires the result to remain unchanged since this session
+loaded it. The session compares serialized fields and types with the
+loaded object, then publishes the exact original raw payload. This retains
+omitted optional keys and actual recorded times. Inside the transaction,
+`Catalog.publish()` compares the saved raw result with the expected payload.
+A newer or deleted result raises a conflict even when ownership is unchanged.
+Unchanged raw evidence is not rewritten, although a summary change can
+still require a catalog update.
+
+The descriptive `check` summary contains overall status, checking
+fingerprint, and original timestamp in [Unix seconds](https://docs.python.org/3/library/time.html#time.time).
+Its optional `last_successful` mapping retains the time and fingerprint of
+the most recent successful result; a later failure can retain that history.
+These summaries do not authorize reuse. The older
+[inventory.record_check() helper](src/rst_code_example_pipeline/inventory.py)
+updates only such a summary for compatibility callers; pipeline checking
+uses CheckSession for full evidence.
+
+After commit, changed inventory and result JSON exports are written
+separately. An ExportError leaves the committed result in the catalog.
+Without any catalog, a session retains standalone result-file behavior and
+summary recording. If a catalog appears during that legacy check, saving
+raises a conflict instead of attaching the old check to newly established
+ownership. Source and log files remain outside these transactions.
+
+### Returning results and diagnostics
+
+A [CheckResult](src/rst_code_example_pipeline/workers.py) contains
+`has_error`, `storage_error`, and the two captured streams. When checking
+returns a failure result, the worker sets `has_error`. When the worker catches
+an exception, SystemExit, or KeyboardInterrupt, it also sets `storage_error`.
+Despite its name, that flag covers execution and interruption errors as well
+as storage errors. The parent uses it to prevent selection refresh when the
+attempt did not return an ordinary checking outcome.
+
+The parent records submission errors and examines every submitted
+[Future](https://docs.python.org/3/library/concurrent.futures.html#concurrent.futures.Future)
+in work order. It prints a returned task's standard output and error
+separately before moving to the next task. Results may finish in another
+order, but their diagnostics are buffered until their turn; the original
+cross-stream interleaving is not preserved. Failed submission, worker
+exceptions, unavailable results, or failures reading results make the
+aggregate outcome fail. A broken pool can leave work unchecked. Discovery
+errors and these worker failures suppress the final selection refresh. A check
+that completes and reports failure does not, by itself, prevent that refresh.
+Catalog publication and export still happen in each checking task before the
+separate final selection write.
+
+### Saved results
+
+The [checks.CodeCheck class](src/rst_code_example_pipeline/checks.py) stores
+one phase's outcome. Its `status_ok` field says whether that phase met the
+example's expectations. Its `returncode` field, when present, stores the
+command's actual exit code. For example, a build expected to fail can have
+`status_ok=True` and a nonzero `returncode`. The record can also name the
+diagnostic log, command, tool version, and time of the phase.
+
+The [checks.BlockCheck class](src/rst_code_example_pipeline/checks.py) groups
+the phase records with the overall `status_ok` outcome and the input
+fingerprint. Its `checks` dictionary maps phase names to `CodeCheck` objects.
+Its `completed_checks` list repeats the sorted phase names, so reuse can
+detect a phase entry removed from a saved result. This list is not a list
+of every phase an example could request.
+
+The pipeline uses [CheckSession](#recording-checking-outcomes) to load and
+save these objects through the catalog. Overall and phase timestamps use
+[time.time()](https://docs.python.org/3/library/time.html#time.time), in
+seconds since the Unix epoch; reuse preserves the original saved values.
+
+[BlockCheck.from_json_file()](src/rst_code_example_pipeline/checks.py) and
+[to_json_file()](src/rst_code_example_pipeline/checks.py) remain explicit
+standalone JSON APIs. The loader restores phase objects and supplied fields,
+returns `None` for a missing or nonregular file, and propagates decoding,
+construction, and reading errors. The writer refreshes completed phase names
+and writes directly to its JSON path. Using those methods to change an export
+does not replace catalog evidence. Their constructor defaults are separate
+from the actual-time checks required by CheckSession.
+
+## Shared catalog storage
 
 ### Saving source snapshots
 
@@ -489,505 +1032,7 @@ contents may be absent, stale, or malformed without becoming authoritative,
 but their core paths must still be valid for the operations that use them.
 
 
-## Selecting documents for incremental extraction
-
-The ordinary extraction API processes the document supplied by its caller.
-The command's [incremental modes](README.md#extract-only-documents-that-need-an-update)
-first use [incremental.select()](src/rst_code_example_pipeline/incremental.py)
-to decide which documents need that work. The
-[README](README.md#extract-only-documents-that-need-an-update) introduces
-both modes. Their scope consists of explicit source files and existing
-directories; it bounds discovery and removal. Explicit files accept any
-suffix, while directory discovery selects `.rst` files without regard to
-suffix case. Earlier inventoried paths within scope are also considered,
-including missing files.
-
-[Selection](src/rst_code_example_pipeline/incremental.py) holds sorted
-absolute `changed` paths for full-source extraction, sorted `removed` paths
-for cleanup, and `reasons` describing each selected path. Unchanged
-compatible sources are omitted. Explicit `--changed-files` paths and Git
-changes from `--since-commit` supply hints: they force their present files
-to be refreshed, but do not excuse the other candidates from baseline
-validation. Git discovery includes tracked and nonignored untracked paths;
-explicit changed-files mode also discovers files directly from its scope.
-Both modes add earlier inventoried paths within scope. `--force-extraction` selects every present candidate. An absent
-candidate is removal work even when no earlier inventory entry exists.
-
-[extraction_cache.source_provenance()](src/rst_code_example_pipeline/extraction_cache.py)
-identifies the extraction implementation and toolchain configuration plus
-the interpreter's [cache tag](https://docs.python.org/3/library/sys.html#sys.implementation).
-The extractor saves that mapping as the source entry's `extraction` field,
-including for complete sources without supported blocks. It is separate
-from each block's own splitting provenance and is omitted from generated
-selections. Missing or different source information prevents retention;
-per-block records alone cannot establish compatibility for an empty source.
-
-For a candidate not forced or named by a change hint,
-[incremental._current()](src/rst_code_example_pipeline/incremental.py)
-requires a complete source entry, matching source-level extraction
-information, and matching original source bytes. It then compares every
-record's metadata bytes and recorded file digests with the files now
-present. An additional source or generated-project file with a recognized
-suffix also requires a refresh. The method reconstructs saved block
-objects without parsing the original document and compares each block's
-current splitting inputs with its saved provenance.
-
-For compiler-based splitting, validation uses
-[toolchain_setup.environment()](src/rst_code_example_pipeline/toolchain_setup.py)
-to prepare temporary command links and probe `gnatchop`. The context removes
-those links afterward. Probe
-results are shared for blocks requesting the same GNAT selection within
-this invocation. Manual splitting needs no compiler probe. Handled errors
-reading or validating one baseline make that candidate require extraction.
-Errors loading inventory, validating scope or Git input, or obtaining the
-common source-level implementation/configuration information can instead
-abort selection. Selection writes no inventory, occurrence, or selection
-file and leaves the working directory unchanged; creating and removing the
-temporary tool environment are its temporary filesystem effects.
-
-The command completes selection before creating the build directory or
-replacing the current selection file. It then processes removed sources
-through [Inventory.remove_source()](src/rst_code_example_pipeline/inventory.py)
-and extracts changed sources through `analyze_file()`. Each refreshed
-source starts from its beginning, so all preceding declarations rebuild
-later source contexts. Compatible unchanged output is left in place and
-contributes no records to the new selection. A no-work invocation still
-initializes an empty enriched selection when a selection path is supplied.
-
-`remove_source()` uses current and retained records, or readable older
-output when the source has no inventory entry. Its
-[_prune_records() helper](src/rst_code_example_pipeline/inventory.py)
-applies the same exact source, project, occurrence, and older-line-range
-checks as full extraction cleanup. The helper preserves directories whose
-metadata identifies a different source, project, or occurrence.
-A cleanup failure can leave some directories removed; the method attempts
-invalidation when pruning raises OSError, ValueError, or TypeError, then
-re-raises the error. If invalidation itself fails, that error can propagate
-instead.
-Only after pruning does it remove the source entry and save inventory.
-Neither step adds a record to the current selection or restores earlier
-physical output after a later failure.
-
-## Recording checking outcomes
-
-For an example without a no-check declaration,
-[check_block()](src/rst_code_example_pipeline/check_code_block.py) constructs
-an [inventory.CheckSession](src/rst_code_example_pipeline/inventory.py)
-before collecting tool versions and deciding whether to reuse an earlier
-result. The session captures the current catalog record's source,
-generation, metadata-byte digest, and extraction record fingerprint.
-[Catalog.token()](src/rst_code_example_pipeline/catalog.py) returns that
-mapping: it describes which occurrence the check started from. The session constructor raises a conflict if the record is no longer current
-or metadata bytes differ. It also compares a supplied or queued block's serialized
-fields with the CodeBlock reconstructed from those same metadata bytes. This
-additional check applies only when a catalog exists; standalone checking does
-not gain that declaration comparison. For no-check blocks, check_block() returns before
-constructing a session.
-
-[CheckSession.load()](src/rst_code_example_pipeline/inventory.py) reads raw
-catalog evidence, or standalone result JSON when no catalog exists. Actual
-valid times must be present for the overall result and every recorded phase
-before it constructs a BlockCheck. Unknown times cause fresh checking
-rather than becoming a constructor's default current time. Other
-[reuse requirements](#reusing-a-saved-result), including phase completeness
-and logs, remain the checking function's responsibility. Catalog failures
-propagate; they do not select older JSON as a fallback.
-
-After fresh checking, [CheckSession.save()](src/rst_code_example_pipeline/inventory.py)
-records completed phase names and calls [Catalog.publish()](src/rst_code_example_pipeline/catalog.py).
-The method compares the starting token with current ownership, rereads the
-metadata bytes, and requires a Boolean outcome, an actual overall time,
-and a checking fingerprint matching the caller's supplied identity. That
-fingerprint can be unavailable, represented by `None`; it differs from the
-extraction fingerprint in the token. Full result evidence and its source
-summary commit together. Catalog.publish() raises ConflictError when the record was removed or replaced.
-The method does not recompute source contents or tool versions during
-publication and does not lock the compiler run.
-
-Reuse also requires the result to remain unchanged since this session
-loaded it. The session compares serialized fields and types with the
-loaded object, then publishes the exact original raw payload. This retains
-omitted optional keys and actual recorded times. Inside the transaction,
-`Catalog.publish()` compares the saved raw result with the expected payload.
-A newer or deleted result raises a conflict even when ownership is unchanged.
-Unchanged raw evidence is not rewritten, although a summary change can
-still require a catalog update.
-
-The descriptive `check` summary contains overall status, checking
-fingerprint, and original timestamp in [Unix seconds](https://docs.python.org/3/library/time.html#time.time).
-Its optional `last_successful` mapping retains the time and fingerprint of
-the most recent successful result; a later failure can retain that history.
-These summaries do not authorize reuse. The older
-[inventory.record_check() helper](src/rst_code_example_pipeline/inventory.py)
-updates only such a summary for compatibility callers; pipeline checking
-uses CheckSession for full evidence.
-
-After commit, changed inventory and result JSON exports are written
-separately. An ExportError leaves the committed result in the catalog.
-Without any catalog, a session retains standalone result-file behavior and
-summary recording. If a catalog appears during that legacy check, saving
-raises a conflict instead of attaching the old check to newly established
-ownership. Source and log files remain outside these transactions.
-
-## Selecting records for checking
-
-The [ProjectsList class](src/rst_code_example_pipeline/extract_projects.py)
-represents the selection exchanged by extraction and checking. Its
-`projects` mapping names projects. Its optional `records` mapping groups
-relative `block_info.json` paths under normalized absolute source filenames,
-even when the selection file is stored outside the build directory.
-
-The `extract-code` command starts an empty selection for each invocation.
-The `analyze_file()` API instead loads an existing selection and replaces
-only its current source entry with [ProjectsList.replace_records()](src/rst_code_example_pipeline/extract_projects.py).
-That method retains other source entries and captures older project-only
-selections before replacing the entry. [refresh_inventory()](src/rst_code_example_pipeline/extract_projects.py)
-normalizes and deduplicates paths, loads only the selected catalog source
-subset, and rebuilds source descriptions and project names. Available
-output absent from a source's entry can be captured for the selection;
-a previously unknown source is also saved as an incomplete persistent
-entry. Generated selections omit cleanup-only rows and source-level
-extraction information. [to_json_file()](src/rst_code_example_pipeline/extract_projects.py)
-is the separate selection-file write.
-
-[check_projects.get_projects()](src/rst_code_example_pipeline/check_projects.py)
-first constructs an Inventory without loading source payloads, validating any
-existing catalog's schema and core paths. An explicit missing, nonregular, or
-malformed selection is an error. A present empty `records` mapping selects no
-work without initializing a missing catalog. Before loading requested exact
-paths or searching all records or selected projects, the function can [import
-older output](#adopting-older-output). It creates a catalog only when that
-search supplies current records or discovery errors.
-
-For explicit `records`, the function resolves literal paths within the
-build root, requires matching source assignments, and considers repeated
-resolved paths once. With an existing catalog, every selected path must
-be a current record belonging to that source; old physical metadata alone
-is insufficient. Enriched `sources` entries are looked up under each
-supplied reference before normalization. Conflicting entries for one
-resolved path are reported. [get_blocks()](src/rst_code_example_pipeline/check_projects.py)
-reads the physical metadata, checks the selected source, and, for enriched
-selections, compares its bytes with the selection's saved digest.
-Non-skipped checking additionally verifies the catalog metadata through
-its CheckSession.
-
-Without a `records` mapping, older project selections query the catalog's
-named project subtrees; no selection queries all current catalog records.
-These routes use catalog-provided metadata digests when loading physical
-records and report saved adoption errors in the same scope. The catalog
-queries use literal filesystem-encoded keys, not wildcard matching.
-Cleanup-only paths and older directories absent from current ownership
-are excluded. Only when no catalog is established does discovery retain
-its older directory-search behavior. Catalog errors are reported rather
-than causing a fallback scan.
-
-[check_projects()](src/rst_code_example_pipeline/check_projects.py) skips
-inactive records. Discovery failures, per-block handled exceptions, or failed
-checks make its result an error. After checking, it refreshes a nonempty
-enriched selection only if discovery reported no skipped paths and no
-check/recording exception was handled. A check that returns a failure result
-does not prevent that selection refresh. Older unenriched and empty selections
-need no refresh. Selection writing remains separate from catalog updates and
-can fail after some results have committed.
-
-## Toolchain setup
-
-The pipeline must use the same installed executable when it probes a tool,
-identifies cached inputs, and runs the requested command.
-[toolchain_setup.environment()](src/rst_code_example_pipeline/toolchain_setup.py)
-provides subprocess variables and temporary command links for that purpose.
-It copies the parent process's variables and uses each block's requested
-versions with installation directories from
-[toolchain_info](src/rst_code_example_pipeline/toolchain_info.py) and
-[toolchain.ini](src/rst_code_example_pipeline/data/toolchain.ini). It changes
-neither `os.environ` nor the configured shared selected/default links.
-
-The three families are GNAT (`gcc`, `gnat`, `gnatchop`), GNATprove (`gnatprove`),
-and GPRbuild (`gprbuild`, `gprclean`). A default selection uses the current
-configured release label, even if the saved block names an earlier default.
-An explicit selection uses its requested label. [version()](src/rst_code_example_pipeline/toolchain_setup.py)
-returns that label; it is separate from the version banner measured from the
-executable. These tools are introduced in the [README](README.md#set-up-the-tools).
-
-The context examines all three families. An explicit selection must supply
-its configured `family/version/bin` directory and every known command in that
-family, even when the immediate operation requests another family's tool.
-If an explicitly selected directory or command is missing, environment()
-raises FileNotFoundError. Default commands can fall back to the
-remaining inherited executable search path when their configured executable
-is unavailable. Missing irrelevant default commands need not reject an operation;
-its caller separately names the commands required for that operation.
-
-Before resolving fallback commands, the context removes inherited
-[PATH](https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap08.html#tag_08_03)
-entries at or below the configured shared `selected` and `default` paths after
-making those entries absolute. It creates a temporary directory with links to
-the chosen executables and places it first on the subprocess PATH, followed by
-available configured tool directories and the remaining inherited entries.
-Thus a driver that searches PATH for another known command uses the same
-choices. Private absolute executable paths inside an external tool remain
-outside this policy.
-
-[executable()](src/rst_code_example_pipeline/toolchain_setup.py) resolves command
-links to their target paths. Version probes, checking fingerprints, and
-splitting provenance use those paths rather than temporary link names.
-Compiler-based splitting passes the same environment to input probing and
-`gnatchop`; manual splitting needs no compiler environment. Context exit removes
-the temporary links, so callers must keep subprocesses within its body. This
-does not terminate a subprocess that outlives the context.
-
-To choose proof switches,
-[_check_block()](src/rst_code_example_pipeline/check_code_block.py) searches
-the measured prover banner for the first major version number that starts with
-a digit from 1 through 9 and is followed by a period and one or more digits,
-such as `12.1`. The major number must begin at a [word
-boundary](https://docs.python.org/3/library/re.html#regular-expression-syntax).
-A measured major version of 12 selects the older flags. If no such version
-matches, the helper selects those flags only when the current configured or
-requested release label starts with `12`. A bare `12` or a zero placeholder
-such as `0.0w` alone does not match the banner pattern. The saved tool
-identity still records the measured banner. The older
-[set_toolchain()](src/rst_code_example_pipeline/toolchain_setup.py) and
-[reset_toolchain()](src/rst_code_example_pipeline/toolchain_setup.py) APIs
-remain available for explicit callers that need to change shared
-selected-family links; the pipeline no longer uses them.
-
-## Running the requested checks
-
-The [check-code command](README.md#extract-and-check-an-example) uses
-[check_projects.check_projects()](src/rst_code_example_pipeline/check_projects.py)
-to [find selected records](#selecting-records-for-checking) and check active
-examples. Without a selection it queries all current catalog records. Directory
-scanning is a fallback only if no catalog was established. The
-[check-block command](README.md#check-one-extracted-example) instead takes
-individual paths and also checks examples marked inactive. Both routes
-call [check_code_block.check_block()](src/rst_code_example_pipeline/check_code_block.py),
-which performs the work and returns `True` when there is an error.
-
-For a no-check example, `check_block()` returns before opening a lock or
-preparing a tool environment. Otherwise, it locks the resolved metadata
-directory, prepares a tool environment, and calls
-[_check_block()](src/rst_code_example_pipeline/check_code_block.py). That
-helper changes into the metadata directory and reports run classes naming
-another language before opening a checking session or looking for a reusable
-result. These errors affect the returned flag even for reused and syntax-only
-results. The helper then obtains tool versions and consults earlier results
-when loading and reuse are enabled. On normal return and exceptions, the
-public wrapper runs context cleanup and attempts to restore its caller's
-directory. Cleanup or restoration errors can propagate and replace an earlier
-exception.
-
-When it runs fresh checks, it records the following phases:
-
-| Phase name | What the checking function does |
-| --- | --- |
-| `SYNTAX` | For Ada and C, it invokes the compiler on the example's own source files, unless `nosyntax-check` suppresses this phase. For other languages, it records the phase without invoking a compiler. |
-| `BUILD` | It builds a requested Ada or C example. A request to run also requests a build. |
-| `RUN` | It runs the Ada or C executable after a successful build if no earlier syntax error prevents execution. An expected compilation failure also suppresses the run. |
-| `PROVE` | It invokes the Ada prover when requested, independently of the build. A request for proof in another language is recorded as a failure. |
-| `BUTTONS` | It checks the example's declarations, including whether a required expected failure actually happened, and includes any wrong-language errors reported earlier. |
-
-For a syntax-only example, `check_block()` returns after the syntax-checking
-step without running the remaining phases. The `nosyntax-check` declaration
-can suppress that step.
-For other blocks, `check_block()` still attempts requested builds and proofs
-after a syntax failure, but does not run the executable. Diagnostic files such as `build.log`, `run.log`,
-and `prove.log` retain command output for the phases that create them.
-
-## Checking independent examples in parallel
-
-[check_projects.check_projects()](src/rst_code_example_pipeline/check_projects.py)
-controls scheduling for `check-code`. Its positive `jobs` argument defaults
-to one. It first discovers records, excludes inactive blocks, resolves metadata
-paths through symbolic links, and keeps each resulting path once. It sorts
-work by project name and then resolved metadata path. The count reported for
-a project in verbose output describes that project's resulting work list.
-
-With `jobs=1`, the function calls its local [check_block() helper](src/rst_code_example_pipeline/check_projects.py)
-in the same process using the current module options. Larger counts use
-[ProcessPoolExecutor](https://docs.python.org/3/library/concurrent.futures.html#concurrent.futures.ProcessPoolExecutor)
-with Python's [spawn start method](https://docs.python.org/3/library/multiprocessing.html#contexts-and-start-methods).
-Each worker starts a separate interpreter and can handle multiple tasks.
-The parent limits the number of these worker processes to `jobs`; tools
-launched by a worker may create more processes or threads. Python API callers
-using parallel mode must follow the start method's requirement for a safely
-importable main module, usually with an `if __name__ == "__main__"` entry guard.
-The installed command already supplies its entry guard.
-
-### Passing options into a worker
-
-Before submitting tasks, the parent calls [workers.capture_options()](src/rst_code_example_pipeline/workers.py).
-It copies verbosity, diagnostic settings, column limit, force and reuse flags,
-and the toolchain configuration into a [CheckOptions](src/rst_code_example_pipeline/workers.py)
-object. Configuration is serialized JSON containing paths, defaults, and version
-lists. Each task receives that object, a copied `CodeBlock`, and the resolved
-metadata filename. It receives no open catalog connection and does not depend
-on module changes inherited from the parent.
-
-[workers.check_record()](src/rst_code_example_pipeline/workers.py) saves the worker
-process's earlier configuration, installs the supplied configuration, and redirects
-standard output and error to separate text buffers. It calls the same public
-[check_code_block.check_block()](src/rst_code_example_pipeline/check_code_block.py)
-API used for inline checking. The worker attempts to restore its working
-directory and earlier configuration in a `finally` clause, so later tasks in
-that process can begin with the prior values. An error during restoration can
-escape instead of producing a result.
-
-For an existing catalog, [CheckSession](src/rst_code_example_pipeline/inventory.py)
-compares the supplied block's serialized fields with a `CodeBlock` reconstructed
-from the current metadata bytes before any tool-version probe. This rejects
-queued declarations that no longer describe that catalog record. The usual
-metadata digest and later publication-token checks still apply. Standalone
-checking without a catalog does not perform this additional declaration
-comparison. No-check blocks return before opening a session or preparing tools.
-
-### Returning results and diagnostics
-
-A [CheckResult](src/rst_code_example_pipeline/workers.py) contains
-`has_error`, `storage_error`, and the two captured streams. When checking
-returns a failure result, the worker sets `has_error`. When the worker catches
-an exception, SystemExit, or KeyboardInterrupt, it also sets `storage_error`.
-Despite its name, that flag covers execution and interruption errors as well
-as storage errors. The parent uses it to prevent selection refresh when the
-attempt did not return an ordinary checking outcome.
-
-The parent records submission errors and examines every submitted
-[Future](https://docs.python.org/3/library/concurrent.futures.html#concurrent.futures.Future)
-in work order. It prints a returned task's standard output and error
-separately before moving to the next task. Results may finish in another
-order, but their diagnostics are buffered until their turn; the original
-cross-stream interleaving is not preserved. Failed submission, worker
-exceptions, unavailable results, or failures reading results make the
-aggregate outcome fail. A broken pool can leave work unchecked. Discovery
-errors and these worker failures suppress the final selection refresh. A check
-that completes and reports failure does not, by itself, prevent that refresh.
-Catalog publication and export still happen in each checking task before the
-separate final selection write.
-
-### Serializing checks of one example
-
-The public checking function uses [execution.check_record()](src/rst_code_example_pipeline/execution.py)
-to lock the resolved metadata directory before it prepares the tool environment.
-The lock lives in that occurrence's `.rst_pipeline/check.lock`, independently
-of whether a catalog exists. Both checking commands hold it across result lookup,
-tool execution, generated-file cleanup, and result publication. This lets
-different examples proceed independently while separate invocations checking the
-same resolved directory wait for each other.
-
-The helper uses an exclusive local [flock](https://docs.python.org/3/library/fcntl.html#fcntl.flock)
-with no overall wait deadline. Its state directory and lock file must not be
-symlinks, and its lock must be a regular file. It closes descriptors on exit but
-keeps the lock file between calls. Do not unlink that file while a checking
-process may use it: a new file at the same path would no longer be the file
-another process locked. This occurrence lock differs from the catalog's bounded
-writer lock. It coordinates checking of the physical output, not extraction or
-source-inventory updates.
-
-Parent KeyboardInterrupt propagates, and process-pool shutdown can wait for
-running tasks. Completed catalog results and written files remain. Abrupt worker
-death can release its lock while external tools remain alive. The pipeline does
-not guarantee external-process termination, safe automatic retry, or a rollback
-of all filesystem changes after interruption.
-
-## Saved results
-
-The [checks.CodeCheck class](src/rst_code_example_pipeline/checks.py) stores
-one phase's outcome. Its `status_ok` field says whether that phase met the
-example's expectations. Its `returncode` field, when present, stores the
-command's actual exit code. For example, a build expected to fail can have
-`status_ok=True` and a nonzero `returncode`. The record can also name the
-diagnostic log, command, tool version, and time of the phase.
-
-The [checks.BlockCheck class](src/rst_code_example_pipeline/checks.py) groups
-the phase records with the overall `status_ok` outcome and the input
-fingerprint. Its `checks` dictionary maps phase names to `CodeCheck` objects.
-Its `completed_checks` list repeats the sorted phase names, so reuse can
-detect a phase entry removed from a saved result. This list is not a list
-of every phase an example could request.
-
-The pipeline uses [CheckSession](#recording-checking-outcomes) to load and
-save these objects through the catalog. Overall and phase timestamps use
-[time.time()](https://docs.python.org/3/library/time.html#time.time), in
-seconds since the Unix epoch; reuse preserves the original saved values.
-
-[BlockCheck.from_json_file()](src/rst_code_example_pipeline/checks.py) and
-[to_json_file()](src/rst_code_example_pipeline/checks.py) remain explicit
-standalone JSON APIs. The loader restores phase objects and supplied fields,
-returns `None` for a missing or nonregular file, and propagates decoding,
-construction, and reading errors. The writer refreshes completed phase names
-and writes directly to its JSON path. Using those methods to change an export
-does not replace catalog evidence. Their constructor defaults are separate
-from the actual-time checks required by CheckSession.
-
-## Identifying the inputs to a check
-
-The [cache.input_fingerprint() function](src/rst_code_example_pipeline/cache.py)
-computes a digest of the inputs used to decide whether a saved result still
-applies. Its caller has already changed into the example's directory. It
-includes:
-
-- The `CodeBlock` fields, including the recorded source digests in
-  `effective_sources`. The original document path, source line numbers, active
-  state, and `occurrence_id` are excluded. [CodeBlock.extraction](src/rst_code_example_pipeline/blocks.py),
-  which records the block's source-splitting inputs, is excluded too.
-- The contents of the block's named source and project files, plus regular
-  files in the current directory ending in `.adb`, `.ads`, `.c`, `.h`, `.gpr`,
-  or `.adc`. This also covers accumulated sources from earlier blocks.
-- The syntax check's `max_columns` setting.
-- The resolved executable path and version string of each relevant tool.
-  Ada checks require identities for `gcc` and `gnat`; Ada builds and proofs
-  also require `gprbuild`, and proofs require `gnatprove`. C checks require
-  `gcc`. The [README's tool descriptions](README.md#set-up-the-tools)
-  explain these development tools.
-- The contents of [cache.py](src/rst_code_example_pipeline/cache.py),
-  [check_code_block.py](src/rst_code_example_pipeline/check_code_block.py),
-  [checks.py](src/rst_code_example_pipeline/checks.py), and the shared names in
-  [constants.py](src/rst_code_example_pipeline/constants.py), plus
-  [toolchain_setup.py](src/rst_code_example_pipeline/toolchain_setup.py),
-  [toolchain_info.py](src/rst_code_example_pipeline/toolchain_info.py),
-  the [occurrence-lock implementation](src/rst_code_example_pipeline/execution.py),
-  and [toolchain.ini](src/rst_code_example_pipeline/data/toolchain.ini), so changes
-  to those files also invalidate earlier results.
-
-If a required executable cannot be found, its version is unknown, an input
-cannot be read, or serialization fails, the function returns `None`.
-`check_block()` still attempts fresh checks; it cannot reuse that result
-while its input identity is unavailable. The fingerprint describes the
-extracted files available to checking. It does not verify that extraction
-has incorporated an edit to the original document.
-
-## Reusing a saved result
-
-After CheckSession has accepted actual overall and phase times, the
-[cache.can_reuse() function](src/rst_code_example_pipeline/cache.py)
-compares the current fingerprint with a loaded `BlockCheck` and checks
-whether its phase records support reuse. It runs no compiler or prover and
-does not read source contents. It checks that:
-
-- The current fingerprint is available and matches the saved fingerprint.
-- The overall status and each recorded phase status are Boolean values.
-  A saved overall success cannot contain a failed phase.
-- The saved `completed_checks` list matches the phase names actually present,
-  and the phases required by the current block declarations are present.
-- For a block that is not syntax-only, any recorded build has an integer
-  command exit code consistent with its status and the example's declared
-  expectation of a compilation error. Older build records without that exit
-  code cannot be reused for such a block.
-- The run phase is present for a runnable Ada or C example unless syntax or
-  build checking failed, or an expected compiler error produced a nonzero
-  exit code.
-- Build and run phases name diagnostic logs, as do Ada proof phases. Every
-  referenced log exists as a regular file in the current working directory
-  or at the specified absolute path. The function does not inspect log
-  contents.
-
-Both passing and failing overall outcomes can be reused. A compatible
-saved failure therefore still causes a checking command to fail. An older
-record without an input fingerprint can be loaded, but cannot pass this
-reuse check. The checking commands' `--force` option bypasses reuse while
-continuing to honor no-check declarations.
-
-## Querying raw saved results
+### Querying raw saved results
 
 [Catalog.query_results()](src/rst_code_example_pipeline/catalog.py) returns
 reference/result pairs containing the full saved payload, without constructing
@@ -1010,7 +1055,7 @@ surrogate-pair decoding can combine code points. Result string fields use
 separately from filesystem keys. Saved discovery messages retain their
 original string values with that same UTF-8 error handler.
 
-## Recovering catalog storage and exports
+### Recovering catalog storage and exports
 
 The catalog initializes format version 1 and checks the version and expected
 table columns when opening connections. [Inventory](src/rst_code_example_pipeline/inventory.py)
@@ -1039,7 +1084,7 @@ lock does not cover compiler execution.
 
 A source or result transaction commits before exports are written. To
 rewrite inventory and result JSON from an existing valid catalog, use the
-[export command](README.md#inspect-and-recover-saved-state). It preserves raw
+[export command](README.md#recovering-missing-json-exports). It preserves raw
 results and times, writes no source files, metadata, or logs, and does not
 rerun tools. An error can leave some exports already regenerated. A missing
 catalog fails before the command creates state or rewrites legacy JSON.
@@ -1088,42 +1133,3 @@ access. The integrity check does not repair arbitrary corruption or verify
 all pipeline invariants. If it fails, the procedure stops before regenerating
 exports. A missing database is not created. Rebuild unusable state in a fresh
 build directory rather than treating stale JSON as automatic recovery.
-
-## Finding a record for a source location
-
-A consumer that displays saved output needs to distinguish repeated blocks
-without assuming a directory name. [identities.find_block_directory()](src/rst_code_example_pipeline/identities.py)
-searches a project's original text-hash directory and its suffixed variants.
-It reads their block information and requires a matching project, normalized
-source filename, public `text_hash_short` value, and source line range.
-Exactly one readable match is required. If there is no match or more than
-one match, the function returns `None`, so the consumer can leave output
-unavailable instead of choosing arbitrarily.
-
-The caller supplies a line index in the original source document, with zero
-for the first line. The saved `line_start` and `line_end` use the same indices;
-the lookup includes `line_start` and excludes `line_end`. Relative source
-names in older saved records are resolved from the build directory, while
-the requested source path is resolved from the caller's working directory.
-The function does not run checks, compare `occurrence_id`, or inspect source
-contents. Its result identifies a stored record, not proof that extraction
-or checking is up to date.
-
-The optional `text_sha256` argument adds an independent
-[SHA-256](https://docs.python.org/3/library/hashlib.html#hashlib.sha256)
-comparison with the current block body. The caller hashes its exact UTF-8
-text, including any trailing newline. For each otherwise matching record, the
-function requires the block text stored in its `text` field to be a string. It
-encodes that string as UTF-8, computes its SHA-256 digest, and compares the
-result with `text_sha256`. It applies no whitespace or newline normalization
-and does not use a stored digest field in place of this comparison. A
-different body with the same public lookup value is therefore excluded when
-its SHA-256 digest differs.
-
-This argument follows the existing `base_project_dir` parameter, preserving
-older positional calls. Omitting it retains the earlier lookup without the
-additional body comparison. Older metadata needs no new field when its text
-matches. The function reads no accumulated source files or tool versions and
-validates no checking phases. Consumers must keep extraction and checking
-current; a body match alone cannot establish that preceding declarations or
-saved results remain valid.
