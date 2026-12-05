@@ -988,9 +988,14 @@ class Catalog:
                         raise ConflictError("Reused checking evidence changed concurrently: " + reference)
                 entry = json.loads(row["payload"])
                 summary_changed = False
+                selected = None
                 for name, record in entry["records"].items():
-                    if self._reference(name) != reference:
+                    # Aliases of the checked record have the same metadata digest.
+                    # Filter by it before resolving paths while holding the writer lock.
+                    if record.get("metadata_hash") != metadata or self._reference(name) != reference:
                         continue
+                    if selected is None:
+                        selected = record
                     previous = record.get("check")
                     successful = previous.get("last_successful") if previous is not None else None
                     if result["status_ok"]:
@@ -1000,11 +1005,11 @@ class Catalog:
                     if previous != summary:
                         summary_changed = True
                         record["check"] = summary
+                if selected is None:
+                    raise CatalogError("Missing checking record in source entry: " + reference)
                 changed = self._result(connection, reference, result, row["generation"], metadata)
                 if summary_changed:
                     connection.execute("UPDATE sources SET payload=? WHERE source=?", (_json(entry), row["source"]))
-                    selected = next(record for name, record in entry["records"].items()
-                                    if self._reference(name) == reference)
                     connection.execute("UPDATE records SET payload=? WHERE reference=?", (_json(selected), _key(reference)))
                 connection.execute("COMMIT")
             try:
