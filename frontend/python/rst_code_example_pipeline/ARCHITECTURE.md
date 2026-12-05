@@ -198,7 +198,7 @@ flowchart LR
 
 The following diagram shows the steps within extraction. The input tells
 extraction which ReST documents to read and can limit output to
-one block. If you target the second example in a
+[one block](#targeted-extraction). If you target the second example in a
 chapter, extraction reads the chapter and uses any sources that example
 needs from earlier blocks. The optional output is a
 [selection file for checking](#selecting-records-for-checking) that lists
@@ -236,7 +236,7 @@ Without incremental options, it processes each named document. With
 `--code-block-at`, only the selected example can have its source and
 project files created or rebuilt. Extraction can also refresh the metadata
 for an intact unselected example or remove an earlier directory the document
-no longer needs. See Targeted extraction.
+no longer needs. See [Targeted extraction](#targeted-extraction).
 
 #### Selecting documents for incremental extraction
 
@@ -332,7 +332,7 @@ need output cleaned up. This happens before it creates the build directory
 or writes a selection file. It calls
 [Inventory.remove_source()](src/rst_code_example_pipeline/inventory.py)
 for each removed document. The
-cleanup rules explain how that
+[cleanup rules](#removing-output-for-deleted-documents) explain how that
 method protects existing output. Extraction then processes each selected
 document from the beginning so earlier blocks can supply files to later
 blocks in the same project.
@@ -535,7 +535,7 @@ directory for a line in the ReST document. The separate
 [checking input fingerprint](#identifying-the-inputs-to-a-check) determines
 whether an earlier checking result still applies.
 
-The `active` field tells targeted extraction
+The `active` field tells [targeted extraction](#targeted-extraction)
 whether to write an example and include it in the selection for checking.
 An inactive package declaration can still supply a source file to a
 selected client. The `no_check` field comes from the author's declaration
@@ -1472,7 +1472,7 @@ leaves the document path and line bounds out of `accumulated_text_hash_short`.
 After an edit, extraction calculates the short hashes of the complete
 examples in the current document. Cleanup compares those names with the
 document's earlier paths in the inventory to decide
-[which output is obsolete](#updating-one-source-and-cleaning-older-output). Full extraction
+[which output is obsolete](#removing-obsolete-examples). Full extraction
 can also inspect an earlier directory that is absent from the inventory.
 
 #### Describing the sources available to a block
@@ -1652,7 +1652,7 @@ its complete example from the current document and uses the resulting
 These directory names identify complete inputs. An edit that changes an
 example's sources or requested settings normally changes
 `accumulated_text_hash_short`. Extraction writes the updated example to the
-resulting new directory; [cleanup](#updating-one-source-and-cleaning-older-output) can remove
+resulting new directory; [cleanup](#removing-obsolete-examples) can remove
 the earlier directory once no current example needs it.
 
 When the calculated directory already exists for the same document and
@@ -1776,7 +1776,7 @@ extraction first writes its sources, generated project files, and
 calls [SourceCache.publish()](src/rst_code_example_pipeline/extraction_cache.py)
 before cleaning up its temporary directory.
 
-In targeted extraction, the temporary pass works
+In [targeted extraction](#targeted-extraction), the temporary pass works
 out which complete examples the project still needs and can read cache
 entries. The later pass that writes the selected client can save a cache
 entry for the package declaration it depends on, even though the
@@ -1931,14 +1931,14 @@ for a similar case.
 
 The extractor removes a failed block's partially written example directory if it
 had accepted that destination for writing. After a full extraction,
-[cleanup](#updating-one-source-and-cleaning-older-output) looks for earlier example directories
+[cleanup](#removing-obsolete-examples) looks for earlier example directories
 that this run no longer produces. It preserves destinations protected by a
 duplicate or collision error.
 
 Targeted extraction first prepares every block in the selected project
 using temporary files. If preparation fails, extraction stops updating that
 project before changing any of its saved examples. See
-targeted extraction for when this pass runs and
+[targeted extraction](#targeted-extraction) for when this pass runs and
 [extraction failures](#handling-extraction-failures) for the effects of a
 failure during recovery.
 
@@ -2163,7 +2163,7 @@ tree existed, recovery removes the new tree instead. This helper restores only
 `latest`, not an older example directory. Its caller separately removes partial
 output for a destination it had accepted for writing. Cleanup compares
 earlier directory names with the paths saved for the current examples to
-decide [which directories it can remove](#updating-one-source-and-cleaning-older-output).
+decide [which directories it can remove](#removing-obsolete-examples).
 Cleanup preserves a destination protected after a duplicate or collision
 error, including after full extraction.
 
@@ -2237,6 +2237,251 @@ records are cleared.
 | A [block fails](#block-failures-during-extraction) and extraction recovers successfully. | Extraction continues. It reports preceding failures for later blocks in the same project. | Extraction continues. | Current records, including later blocks saved for diagnostic checks. |
 | An error escapes document processing. | Extraction stops processing that document. | Extraction continues if the command handles the exception. | No current examples from the document if invalidation succeeds. |
 | A selected block has no project name. | Extraction stops with `SystemExit`. | The command exits. | No current examples from the document if invalidation succeeds. |
+
+### Removing obsolete examples
+
+Editing or deleting a block can leave an earlier example directory in the
+build tree. Extraction must identify output that the current document no
+longer produces while preserving directories still needed by current
+examples. Cleanup compares earlier paths with the paths saved by the
+current extraction.
+
+**Diagram focus:** Compare earlier paths with the examples still present.
+
+```mermaid
+flowchart LR
+    select("Select documents") --> parse("Parse blocks")
+    parse --> sources("Split or reuse")
+    sources --> snapshot("Write snapshots")
+    snapshot --> inventory("Save inventory")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,parse,sources context
+    class snapshot,inventory code
+```
+
+For complete examples, the path within a project is named by
+`accumulated_text_hash_short`. When no current block produces an earlier
+path, cleanup can remove its directory after it verifies which document
+and project produced the saved output. The same comparison covers the
+`incomplete-` paths saved for diagnostic checking. After a successful
+full extraction, their old directories are candidates for removal.
+
+For example, remove the last client from `message_versions.rst` and extract
+again. Its `2b15bdec61fb4a59827edeac72c29312` directory is obsolete. If instead
+another current block produces that same complete example, the
+`accumulated_text_hash_short` remains current even if the block's source
+lines have moved.
+
+#### Full extraction
+
+A **full extraction** processes the whole document and saves the examples
+that were extracted successfully. Cleanup compares the earlier directories
+for that document with the examples produced by this run. An earlier
+directory is a candidate for removal when no current example needs it.
+
+The inventory keeps a record of which document produced each example
+directory. This also lets cleanup find earlier output when a project has
+been renamed or removed, or when the document no longer contains any
+supported code blocks.
+
+#### Targeted extraction
+
+A **targeted extraction** can write new source and project files for the
+selected example. Other current blocks can still need their existing
+directories. Before writing the selected example, the extractor works
+out which directory each block in the project needs.
+
+To do this,
+[_current_examples()](src/rst_code_example_pipeline/extract_projects.py)
+assembles each block's complete sources and configuration in temporary files,
+including blocks before and after the selected one. It uses copies of the parsed
+blocks to calculate their `accumulated_text_hash_short` values. Each value names
+a directory that the current document needs under that project.
+
+For example, start with the original four-block `message_versions.rst`
+document and its already extracted examples. Select only the second code
+block for extraction. All four examples are still in the document, so all
+four directories below are still needed. Their parent directory is
+`test_output/projects/Messages/`:
+
+| Code block | Directory still needed | Source and project files selected for writing? |
+| --- | --- | --- |
+| First: package containing `"First"`. | `4f1933d7b96ca89439723e97e9bd9bd3/` | No. |
+| Second: first client. | `ce061aa62ba892cd0d1c77d58f09c307/` | Yes. |
+| Third: package containing `"Second"`. | `624788d172409344496bf89277a60f63/` | No. |
+| Fourth: last client. | `2b15bdec61fb4a59827edeac72c29312/` | No. |
+
+The fourth code block's directory is kept even though that block was not
+selected. If you instead remove that block from the document and target
+only the second code block, preparation no longer produces
+`2b15bdec61fb4a59827edeac72c29312`. Its earlier directory then becomes a
+candidate for removal, just as it does during full extraction.
+
+The extractor gives the inventory the expected `block_info.json` path
+for each block. Those paths protect any matching directories from cleanup.
+The inventory's current records describe examples actually written or
+verified on disk. A calculated path alone does not establish a current
+record.
+
+To target the first client, count lines from 1 at the start of the ReST
+document. Pass `--code-block-at` a line in the block's body. In the
+four-block document, `with Ada.Text_IO;` in the first client is on line 14.
+That same line has index 13 for
+[source-location lookup](#finding-a-record-for-a-source-location).
+
+```sh
+extract-code --build-dir test_output --code-block-at 14 \
+  --extracted_projects test_output/selected.json message_versions.rst
+```
+
+Only that client appears in the new selection. See
+[Selecting records for checking](#selecting-records-for-checking) for how
+to pass the file to `check-code`.
+
+An unselected example can still receive a new `block_info.json`.
+For example, inserting three lines of prose before the first block and
+targeting the second moves the saved line bounds for the first block.
+[_refresh_unselected()](src/rst_code_example_pipeline/extract_projects.py)
+updates those bounds when the existing source and configuration files match
+the current complete example. Its files and logs stay in place, and the
+catalog can retain a compatible checking result. The selected block is
+the only one for which this run can create or repair the example files.
+
+The temporary preparation may reuse [saved splitting
+results](#reusing-source-extraction), but it saves neither new example
+directories nor new cache entries. If a block cannot be prepared, or the project
+contains a duplicate or collision, the project's update stops before its
+existing example files are changed.
+
+For example, start with all four original directories, replace `"First"`
+with `"Updated"`, and target the last client. Under the settings shown here,
+the first client now needs
+`test_output/projects/Messages/d1b8374871120e6275c02e18d0084a5e/`,
+which does not exist in this build. The extractor calculates that name
+during preparation. It removes the previous first-client directory if
+cleanup verifies it, and it can write new files only for the selected
+block. The first client's replacement therefore appears in neither the
+current inventory records nor the
+[selection file](#selecting-records-for-checking). The selection lists the
+last client alone.
+
+If the third block's saved directory is intact, extraction verifies it
+and keeps its saved `active` flag. It was `true` after the original full
+extraction, so a later `check-code` run without a selection file also
+checks that package. Its existing record stays current even though the
+new selection names only the last client.
+
+Projects outside the selection keep their earlier output while they remain
+in the document. If a project has disappeared from the document entirely,
+the inventory can still identify its earlier output for cleanup.
+
+#### Checks before deleting a directory
+
+Before removing an obsolete directory, cleanup checks which document and
+project produced it. This prevents one document's update from deleting
+another document's examples.
+
+Start with the [four blocks in
+`message_versions.rst`](#repeating-a-client-after-changing-the-package) and
+their extracted directories. Remove the last client (the fourth code block) and
+run full extraction again. The document no longer needs
+`test_output/projects/Messages/2b15bdec61fb4a59827edeac72c29312/`, so that
+directory is a candidate for deletion.
+
+If the inventory still lists the directory, cleanup compares its earlier
+entry with `block_info.json` inside the directory. Both descriptions must
+identify the same `message_versions.rst` file and the project `Messages`.
+They must also agree on both hashes for the last client.
+
+```text
+accumulated_text_hash: 7cb26f8c41cf7e08d2280aa750a6295a1b9b96cae7338c2299b46b692f0a6d4b36f713b0d7c698a529a557f2a588c36a1990a873e915ea04d39e4cc99c7d4ca0
+accumulated_text_hash_short: 2b15bdec61fb4a59827edeac72c29312
+```
+
+Matching descriptions identify the directory as the last client's obsolete
+output. Cleanup can remove it even if `message.ads` was changed from
+`"Second"` to `"Updated"` or is missing.
+
+Now suppose cleanup has already removed the last client's directory and its
+inventory entry. Someone restores the directory from a backup. On the next
+full extraction, cleanup finds the last client's directory at its old path,
+with no inventory entry for it.
+
+Cleanup checks that the restored `block_info.json` names
+`message_versions.rst` and project `Messages`, and that
+`accumulated_text_hash_short` matches the directory name.
+
+The last client's `block_info.json` lists `message.ads` and
+`print_message.adb` under `effective_sources`, as shown in the
+[earlier JSON example](#repeating-a-client-after-changing-the-package).
+Cleanup uses those names to read the two source files. It recalculates
+`accumulated_text_hash` from their actual bytes, the restored project and
+configuration files, and the saved settings. Cleanup removes the directory
+when this hash matches the one saved in `block_info.json`.
+
+The backup may be incomplete. For example, someone might accidentally
+delete the extracted copy of `message.ads` before making the backup. The
+restored directory would then be missing `message.ads`, while
+`block_info.json` would still list it under `effective_sources`.
+
+Assume the other restored files and settings are unchanged. The table shows
+how the copy of `message.ads` in the backup affects what cleanup does to the
+last client's restored directory.
+
+| `message.ads` in the backup | What cleanup does to the restored directory |
+| --- | --- |
+| Contains the original value `"Second"`. | The recalculated hash matches the saved hash, so cleanup removes the directory. |
+| Contains `"Updated"`. | The recalculated hash differs from the saved hash. Cleanup warns about the mismatch and keeps the directory. |
+| The file is missing from the backup. | Cleanup needs the bytes of `message.ads` to recalculate the hash. It warns that the file is missing and keeps the directory. |
+
+Each warning names the directory the project cleanup pass skipped and
+explains why. Extraction continues with the other directories.
+
+If the inventory still lists the obsolete directory and `block_info.json`
+is missing, inventory cleanup fails with an error and keeps the directory.
+It needs the saved description to verify that the directory belongs to
+this document and example. In the backup case above, there is no inventory
+entry for the restored directory, so the project scan can warn and leave
+it in place when the source bytes are missing.
+
+Directories protected after a duplicate or collision error are preserved.
+The [inventory cleanup rules](#updating-one-source-and-cleaning-older-output)
+describe the remaining validation and failure behavior. Throughout these
+comparisons, a block's line number is only a diagnostic location; cleanup
+uses the example directories and their saved descriptions to decide what
+can be removed.
+
+#### Removing output for deleted documents
+
+An incremental run can find that an earlier document has been deleted.
+Cleanup uses its inventory entry to find example directories that still
+belong to it.
+
+`remove_source()` uses current and retained records. If neither an entry for the
+source nor a catalog exists, it can discover readable saved metadata for that
+source. Its [_prune_records()
+helper](src/rst_code_example_pipeline/inventory.py) requires the saved source,
+project, and both accumulated digests to match the earlier record before
+removing a directory. Diagnostic line bounds do not determine removal. The
+helper preserves directories whose metadata identifies a different source,
+project, or accumulated digest. The comparison with a recorded
+`accumulated_text_hash` establishes which complete example the metadata
+describes; it does not reread obsolete source files. An obsolete directory can
+be removed even if a source file was edited or deleted, provided the description
+still confirms its ownership.
+
+If `_prune_records()` succeeds, `remove_source()` saves the catalog without the
+source entry. If cleanup deletes one directory and then raises `OSError`,
+`ValueError`, or `TypeError` on a second directory, `remove_source()` attempts
+to mark the document incomplete and re-raises the cleanup error. If invalidation
+succeeds, checking can no longer select the remaining example as current, and a
+later cleanup can find it through `retained_records`. The first directory stays
+deleted. If invalidation itself fails, that error can propagate instead. See
+[Updating one source and cleaning older
+output](#updating-one-source-and-cleaning-older-output).
 
 ### Tracking sources across extractions
 
