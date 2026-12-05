@@ -819,7 +819,7 @@ Let's look at an example from an earlier chapter:
 
 [Ada]
 
-.. code:: ada compile_button project=Courses.Ada_For_Embedded_C_Dev.Perspective.Size_Aspect
+.. code:: ada compile_button project=Courses.Ada_For_Embedded_C_Dev.Embedded.Size_Aspect
 
     package My_Device_Types is
 
@@ -845,7 +845,7 @@ or of an object:
 
 [Ada]
 
-.. code:: ada run_button project=Courses.Ada_For_Embedded_C_Dev.Perspective.Size_Aspect
+.. code:: ada run_button project=Courses.Ada_For_Embedded_C_Dev.Embedded.Size_Aspect
 
     with Ada.Text_IO;     use Ada.Text_IO;
 
