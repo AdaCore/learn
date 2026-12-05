@@ -12,8 +12,9 @@ generates project files for requested builds and Ada proofs.
 
 The command can write a JSON selection of its emitted record paths for
 check-code. Targeted extraction prepares the full selected project to determine
-its current complete-example MD5s before emitting selected examples. Earlier
-MD5s absent from that set are obsolete, regardless of edits or block insertions.
+its current example references (`accumulated_text_hash_short`) before emitting
+selected examples. Earlier references absent from that set are obsolete,
+regardless of edits or block insertions.
 
 The function reports handled extraction and declaration errors and attempts
 later blocks. The command also attempts later input files after handled input
@@ -548,8 +549,9 @@ def _complete_example(block: blocks.CodeBlock, project_dir: Path,
     Use this context manager inside an existing project_dir. It validates the
     requested operations, accumulates sources through [_source_transaction()](extract_projects.py),
     and generates the requested project/configuration files in a temporary
-    candidate directory. It sets block's file descriptions and accumulated
-    SHA-512 and MD5 digests. The block's local text digests stay unchanged.
+    candidate directory. It sets the block's file descriptions and calculates
+    `accumulated_text_hash` and `accumulated_text_hash_short` from the complete
+    inputs.
     current_sources names preceding successful contributions and is not changed.
     source_cache supplies split contents; publish_cache=False suppresses cache writes.
 
@@ -605,17 +607,18 @@ def _current_examples(project_blocks: list[tuple[int, blocks.CodeBlock]],
                       project_dir: Path,
                       source_cache: extraction_cache.SourceCache
                       ) -> tuple[dict[str, tuple[blocks.CodeBlock, bytes]], list[str]]:
-    """Prepare a selected project's complete MD5 set without publishing output.
+    """Prepare all current example references for a selected project.
 
     Every current block contributes its accumulated files, including blocks before
     and after the selection. Copies of the parsed models and private temporary
     files keep validation separate from saved examples and the public latest
     directory. The split cache can be read but no entries are published.
 
-    The returned pair contains a mapping of public MD5s to prepared blocks and
-    canonical input bytes, and a list of errors. Errors name failed source locations or both locations
-    of duplicate/colliding examples. Any error makes the whole set unsuitable for
-    reconciliation; the caller must preserve the project's earlier output.
+    The returned pair contains a mapping from `accumulated_text_hash_short`
+    to prepared blocks and their canonical input bytes, and a list of errors.
+    Errors name failed source locations or both locations of duplicate or
+    colliding examples. Any error makes the set unsuitable for reconciliation,
+    so the caller preserves the project's earlier output.
     Temporary-directory creation and cleanup errors propagate.
     """
     examples: dict[str, tuple[blocks.CodeBlock, bytes]] = {}
@@ -693,8 +696,9 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
 
     Source files accumulate separately for each project in this document. Each
     active block gets its own copy of the sources available through that point,
-    plus a block_info.json description. The public MD5 covers the complete
-    named files and requested operations, including generated project files.
+    plus a block_info.json description. The public reference,
+    `accumulated_text_hash_short`, covers the complete named files and requested
+    operations, including generated project files.
     Identical displayed text can therefore have distinct references when its
     earlier dependencies differ. Distinct source blocks producing the same
     complete example within a project cause an error naming both locations.
@@ -704,14 +708,14 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
     If the module's code_block_at setting selects one block, the function still
     prepares every block in that project privately before publication. Failure
     or a duplicate rejects the project's update and preserves its earlier output.
-    A successful validation supplies the complete set of current MD5 paths;
-    only active blocks emit new directories. Existing intact unselected examples
+    A successful validation supplies the complete set of current example paths.
+    Only active blocks emit new directories. Intact unselected examples
     retain their files and logs while their diagnostic locations are refreshed.
     The catalog retains full checking results when [record_fingerprint()](inventory.py)
     is unchanged; [cache.can_reuse()](cache.py) independently validates reuse.
     Earlier paths absent from the current set are removed when the
-    [inventory](inventory.py) saves the update. This compares MD5 membership,
-    without associating earlier blocks with current source positions or bodies.
+    [inventory](inventory.py) saves the update. Cleanup compares saved paths
+    with the current set of example paths from the full project.
     Projects outside the selection retain their earlier output, except projects
     absent entirely from the current document. Full extraction also removes
     obsolete output from this source before saving its inventory entry. Inventory
@@ -742,8 +746,8 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
         diagnostic checking when their own extraction succeeds. The failed block
         emits no selected record. The function removes its partially written
         directory. Successful earlier examples are not
-        rolled back. Full source reconciliation removes earlier MD5s that were
-        not emitted, while retaining destinations protected after a collision.
+        rolled back. Full source reconciliation removes obsolete example
+        directories and retains destinations protected after a collision.
         During full extraction, project cleanup warns and preserves an obsolete
         example missing from the inventory if its saved contents cannot be verified.
 
@@ -982,12 +986,14 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                                           encoded: bytes) -> Path:
                 """Install complete files, preserving checks only for intact output.
 
-                candidate contains the accumulated sources and generated configuration.
-                The full accumulated SHA-512 is compared with an existing record
-                before publication; the MD5 supplies the destination name.
-                A readable destination owned by another document is preserved and
-                reported as a duplicate or MD5 collision. For this document, unchanged
-                files retain checking output; damaged or changed files are replaced.
+                candidate contains the accumulated sources and generated
+                configuration. `accumulated_text_hash_short` supplies the
+                public directory name. Before publishing, the function
+                compares `accumulated_text_hash` with the existing record.
+                A readable destination owned by another document is preserved
+                and reported as a duplicate or hash collision. Unchanged files
+                for this document retain their checking output. Extraction
+                replaces damaged or changed files.
                 publishing_directory is set only after accepting the destination.
                 Copying errors propagate to the per-block recovery handler.
                 """
