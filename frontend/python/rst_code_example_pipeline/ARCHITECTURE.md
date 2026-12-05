@@ -109,7 +109,7 @@ extract-code --build-dir test_output first_steps.rst
 
 On a later incremental run, `extract-code` can read the previous
 inventory from the shared catalog to identify the documents that need
-work. See Selecting documents.
+work. See [Selecting documents](#selecting-documents).
 
 #### Parse blocks
 
@@ -229,84 +229,121 @@ flowchart TB
 Source splitting and checking share the [toolchain setup](#toolchain-setup)
 described in the checking stage.
 
-### Selecting documents for incremental extraction
+### Selecting documents
 
-The ordinary extraction API processes the document supplied by its caller.
-The command's [incremental modes](README.md#incremental-extraction)
-first use [incremental.select()](src/rst_code_example_pipeline/incremental.py)
-to decide which documents need that work. The
-[README](README.md#incremental-extraction) introduces
-both modes. Their scope consists of explicit source files and existing
-directories; it bounds discovery and removal. Explicit files accept any
-suffix, while directory discovery selects `.rst` files without regard to
-suffix case. Earlier inventoried paths within scope are also considered,
-including missing files.
+`extract-code` starts with the ReST files named on the command line.
+Without incremental options, it processes each named document. With
+`--code-block-at`, only the selected example can have its source and
+project files created or rebuilt. Extraction can also refresh the metadata
+for an intact unselected example or remove an earlier directory the document
+no longer needs. See Targeted extraction.
+
+#### Selecting documents for incremental extraction
+
+Extracting every document on every run can repeat work for unchanged examples.
+Incremental extraction selects documents that need processing and identifies
+removed documents whose output needs cleanup. It reads the
+[inventory from an earlier run](#tracking-sources-across-extractions) to
+compare the current documents and files with what extraction saved.
+If a document is unchanged and its saved output passes validation,
+`extract-code` keeps that output.
+
+**Diagram focus:** Choose documents before parsing and splitting their blocks.
+
+```mermaid
+flowchart LR
+    select("Select documents") --> parse("Parse blocks")
+    parse --> sources("Split or reuse")
+    sources --> snapshot("Write snapshots")
+    snapshot --> inventory("Save inventory")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class parse,sources,snapshot,inventory context
+    class select code
+```
+
+The `extract-code` command provides two incremental modes. Both use
+[incremental.select()](src/rst_code_example_pipeline/incremental.py) to
+decide which documents need that work:
+
+- `--changed-files PATH ...` takes changed file paths supplied by the caller.
+  These paths request a refresh even when their contents are unchanged.
+- `--since-commit REV` obtains change hints by comparing a Git commit with
+  the current working tree. This includes staged and unstaged changes and
+  nonignored untracked source files. Only this mode requires Git.
+
+The positional files and directories tell the command where to look for
+new and changed documents and for earlier documents that have disappeared.
+An explicitly named file can have any suffix. Under a directory, the
+command looks for `.rst` files, ignoring case. Both modes also consult the
+inventory for earlier paths in scope.
+
+For example, suppose `chapters/` previously contained three extracted
+documents. You want to refresh `first_steps.rst`, an extracted file from
+`simple_decl.rst` is missing, and `chapter_notes.rst` has been deleted.
+
+```sh
+extract-code --build-dir test_output chapters \
+  --changed-files chapters/first_steps.rst
+```
+
+The positional directory brings all three paths into scope. The command
+puts `first_steps.rst` and `simple_decl.rst` into `changed` and puts
+`chapter_notes.rst` into `removed`. Extraction processes all code blocks
+in each document in `changed`. A successful run can therefore save a
+[complete inventory entry](#information-recorded-for-each-document) for
+each of those documents.
+
+Put the files or directories to search, such as `chapters`, before
+`--changed-files`, which consumes the following paths. Use one incremental
+mode at a time. Both modes are incompatible with `--code-block-at`.
 
 [Selection](src/rst_code_example_pipeline/incremental.py) holds sorted
-absolute `changed` paths for full-source extraction, sorted `removed` paths
-for cleanup, and `reasons` describing each selected path. Unchanged
-compatible sources are omitted. Explicit `--changed-files` paths and Git
-changes from `--since-commit` supply hints: they force their present files
-to be refreshed, but do not excuse the other candidates from baseline
-validation. Git discovery includes tracked and nonignored untracked paths;
-explicit changed-files mode also discovers files directly from its scope.
-Both modes add earlier inventoried paths within scope. `--force-extraction` selects every present candidate. An absent
-candidate is removal work even when no earlier inventory entry exists.
+absolute `changed` paths for extraction, sorted `removed` paths for
+cleanup, and a reason for each path. The command refreshes present files
+named by `--changed-files` or supplied as Git changes. It checks the other
+candidates against their saved records and skips compatible entries.
+Git discovery includes tracked and nonignored untracked paths. Explicit
+changed-files mode discovers files directly in scope. A missing candidate
+is selected for cleanup even when there is no inventory entry.
+`--force-extraction` selects every present candidate.
 
-[extraction_cache.source_provenance()](src/rst_code_example_pipeline/extraction_cache.py)
-identifies the extraction implementation and toolchain configuration plus
-the interpreter's [cache tag](https://docs.python.org/3/library/sys.html#sys.implementation).
-The extractor saves that mapping as the source entry's `extraction` field,
-including for complete sources without supported blocks. It is separate
-from each block's own splitting provenance and is omitted from generated
-selections. Missing or different source information prevents retention;
-per-block records alone cannot establish compatibility for an empty source.
+For example, suppose `chapters/chapter_notes.rst` existed in `HEAD` but
+has since been deleted from the working tree. Run this from the
+repository root.
 
-For a candidate not forced or named by a change hint,
-[incremental._current()](src/rst_code_example_pipeline/incremental.py)
-requires a complete source entry, matching source-level extraction
-information, and matching original source bytes. It then compares every
-record's metadata bytes and recorded file digests with the files now
-present. An additional source or generated-project file with a recognized
-suffix also requires a refresh. The method reconstructs saved block
-objects without parsing the original document and compares each block's
-current splitting inputs with its saved provenance.
+```sh
+extract-code --build-dir test_output --since-commit HEAD chapters
+```
 
-For compiler-based splitting, validation uses
-[toolchain_setup.environment()](src/rst_code_example_pipeline/toolchain_setup.py)
-to prepare temporary command links and probe `gnatchop`. The context removes
-those links afterward. Probe
-results are shared for blocks requesting the same GNAT selection within
-this invocation. Manual splitting needs no compiler probe. Handled errors
-reading or validating one baseline make that candidate require extraction.
-Errors loading inventory, validating scope or Git input, or obtaining the
-common source-level implementation/configuration information can instead
-abort selection. Selection writes no inventory, occurrence, or selection
-file and leaves the working directory unchanged; creating and removing the
-temporary tool environment are its temporary filesystem effects.
+Git supplies the deleted path as a change hint. The file is absent, so
+the command puts its path into `removed`. Git changes outside
+`chapters` are outside the search. If you explicitly pass a path outside
+the search to `--changed-files`, that mode reports an error.
 
-The command completes selection before creating the build directory or
-replacing the current selection file. It then processes removed sources
-through [Inventory.remove_source()](src/rst_code_example_pipeline/inventory.py)
-and extracts changed sources through `analyze_file()`. Each refreshed
-source starts from its beginning, so all preceding declarations rebuild
-later source contexts. Compatible unchanged output is left in place and
-contributes no records to the new selection. A no-work invocation still
-initializes an empty enriched selection when a selection path is supplied.
+For candidates without a change hint, the command
+[validates earlier extraction output](#validating-earlier-extraction-output)
+before deciding whether to reuse it.
 
-`remove_source()` uses current and retained records, or readable older
-output when the source has no inventory entry. Its
-[_prune_records() helper](src/rst_code_example_pipeline/inventory.py)
-applies the same exact source, project, occurrence, and older-line-range
-checks as full extraction cleanup. The helper preserves directories whose
-metadata identifies a different source, project, or occurrence.
-A cleanup failure can leave some directories removed; the method attempts
-invalidation when pruning raises OSError, ValueError, or TypeError, then
-re-raises the error. If invalidation itself fails, that error can propagate
-instead.
-Only after pruning does it remove the source entry and save inventory.
-Neither step adds a record to the current selection or restores earlier
-physical output after a later failure.
+The command chooses which documents to extract and which missing documents
+need output cleaned up. This happens before it creates the build directory
+or writes a selection file. It calls
+[Inventory.remove_source()](src/rst_code_example_pipeline/inventory.py)
+for each removed document. The
+cleanup rules explain how that
+method protects existing output. Extraction then processes each selected
+document from the beginning so earlier blocks can supply files to later
+blocks in the same project.
+
+When all documents are unchanged and their saved output passes validation,
+`extract-code` writes an empty `records` mapping to the selection file
+named by `--extracted_projects`. `check-code` with that file checks zero
+examples. When `--extracted_projects` is omitted from the checking command,
+it can select all current examples, including those from unchanged
+documents. See
+[Selecting records for checking](#selecting-records-for-checking).
 
 ### Code-block declarations
 
