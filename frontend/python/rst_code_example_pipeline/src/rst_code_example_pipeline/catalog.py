@@ -35,7 +35,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import time
-from typing import Any
+from typing import Any, TypeVar
 
 from . import fmt_utils
 
@@ -43,7 +43,11 @@ from . import fmt_utils
 SCHEMA = 1
 BUSY_TIMEOUT = 1.0
 PARALLEL_CHECK_TIMEOUT = 5.0
+LOCK_RETRIES = 5
+LOCK_RETRY_INITIAL_DELAY = 5
 STATE_DIRECTORY = ".rst_pipeline"
+
+_T = TypeVar("_T")
 
 
 class CatalogError(ValueError):
@@ -69,6 +73,10 @@ class ConflictError(CatalogError):
     pass
 
 
+class CatalogBusyError(CatalogError):
+    """Report a writer lock timeout or a SQLite SQLITE_BUSY error."""
+
+
 class ExportError(CatalogError):
     """Report that a database update committed but a later JSON export failed.
 
@@ -78,6 +86,25 @@ class ExportError(CatalogError):
     existing valid database; do not retry by importing stale JSON.
     """
     pass
+
+
+def retry_busy(location: str | Path, operation: Callable[[], _T]) -> _T:
+    """Retry a parallel checking catalog operation after a transient lock error.
+
+    The operation must release its locks and close any unfinished transaction
+    before raising CatalogBusyError. Report each retry and wait before
+    starting the next attempt.
+    """
+    for retry in range(1, LOCK_RETRIES + 1):
+        try:
+            return operation()
+        except CatalogBusyError as error:
+            delay = LOCK_RETRY_INITIAL_DELAY * 2 ** (retry - 1)
+            fmt_utils.warning(str(location),
+                              f"{error}. Retry {retry} of {LOCK_RETRIES} "
+                              f"in {delay} seconds.")
+            time.sleep(delay)
+    return operation()
 
 
 def _json(value: Any) -> str:
@@ -347,7 +374,13 @@ class Catalog:
         except (sqlite3.Error, OSError, TypeError, ValueError, KeyError, IndexError, OverflowError, RecursionError) as error:
             if isinstance(error, CatalogError):
                 raise
-            raise CatalogError("Catalog operation failed: " + str(self.path) + ": " + str(error)) from error
+            message = "Catalog operation failed: " + str(self.path) + ": " + str(error)
+            if isinstance(error, sqlite3.OperationalError):
+                name = getattr(error, "sqlite_errorname", None)
+                if ((name and name.startswith("SQLITE_BUSY")) or
+                        (name is None and error.args == ("database is locked",))):
+                    raise CatalogBusyError(message) from error
+            raise CatalogError(message) from error
         finally:
             if connection is not None:
                 connection.close()
@@ -378,7 +411,7 @@ class Catalog:
         The context manager creates the state directory and lock file when needed,
         then attempts an exclusive advisory [flock](https://docs.python.org/3/library/fcntl.html#fcntl.flock)
         for at most timeout seconds. It yields None and closes its descriptor
-        on exit. A lock timeout raises CatalogError; file-open and other errors can
+        on exit. A lock timeout raises CatalogBusyError; file-open and other errors can
         also propagate. SQLite has a separate bounded busy wait, so this lock budget
         is not a deadline for the whole operation or a lock around compiler work.
         """
@@ -393,7 +426,7 @@ class Catalog:
                     break
                 except BlockingIOError as error:
                     if time.monotonic() >= deadline:
-                        raise CatalogError("Catalog writer lock timed out: " + str(lock)) from error
+                        raise CatalogBusyError("Catalog writer lock timed out: " + str(lock)) from error
                     time.sleep(0.01)
             yield
         except OSError as error:
@@ -1064,14 +1097,17 @@ def locate(metadata: str | Path, *, parallel_root: Path | None = None) -> Catalo
     [Catalog](catalog.py), or None if none exists. Inventory JSON alone does not
     establish a catalog. Path/storage errors propagate; missing state is neither
     initialized nor written. When parallel_root matches the resolved catalog root,
-    its SQLite connections use the parallel checking timeout.
+    its SQLite connections use the parallel checking timeout. Opening that
+    catalog retries transient lock failures.
     """
     path = Path(metadata).resolve()
     for root in path.parents:
         if not os.path.lexists(root / STATE_DIRECTORY):
             continue
-        busy_timeout = PARALLEL_CHECK_TIMEOUT if root == parallel_root else BUSY_TIMEOUT
-        store = Catalog(root, busy_timeout=busy_timeout)
+        if root == parallel_root:
+            store = retry_busy(path, lambda: Catalog(root, busy_timeout=PARALLEL_CHECK_TIMEOUT))
+        else:
+            store = Catalog(root)
         if store.exists:
             return store
     return None
