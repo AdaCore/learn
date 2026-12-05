@@ -69,6 +69,30 @@ from .catalog_lifetime_fixtures import (
 # ---------------------------------------------------------------------------
 
 class TestCatalogExport:
+    def test_deferred_inventory_refresh_keeps_result_export_immediate(self, tmp_path):
+        state, source, reference, metadata, block, previous = _published(tmp_path)
+        store = state.catalog
+        token = store.token(reference)
+        assert token is not None
+        result = _evidence(block, status=False, timestamp=previous["timestamp"] + 1)
+        export = store.path.parent / INVENTORY_FILENAME
+        before = export.read_bytes()
+
+        store.publish(reference, result, token, result["fingerprint"], export_inventory=False)
+
+        assert export.read_bytes() == before
+        assert store.result(reference) == result
+        saved = metadata.with_name(constants.BLOCK_CHECKS_FILENAME)
+        assert json.loads(saved.read_text()) == result
+
+        store.refresh_inventory_export()
+
+        records = json.loads(export.read_text())["sources"][str(source)]["records"]
+        summary = records[reference]["check"]
+        assert summary["status_ok"] is False
+        assert summary["timestamp"] == result["timestamp"]
+        assert summary["last_successful"]["timestamp"] == previous["timestamp"]
+
     @pytest.mark.parametrize("interface", ["api", "module_cli"])
     def test_missing_catalog_export_preserves_legacy_inventory(
         self, tmp_path, interface

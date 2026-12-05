@@ -187,7 +187,8 @@ class TestCopiedWorkerOptions:
         )
         caller, calls = Path.cwd(), []
 
-        def checked(*arguments):
+        def checked(*arguments, defer_inventory_for):
+            assert defer_inventory_for is None
             assert (
                 toolchain_info.TOOLCHAIN_PATH,
                 toolchain_info.DEFAULT_VERSION,
@@ -262,7 +263,8 @@ class TestCopiedWorkerOptions:
         )
         caller, calls = Path.cwd(), []
 
-        def checked(*arguments):
+        def checked(*arguments, defer_inventory_for):
+            assert defer_inventory_for is None
             calls.append(arguments)
 
             assert (
@@ -393,12 +395,20 @@ class TestCompleteWorkerCollection:
         seen, observed = install_completed_pool(
             monkeypatch, failure, expected_configuration
         )
+        inventory_exports = []
+
+        def refresh_inventory(store):
+            assert observed[-1] == ("Gamma", "result")
+            inventory_exports.append(store.root)
+
+        monkeypatch.setattr(catalog.Catalog, "refresh_inventory_export", refresh_inventory)
 
         caller = Path.cwd()
 
         assert cp.check_projects(str(root), str(selection), jobs=2) is True
         assert Path.cwd() == caller
         assert seen == ["Alpha", "Beta", "Gamma"]
+        assert inventory_exports == [root]
         output, errors = capsys.readouterr()
 
         assert output.index("start-Alpha\nend-Alpha") < output.index(
@@ -580,6 +590,8 @@ class TestSpawnedChecking:
         }
 
         assert first_results == second_results and len(first_results) == 3
+        exported = json.loads((second.path.parent / "inventory.json").read_text())
+        assert exported["sources"] == second.sources()[0]
         before = _file_state(parallel)
         calls = len(json.loads(state.read_text())["entries"])
 

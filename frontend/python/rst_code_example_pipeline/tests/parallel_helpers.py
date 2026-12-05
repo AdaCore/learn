@@ -194,6 +194,8 @@ def install_completed_pool(monkeypatch, failure, expected_configuration):
             assert target is workers.check_record
 
             assert isinstance(options, workers.CheckOptions)
+            assert options.defer_inventory_for is not None
+            assert Path(path).is_relative_to(options.defer_inventory_for)
 
             assert (
                 options.verbose,
