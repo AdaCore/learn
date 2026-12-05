@@ -35,7 +35,7 @@ STATE_DIRECTORY = ".rst_pipeline"
 
 
 def _digest(text: str) -> str:
-    """Return the hexadecimal [SHA-512 digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha512) of text encoded as UTF-8.
+    """Return the hexadecimal hash of text encoded as UTF-8.
 
     Encoding errors propagate to the caller.
     """
@@ -77,15 +77,14 @@ def _tool_identity(env: Mapping[str, str] | None = None) -> dict[str, str] | Non
 
 
 def revision() -> dict[str, str]:
-    """Return names mapped to byte digests of the extractor implementation.
+    """Return the filenames and content hashes of the extractor implementation.
 
     The mapping covers parsing, splitting, source objects and identities,
     shared names, extraction, this cache, [incremental selection](incremental.py),
     [inventory management](inventory.py), the [catalog implementation](catalog.py),
     toolchain setup and configuration,
     and the bundled toolchain.ini. The function reads files beside this module
-    and hashes them with SHA-512; it writes nothing. File-reading errors
-    propagate instead of establishing a revision from missing files.
+    and hashes their bytes. File-reading errors propagate to the caller.
     """
     package = Path(__file__).parent
     return {name: hashlib.sha512((package / name).read_bytes()).hexdigest()
@@ -150,8 +149,8 @@ def inputs(block: blocks.CodeBlock,
 
     Returns:
         dict[str, Any], optional: A JSON-compatible mapping containing format
-        version 1, text_hash (the actual block text's full SHA-512 digest,
-        following [CodeBlock.text_hash](blocks.py)), language, manual_chop,
+        version 1, `text_hash` (the hash of the actual block text, following
+        [CodeBlock.text_hash](blocks.py)), language, manual_chop,
         compiler_switches, and loaded [toolchain_info configuration](toolchain_info.py).
         For compiler-based splitting, gnat_selection records the requested GNAT
         version, and tool contains the resolved executable path and version
@@ -290,9 +289,9 @@ class SourceCache:
             in format version 1 matches the computed inputs and key and has valid
             source entries.
             Each entry needs a basename ending in .adb, .ads, .c, or .h, text
-            contents, and a matching full SHA-512 content_hash. Otherwise the function returns
-            callback output with reused=False. Fresh output is returned as supplied;
-            its validation and writing are the caller's responsibility.
+            contents, and a `content_hash` matching the hash of that text.
+            A cache miss returns the supplied callback output with reused=False.
+            The caller validates and writes fresh output.
 
             Missing records, unavailable input information, and force=True all
             use the callback. A cache directory outside the resolved root

@@ -499,8 +499,8 @@ class TestCheckingASingleBlock:
 
         After checking the ordinary edit, place the old successful evidence
         and all its phase logs into the new directory and catalog record,
-        giving it the current public MD5. Its checking-input fingerprint
-        still describes the old classes. Another
+        giving it the current `accumulated_text_hash_short`. Its input
+        fingerprint still describes the old classes. Another
         unforced check must reject that evidence too; a changed public name
         alone must not substitute for validating the saved checking inputs.
         """

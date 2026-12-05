@@ -22,20 +22,20 @@ from . import toolchain_setup
 def input_fingerprint(block: blocks.CodeBlock, max_columns: int,
                       versions: dict[str, str],
                       env: Mapping[str, str] | None = None) -> str | None:
-    """Return a full SHA-512 digest of the inputs available for this block's check.
+    """Return a hash of the inputs available for checking this block.
 
     The caller must first change into the directory containing the block's
-    extracted files. The digest covers block declarations, source and project
-    contents, relevant executable paths and versions, ``max_columns``, and the
+    extracted files. The fingerprint covers block declarations, source and
+    project contents, relevant tool paths and versions, ``max_columns``, and the
     checking and toolchain modules, the occurrence-lock implementation, and
     bundled configuration. It also includes source and project files
     accumulated from earlier blocks in the same project. The original document
     path, source line numbers, active state, and
     [CodeBlock.extraction](blocks.py) information do not affect it. Recorded
-    source digests in [CodeBlock.effective_sources](blocks.py) do affect it.
+    source hashes in [CodeBlock.effective_sources](blocks.py) do affect it.
     This function does not confirm that extraction is up to date.
-    Source bytes, module bytes, and the final serialized input mapping use
-    [SHA-512](https://docs.python.org/3/library/hashlib.html#hashlib.sha512).
+    The function hashes source and module bytes, then hashes the serialized
+    mapping of inputs to produce the fingerprint.
 
     Args:
         block (blocks.CodeBlock): The [block description](blocks.py), including
