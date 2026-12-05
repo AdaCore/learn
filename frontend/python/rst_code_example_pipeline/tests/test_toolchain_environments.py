@@ -319,8 +319,10 @@ class TestCheckingEnvironmentBoundary:
         seen = []
 
         def checked(
-            actual, path, verbose, all_diagnostics, columns, force, env, previous
+            actual, path, verbose, all_diagnostics, columns, force, env, previous,
+            *, defer_inventory_for,
         ):
+            assert defer_inventory_for is None
             seen.append(
                 (actual, path, verbose, all_diagnostics, columns, force, previous)
             )

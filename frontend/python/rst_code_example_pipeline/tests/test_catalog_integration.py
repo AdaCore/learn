@@ -4,6 +4,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 
 import pytest
@@ -219,6 +220,71 @@ LOCKED_SAVE = processes.WORKERS / "catalog_locked_save.py"
 # ---------------------------------------------------------------------------
 
 class TestCatalogLocks:
+    def test_parallel_catalog_open_retries_sqlite_busy(self, tmp_path, monkeypatch):
+        store, _, _, metadata, _, _ = _published(tmp_path)
+        validate = catalog.Catalog._validate
+        sleeps = []
+
+        def busy_then_validate(value, connection):
+            if len(sleeps) < 2:
+                raise sqlite3.OperationalError("database is locked")
+            return validate(value, connection)
+
+        monkeypatch.setattr(catalog.Catalog, "_validate", busy_then_validate)
+        monkeypatch.setattr(catalog.time, "sleep", sleeps.append)
+        session = inventory.CheckSession(str(metadata), defer_inventory_for=store.root)
+
+        assert session.token is not None
+        assert sleeps == [5, 10]
+
+    @pytest.mark.parametrize("contention", ["transient", "persistent"])
+    def test_parallel_save_retries_busy_with_same_result(
+        self, tmp_path, monkeypatch, contention
+    ):
+        store, _, reference, metadata, _, previous = _published(tmp_path)
+        session = inventory.CheckSession(str(metadata), defer_inventory_for=store.root)
+        result = session.load()
+        assert result is not None
+        result.timestamp += 1
+        sleeps = []
+        attempts = []
+        publish = catalog.Catalog.publish
+
+        def busy_then_publish(value, reference, result, *args, **kwargs):
+            attempts.append(result)
+            if contention == "persistent" or len(attempts) < 3:
+                raise catalog.CatalogBusyError("Catalog writer lock timed out")
+            return publish(value, reference, result, *args, **kwargs)
+
+        monkeypatch.setattr(catalog.Catalog, "publish", busy_then_publish)
+        monkeypatch.setattr(catalog.time, "sleep", sleeps.append)
+        if contention == "persistent":
+            with pytest.raises(catalog.CatalogBusyError, match="writer lock timed out"):
+                session.save(result, result.fingerprint)
+            assert store.catalog.result(reference) == previous
+        else:
+            session.save(result, result.fingerprint)
+            assert store.catalog.result(reference)["timestamp"] == result.timestamp
+
+        retry_count = 5 if contention == "persistent" else 2
+        assert len(attempts) == retry_count + 1
+        assert all(value is attempts[0] for value in attempts)
+        assert sleeps == [5, 10, 20, 40, 80][:retry_count]
+
+    @pytest.mark.parametrize("checking_mode, milliseconds", [
+        ("inline", 1000), ("parallel", 5000), ("other_catalog", 1000),
+    ])
+    def test_check_session_configures_sqlite_wait_for_its_parallel_catalog(
+        self, tmp_path, checking_mode, milliseconds
+    ):
+        store, _, _, metadata, _, _ = _published(tmp_path)
+        roots = {"inline": None, "parallel": store.root, "other_catalog": tmp_path}
+        session = inventory.CheckSession(str(metadata), defer_inventory_for=roots[checking_mode])
+        assert session.catalog is not None
+
+        with session.catalog._connection() as connection:
+            assert connection.execute("PRAGMA busy_timeout").fetchone()[0] == milliseconds
+
     @pytest.mark.parametrize("release_before_deadline", [False, True])
     def test_writer_lock_really_contends_and_is_bounded(
         self, tmp_path, release_before_deadline

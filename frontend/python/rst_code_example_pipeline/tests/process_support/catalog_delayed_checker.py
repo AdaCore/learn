@@ -9,17 +9,10 @@ release = int(sys.argv.pop(1))
 original = catalog.Catalog.publish
 
 
-def paused(self, reference, result, token, current_fingerprint, expected_result=None):
+def paused(self, *args, **kwargs):
     os.write(ready, b"finished-tools\n")
     assert os.read(release, 1) == b"!"
-    return original(
-        self,
-        reference,
-        result,
-        token,
-        current_fingerprint,
-        expected_result=expected_result,
-    )
+    return original(self, *args, **kwargs)
 
 
 catalog.Catalog.publish = paused

@@ -36,6 +36,7 @@ not guarantee that external tools have stopped or changed files were restored.
 
 import argparse
 import os
+from pathlib import Path
 import subprocess as S
 from os import path as P
 import glob
@@ -80,7 +81,8 @@ def check_block(block: blocks.CodeBlock,
                 all_diagnostics: bool = all_diagnostics,
                 max_columns: int = max_columns,
                 force_checks: bool = force_checks,
-                reuse_previous: bool | None = None) -> bool:
+                reuse_previous: bool | None = None, *,
+                defer_inventory_for: Path | None = None) -> bool:
     """Run the checks declared by one extracted code block and report errors.
 
     The [block description](blocks.py) determines which checks to run. If the
@@ -140,6 +142,9 @@ def check_block(block: blocks.CodeBlock,
             module's LOOK_FOR_PREVIOUS_CHECKS setting. force_checks still prevents
             reuse when loading is permitted. Fresh results are saved regardless of
             this option.
+        defer_inventory_for (Path, optional): The resolved build root whose
+            inventory JSON the caller will refresh after parallel checks.
+            None keeps immediate inventory exports.
 
     Returns:
         bool: True when a check, declaration, or source accumulation fails,
@@ -163,9 +168,9 @@ def check_block(block: blocks.CodeBlock,
 
         The function submits fresh or reused [BlockCheck](checks.py) results to
         [CheckSession.save()](inventory.py). With a catalog, the full result
-        and descriptive summary are committed together. The JSON files are then
-        exported. A reused result keeps its exact saved payload and original
-        times.
+        and descriptive summary are committed together. The result JSON is
+        exported when it changes. A reused result keeps its exact saved payload
+        and original times.
 
         At construction, the session captures the source document recorded for
         this metadata path, that source's catalog generation, the digest of its
@@ -221,7 +226,8 @@ def check_block(block: blocks.CodeBlock,
             return _check_block(
                 block, json_file, verbose, all_diagnostics, max_columns,
                 force_checks, env,
-                LOOK_FOR_PREVIOUS_CHECKS if reuse_previous is None else reuse_previous)
+                LOOK_FOR_PREVIOUS_CHECKS if reuse_previous is None else reuse_previous,
+                defer_inventory_for=defer_inventory_for)
     finally:
         os.chdir(caller_directory)
 
@@ -233,7 +239,8 @@ def _check_block(block: blocks.CodeBlock,
                 max_columns: int,
                 force_checks: bool,
                 env: dict[str, str],
-                reuse_previous: bool) -> bool:
+                reuse_previous: bool, *,
+                defer_inventory_for: Path | None = None) -> bool:
     """Run one block's checks inside the environment prepared by check_block().
 
     The public [check_block()](check_code_block.py) holds the occurrence lock
@@ -367,7 +374,8 @@ def _check_block(block: blocks.CodeBlock,
                     "Wrong language selected for run class '{}'".format(
                         code_class))
 
-    check_session = inventory.CheckSession(json_file, expected_block=block)
+    check_session = inventory.CheckSession(json_file, expected_block=block,
+                                           defer_inventory_for=defer_inventory_for)
     gcc_version, gnat_version, gnat_prove_version, gprbuild_version = set_versions()
     fingerprint = cache.input_fingerprint(block, max_columns, {
         "gcc": gcc_version, "gnat": gnat_version,

@@ -69,6 +69,30 @@ from .catalog_lifetime_fixtures import (
 # ---------------------------------------------------------------------------
 
 class TestCatalogExport:
+    def test_deferred_inventory_refresh_keeps_result_export_immediate(self, tmp_path):
+        state, source, reference, metadata, block, previous = _published(tmp_path)
+        store = state.catalog
+        token = store.token(reference)
+        assert token is not None
+        result = _evidence(block, status=False, timestamp=previous["timestamp"] + 1)
+        export = store.path.parent / INVENTORY_FILENAME
+        before = export.read_bytes()
+
+        store.publish(reference, result, token, result["fingerprint"], export_inventory=False)
+
+        assert export.read_bytes() == before
+        assert store.result(reference) == result
+        saved = metadata.with_name(constants.BLOCK_CHECKS_FILENAME)
+        assert json.loads(saved.read_text()) == result
+
+        store.refresh_inventory_export()
+
+        records = json.loads(export.read_text())["sources"][str(source)]["records"]
+        summary = records[reference]["check"]
+        assert summary["status_ok"] is False
+        assert summary["timestamp"] == result["timestamp"]
+        assert summary["last_successful"]["timestamp"] == previous["timestamp"]
+
     @pytest.mark.parametrize("interface", ["api", "module_cli"])
     def test_missing_catalog_export_preserves_legacy_inventory(
         self, tmp_path, interface
@@ -1469,6 +1493,45 @@ class TestCatalogFailureBoundaries:
 # ---------------------------------------------------------------------------
 
 class TestInitializationOwnershipAndExports:
+    def test_publication_updates_aliases_without_resolving_unrelated_records(
+        self, tmp_path, monkeypatch
+    ):
+        root, source = tmp_path / BUILD_NAME, tmp_path / LESSON_NAME
+        source.write_text("Legacy source.\n")
+        reference, metadata, block = _write_record(root, source)
+        other, _, _ = _write_record(root, source, ordinal=2)
+        state = inventory.Inventory(root)
+        store = state.catalog
+        record = state.record(reference, str(source))
+        alias_dir = metadata.parent.with_name("alias")
+        alias_dir.symlink_to(metadata.parent, target_is_directory=True)
+        alias = (alias_dir / metadata.name).relative_to(root).as_posix()
+        records = {reference: record, alias: record, other: state.record(other, str(source))}
+        store.initialize({str(source): {
+            "source_hash": None,
+            "complete": False,
+            "records": records,
+            "projects": inventory.project_fingerprints(records),
+        }})
+        token = store.token(reference)
+        assert token is not None
+        result = _evidence(block)
+        resolve = store._reference
+        resolved = []
+
+        def track_resolution(name):
+            resolved.append(name)
+            return resolve(name)
+
+        monkeypatch.setattr(store, "_reference", track_resolution)
+        store.publish(reference, result, token, result["fingerprint"])
+
+        saved = store.sources()[0][str(source)]["records"]
+        assert saved[reference]["check"] == saved[alias]["check"]
+        assert saved[reference]["check"]["timestamp"] == result["timestamp"]
+        assert saved[other].get("check") is None
+        assert other not in resolved
+
     @pytest.mark.parametrize("conflict", ["aliases", "sources"])
     def test_first_import_rejects_conflicting_canonical_ownership_transactionally(
         self, tmp_path, conflict

@@ -38,6 +38,8 @@ buffers each parallel task's standard output and error separately, then prints
 results in work order. Worker failures and unavailable results make the command
 fail and suppress selection refresh. If the parent is interrupted, pool
 shutdown can wait for running tasks; completed results remain saved.
+The parent refreshes the build directory's inventory JSON after the workers
+finish, including when some checks fail.
 """
 
 import argparse
@@ -50,6 +52,7 @@ import sys
 from pathlib import Path
 
 from . import blocks
+from . import catalog
 from . import check_code_block
 from . import constants
 from . import extract_projects
@@ -367,18 +370,21 @@ def check_projects(build_dir: str, projects_list_file: str | None = None,
 
     Returns:
         bool: True for discovery errors, failed checks, handled checking/publication
-        exceptions, unavailable worker results, or failed selection refresh. False
-        otherwise, including when there is no active work. The parent inspects every
-        submitted future and emits separately buffered stdout/stderr in work order.
-        That output may be delayed; original cross-stream interleaving is not retained.
+        exceptions, unavailable worker results, or failed inventory or selection
+        refresh. False otherwise, including when there is no active work. The
+        parent inspects every submitted future and emits separately buffered
+        stdout and stderr in work order. Their original interleaving can be lost.
 
     In inline mode the function reports OSError, ValueError, and TypeError from
     a block check and attempts later blocks. In parallel mode it records
     submission errors and reports errors returned or raised by each future.
     When a worker catches Exception, SystemExit, or KeyboardInterrupt, it sets
-    CheckResult.storage_error. These failures and discovery skips prevent the
-    final selection refresh. If a check returns a failure result, the function
-    can still refresh a nonempty enriched selection with that actual summary.
+    CheckResult.storage_error. After pool shutdown the parent attempts to
+    refresh inventory JSON from committed catalog results, including when
+    workers reported errors. A failed inventory refresh, a worker storage
+    error, or a discovery skip prevents the final selection refresh.
+    If a check returns a failure result, the function can still refresh a
+    nonempty enriched selection with that actual summary.
     Older unenriched and empty selections are not refreshed. Handled
     refresh/write failures make the return value True; the selection write
     remains separate from catalog commits and JSON exports.
@@ -436,36 +442,44 @@ def check_projects(build_dir: str, projects_list_file: str | None = None,
                     os.chdir(work_dir)
         elif work:
             options = workers.capture_options(verbose, all_diagnostics, max_columns,
-                                              force_checks, check_code_block.LOOK_FOR_PREVIOUS_CHECKS)
+                                              force_checks, check_code_block.LOOK_FOR_PREVIOUS_CHECKS,
+                                              defer_inventory_for=build_root)
             futures: list[tuple[str, str, Future[workers.CheckResult] | BaseException]] = []
-            with ProcessPoolExecutor(max_workers=jobs,
-                                     mp_context=multiprocessing.get_context("spawn")) as executor:
-                for project, block, json_file in work:
-                    try:
-                        future = executor.submit(workers.check_record, block, json_file, options)
-                        futures.append((project, json_file, future))
-                    except Exception as error:
-                        futures.append((project, json_file, error))
-                for project, json_file, future in futures:
-                    announce(project)
-                    try:
-                        if isinstance(future, BaseException):
-                            error = future
-                        else:
-                            error = future.exception()
-                        if error is not None:
+            try:
+                with ProcessPoolExecutor(max_workers=jobs,
+                                         mp_context=multiprocessing.get_context("spawn")) as executor:
+                    for project, block, json_file in work:
+                        try:
+                            future = executor.submit(workers.check_record, block, json_file, options)
+                            futures.append((project, json_file, future))
+                        except Exception as error:
+                            futures.append((project, json_file, error))
+                    for project, json_file, future in futures:
+                        announce(project)
+                        try:
+                            if isinstance(future, BaseException):
+                                error = future
+                            else:
+                                error = future.exception()
+                            if error is not None:
+                                fmt_utils.error(json_file, type(error).__name__ + ": " + str(error))
+                                check_error = inventory_error = True
+                                continue
+                            assert not isinstance(future, BaseException)
+                            result = future.result()
+                            sys.stdout.write(result.stdout)
+                            sys.stderr.write(result.stderr)
+                            check_error = result.has_error or check_error
+                            inventory_error = result.storage_error or inventory_error
+                        except Exception as error:
                             fmt_utils.error(json_file, type(error).__name__ + ": " + str(error))
                             check_error = inventory_error = True
-                            continue
-                        assert not isinstance(future, BaseException)
-                        result = future.result()
-                        sys.stdout.write(result.stdout)
-                        sys.stderr.write(result.stderr)
-                        check_error = result.has_error or check_error
-                        inventory_error = result.storage_error or inventory_error
-                    except Exception as error:
-                        fmt_utils.error(json_file, type(error).__name__ + ": " + str(error))
-                        check_error = inventory_error = True
+            finally:
+                try:
+                    catalog.Catalog(build_root).refresh_inventory_export()
+                except (OSError, ValueError, TypeError) as error:
+                    fmt_utils.error(str(build_root), "Could not refresh inventory JSON: " + str(error))
+                    check_error = inventory_error = True
         if projects_list_file is not None and not skipped and not inventory_error:
             selection_path = Path(projects_list_file)
             if not selection_path.is_absolute():

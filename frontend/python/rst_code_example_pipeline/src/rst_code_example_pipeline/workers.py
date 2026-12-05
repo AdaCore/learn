@@ -23,6 +23,7 @@ from dataclasses import dataclass
 import io
 import json
 import os
+from pathlib import Path
 
 from . import blocks
 from . import check_code_block
@@ -53,6 +54,8 @@ class CheckOptions:
         configuration (str): JSON from [capture_options()](workers.py), containing
             paths, defaults, and version lists from [toolchain_info](toolchain_info.py).
             The empty default leaves the receiving process's configuration in use.
+        defer_inventory_for (Path): Resolved build root whose inventory JSON the
+            parent refreshes at the end of checking. None keeps immediate exports.
     """
     verbose: bool = False
     all_diagnostics: bool = False
@@ -60,6 +63,7 @@ class CheckOptions:
     force_checks: bool = False
     reuse_previous: bool = True
     configuration: str = ""
+    defer_inventory_for: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -108,13 +112,13 @@ def positive_jobs(value: str) -> int:
 
 
 def capture_options(verbose: bool, all_diagnostics: bool, max_columns: int,
-                    force_checks: bool, reuse_previous: bool) -> CheckOptions:
+                    force_checks: bool, reuse_previous: bool, *,
+                    defer_inventory_for: Path | None = None) -> CheckOptions:
     """Return checking flags and a serialized copy of current toolchain
     configuration.
 
-    verbose, all_diagnostics, max_columns, force_checks, and reuse_previous
-    have the meanings of the corresponding [CheckOptions](workers.py)
-    attributes. The function copies configuration through
+    The arguments have the meanings of the corresponding
+    [CheckOptions](workers.py) attributes. The function copies configuration through
     [extraction_cache.configuration()](extraction_cache.py) and serializes its
     paths, defaults, and version lists as sorted-key JSON. That helper
     initializes configuration if needed; configuration and serialization errors
@@ -122,7 +126,8 @@ def capture_options(verbose: bool, all_diagnostics: bool, max_columns: int,
     subprocess.
     """
     return CheckOptions(verbose, all_diagnostics, max_columns, force_checks,
-                        reuse_previous, json.dumps(extraction_cache.configuration(), sort_keys=True))
+                        reuse_previous, json.dumps(extraction_cache.configuration(), sort_keys=True),
+                        defer_inventory_for=defer_inventory_for)
 
 
 def check_record(block: blocks.CodeBlock, json_file: str,
@@ -174,7 +179,8 @@ def check_record(block: blocks.CodeBlock, json_file: str,
                 toolchain_info.TOOLCHAINS.update(configuration["versions"])
             has_error = check_code_block.check_block(
                 block, json_file, options.verbose, options.all_diagnostics,
-                options.max_columns, options.force_checks, options.reuse_previous)
+                options.max_columns, options.force_checks, options.reuse_previous,
+                defer_inventory_for=options.defer_inventory_for)
         except (Exception, SystemExit, KeyboardInterrupt) as error:
             fmt_utils.error(json_file, type(error).__name__ + ": " + str(error))
             has_error = storage_error = True

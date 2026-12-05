@@ -25,7 +25,7 @@ import math
 import os
 from pathlib import Path
 import shutil
-from typing import Any, Callable
+from typing import Any, Callable, TypeVar
 
 from . import blocks
 from . import checks
@@ -34,6 +34,9 @@ from . import constants
 from . import fmt_utils
 from . import identities
 from .extraction_cache import STATE_DIRECTORY
+
+
+_T = TypeVar("_T")
 
 
 def digest(data: bytes) -> str:
@@ -1033,7 +1036,8 @@ class CheckSession:
     """
 
     def __init__(self, json_file: str,
-                 expected_block: blocks.CodeBlock | None = None) -> None:
+                 expected_block: blocks.CodeBlock | None = None, *,
+                 defer_inventory_for: Path | None = None) -> None:
         """Capture the current catalog identity for a block-info path.
 
         json_file is resolved from the caller's working directory. The
@@ -1051,12 +1055,18 @@ class CheckSession:
         performed. Metadata decoding, object construction, and serialization
         errors can propagate. The constructor creates no state, runs no tools,
         and loads no checking result.
+
+        defer_inventory_for is the resolved build root whose inventory JSON the
+        parent checking process refreshes after parallel checks. Its catalog also
+        uses the parallel lock wait and retries transient catalog lock failures.
         """
         self.path = Path(json_file).resolve()
-        self.catalog = catalog.locate(self.path)
+        self.catalog = catalog.locate(self.path, parallel_root=defer_inventory_for)
+        self._parallel_catalog = self.catalog is not None and self.catalog.root == defer_inventory_for
         self.reference = (self.path.relative_to(self.catalog.root).as_posix()
                           if self.catalog is not None else "")
-        self.token = self.catalog.token(self.reference) if self.catalog is not None else None
+        self.token = (self._catalog_operation(self.catalog.token, self.reference)
+                      if self.catalog is not None else None)
         self._loaded_raw: dict[str, Any] | None = None
         self._loaded_normalized: str | None = None
         if self.catalog is not None:
@@ -1069,6 +1079,11 @@ class CheckSession:
                 current = blocks.CodeBlock(**json.loads(metadata))
                 if json.dumps(vars(current), sort_keys=True) != json.dumps(vars(expected_block), sort_keys=True):
                     raise catalog.ConflictError("Queued block declarations changed: " + str(self.path))
+
+    def _catalog_operation(self, operation: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
+        if self._parallel_catalog:
+            return catalog.retry_busy(self.path, lambda: operation(*args, **kwargs))
+        return operation(*args, **kwargs)
 
     def load(self) -> checks.BlockCheck | None:
         """Return a saved BlockCheck when its overall and recorded phase times are known.
@@ -1095,7 +1110,7 @@ class CheckSession:
             if not catalog.reusable_times(value):
                 return None
             return checks.BlockCheck(**value)
-        value = self.catalog.result(self.reference)
+        value = self._catalog_operation(self.catalog.result, self.reference)
         if value is None or not catalog.reusable_times(value):
             return None
         result = checks.BlockCheck(**value)
@@ -1144,8 +1159,10 @@ class CheckSession:
                 if self._loaded_raw is None or json.dumps(value, sort_keys=True) != self._loaded_normalized:
                     raise catalog.CatalogError("Reused result must match evidence loaded by this session")
                 value = copy.deepcopy(self._loaded_raw)
-            self.catalog.publish(self.reference, value, self.token, current_fingerprint,
-                                 expected_result=value if reused else None)
+            self._catalog_operation(
+                self.catalog.publish, self.reference, value, self.token, current_fingerprint,
+                expected_result=value if reused else None,
+                export_inventory=not self._parallel_catalog)
             return
         if catalog.locate(self.path) is not None:
             raise catalog.ConflictError("Catalog ownership initialized during checking; rerun: " + str(self.path))
