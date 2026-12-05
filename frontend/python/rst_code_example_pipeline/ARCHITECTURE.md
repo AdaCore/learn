@@ -2966,9 +2966,145 @@ example because it matches the saved body. A match also supplies no
 information about changes to an earlier declaration. To check the
 current dependencies or tools, extract and check again.
 
+### From extraction to checking
+
+For each [selected record](#selecting-records-for-checking), `check-code`
+reads `block_info.json` to find out which checks to run. It runs those
+checks on the source and project files beside that description. By default
+the command checks the catalog's current examples. With
+`--extracted_projects` it uses the named selection file, validated against
+the available inventory.
+
+**Diagram focus:** Finish the extracted files and keep their record for
+checking.
+
+```mermaid
+flowchart LR
+    select("Select documents") --> parse("Parse blocks")
+    parse --> sources("Split or reuse")
+    sources --> snapshot("Write snapshots")
+    snapshot --> inventory("Save inventory")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,parse,sources context
+    class snapshot,inventory code
+```
+
+The following diagram separates the original document, the extracted files,
+and the checking step. The source filenames come from the
+[`simple_decl.rst` example](#extracted-files). `block_info.json` carries
+the declarations that the checking command needs.
+In this diagram, blue rectangles represent the document, extracted files,
+and checking output. Orange rounded boxes represent extraction and checking.
+
+```mermaid
+flowchart TB
+    document["simple_decl.rst"] --> extraction("analyze_file()")
+    extraction --> sources["greeting.ads and show_greeting.adb"]
+    extraction --> metadata["block_info.json"]
+    extraction --> project["Generated project files"]
+    catalog[("Catalog")] --> selected("Select example records")
+    selection["Optional selection file"] --> selected
+    selected --> checking("check-code")
+    sources --> checking
+    metadata --> checking
+    project --> checking
+    checking --> result["Saved checking results and logs"]
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a
+    class document,sources,metadata,project,result,selection data
+    class extraction,checking,selected code
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a
+    class catalog store
+```
+
 ## Checking
 
+Checking tests the extracted examples according to their declarations and
+saves the outcomes and logs. It can run independently of extraction and
+does not reparse the original ReST document. The following diagram
+highlights checking within the complete pipeline:
+
+```mermaid
+flowchart LR
+    documents["ReST files"] --> extraction("Extraction")
+    extraction --> examples["Example files"]
+    examples --> checking("Checking")
+    checking --> results["Results"]
+    extraction -.- catalog[("Catalog")]
+    catalog -.- checking
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class documents,extraction,catalog context
+    class examples,results data
+    class checking code
+```
+
+The following diagram shows the checking workflow for a selected record.
+After preparing its tools, checking opens a `CheckSession`. If a catalog
+exists, the session remembers the current record's source document,
+generation, metadata digest, and extraction fingerprint. When checking
+reuses a saved result, the session verifies that the catalog record, the
+metadata file, and the saved result still match what it read. The result
+keeps its original timestamp. A fresh check saves a new result. See
+[Keeping a record of checking outcomes](#recording-checking-outcomes).
+
+```mermaid
+flowchart LR
+    select("Select records") --> prepare("Prepare check")
+    prepare --> reuse{"Reuse result?"}
+    reuse -->|No| run("Run checks")
+    run --> save("Save result")
+    reuse -->|Yes| confirm("Confirm saved result")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,prepare,reuse,run,save,confirm code
+```
+
+The diagram above describes blocks that request checking. A no-check
+declaration skips preparation and result saving, as explained under
+[running the requested checks](#running-the-requested-checks). Independent
+records can follow this pipeline in parallel. The result-saving steps use
+the [shared catalog](#shared-catalog-storage) when one exists.
+
 ### Selecting records for checking
+
+Checking can cover every current example in a build directory or a subset
+chosen during extraction. A saved selection identifies that subset by
+project and, when available, by exact example record. This lets extraction
+and checking run separately while agreeing on which examples to process.
+
+**Diagram focus:** Choose the extracted records that enter checking.
+
+```mermaid
+flowchart LR
+    select("Select records") --> prepare("Prepare check")
+    prepare --> reuse{"Reuse result?"}
+    reuse -->|No| run("Run checks")
+    run --> save("Save result")
+    reuse -->|Yes| confirm("Confirm saved result")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class prepare,reuse,run,save,confirm context
+    class select code
+```
+
+The selection file controls the search as follows.
+
+| Selection | Examples considered for checking |
+| --- | --- |
+| No selection file | All current examples in the build directory. |
+| Selection without `records` | Current examples in the project subtrees named by `projects`. |
+| Selection with `"records": {}` | None. |
+| Selection listing exact paths in `records` | The current examples at those paths. The `projects` mapping does not filter or add paths. |
 
 The [ProjectsList class](src/rst_code_example_pipeline/extract_projects.py)
 represents the selection exchanged by extraction and checking. Its
@@ -2976,58 +3112,120 @@ represents the selection exchanged by extraction and checking. Its
 relative `block_info.json` paths under normalized absolute source filenames,
 even when the selection file is stored outside the build directory.
 
-The `extract-code` command starts an empty selection for each invocation.
-The `analyze_file()` API instead loads an existing selection and replaces
-only its current source entry with [ProjectsList.replace_records()](src/rst_code_example_pipeline/extract_projects.py).
-That method retains other source entries and captures older project-only
-selections before replacing the entry. [refresh_inventory()](src/rst_code_example_pipeline/extract_projects.py)
-normalizes and deduplicates paths, loads only the selected catalog source
-subset, and rebuilds source descriptions and project names. Available
-output absent from a source's entry can be captured for the selection;
-a previously unknown source is also saved as an incomplete persistent
-entry. Generated selections omit cleanup-only rows and source-level
-extraction information. [to_json_file()](src/rst_code_example_pipeline/extract_projects.py)
-is the separate selection-file write.
+For example, this is a complete minimal selection for the `Greeting_Demo`
+record. As in the inventory example, the source document's path is absolute
+and the metadata path is relative to the build directory:
+
+```json
+{
+    "projects": {
+        "Greeting_Demo": true
+    },
+    "records": {
+        "/work/examples/simple_decl.rst": [
+            "projects/Greeting_Demo/627e9167b788d0aec02e1ec5fdd6eec2/block_info.json"
+        ]
+    }
+}
+```
+
+For this selection, `check-code` resolves the `Greeting_Demo` path
+relative to `test_output` and looks for it in the current catalog
+records for `simple_decl.rst`. It opens `block_info.json` at that path
+only if the catalog confirms that the record is current for that
+document. A file left on disk after its catalog record is removed
+therefore cannot be checked through this selection.
+
+The `projects` mapping names the project, and `records` identifies the exact
+example to check. This minimal form is supported by ProjectsList. Extraction
+normally also adds a `sources` mapping with the selected source descriptions and
+record details shown in the [inventory
+example](#information-recorded-for-each-document). That mapping describes the
+selected subset; it is not the complete persistent inventory. It omits
+source-level extraction provenance and cleanup-only rows.
+
+To extract and then check just the `Greeting_Demo` example, use the
+same selection path with both commands. `extract-code` writes it and
+`check-code` reads it through the `--extracted_projects` option.
+
+```sh
+extract-code --build-dir test_output \
+  --extracted_projects test_output/selected.json simple_decl.rst
+check-code --build-dir test_output \
+  --extracted_projects test_output/selected.json
+```
+
+The `extract-code` command starts an empty selection for each invocation. The
+`analyze_file()` API instead loads an existing selection and replaces only the
+entry for the document it is processing through
+[ProjectsList.replace_records()](
+src/rst_code_example_pipeline/extract_projects.py). It keeps other source
+entries and captures their saved record paths if the selection names only
+projects.
+
+[refresh_inventory()](src/rst_code_example_pipeline/extract_projects.py)
+normalizes and deduplicates selected paths, loads catalog entries for the
+selected documents, and rebuilds the selection's source descriptions and
+project names. Suppose a selected path exists on disk but the document's
+catalog entry omits it. The method can include a description of that path
+in the selection while leaving the current catalog records unchanged.
+`check-code` reports an error for that path because it is absent from the
+current catalog. When the document has no entry at all, the refresh can
+save an incomplete inventory entry for it.
+
+Generated selections omit cleanup-only rows and source-level extraction
+information. [to_json_file()](src/rst_code_example_pipeline/extract_projects.py)
+writes the selection to its own JSON file.
 
 [check_projects.get_projects()](src/rst_code_example_pipeline/check_projects.py)
 first constructs an Inventory without loading source payloads, validating any
-existing catalog's schema and core paths. An explicit missing, nonregular, or
-malformed selection is an error. A present empty `records` mapping selects no
-work without initializing a missing catalog. Before loading requested exact
-paths or searching all records or selected projects, the function can [import
-older output](#adopting-older-output). It creates a catalog only when that
-search supplies current records or discovery errors.
+existing catalog's schema and core paths. A named selection file must
+exist, be a regular file, and contain a valid selection. A selection with
+`"records": {}` checks zero examples without initializing a missing catalog.
+If the catalog is missing and the request needs records, the function
+first scans the saved files. It
+[initializes the catalog](#adopting-older-output) if
+that scan finds current records or discovery errors, then uses it to
+locate the requested records.
 
 For explicit `records`, the function resolves literal paths within the
-build root, requires matching source assignments, and considers repeated
-resolved paths once. With an existing catalog, every selected path must
-be a current record belonging to that source; old physical metadata alone
-is insufficient. Enriched `sources` entries are looked up under each
-supplied reference before normalization. Conflicting entries for one
-resolved path are reported. [get_blocks()](src/rst_code_example_pipeline/check_projects.py)
-reads the physical metadata, checks the selected source, and, for enriched
-selections, compares its bytes with the selection's saved digest.
-Non-skipped checking additionally verifies the catalog metadata through
-its CheckSession.
+build root and considers each resolved path once. The source named for
+each path in the selection must agree with the source in its metadata.
+When a catalog exists, that path must also be current for the same source
+in the catalog.
 
-Without a `records` mapping, older project selections query the catalog's
-named project subtrees; no selection queries all current catalog records.
-These routes use catalog-provided metadata digests when loading physical
-records and report saved adoption errors in the same scope. The catalog
-queries use literal filesystem-encoded keys, not wildcard matching.
-Cleanup-only paths and older directories absent from current ownership
-are excluded. Only when no catalog is established does discovery retain
-its older directory-search behavior. Catalog errors are reported rather
-than causing a fallback scan.
+The function looks up each description in `sources` using the selected
+path as written. If different spellings resolve to the same file but give
+conflicting details, it reports an error.
+[get_blocks()](src/rst_code_example_pipeline/check_projects.py) opens the
+metadata and compares its source with the selection. If `sources`
+supplies a saved metadata digest, it also compares that digest with the
+file. For blocks that request checks, `CheckSession` compares the
+metadata file with the catalog record before checking.
+
+When searching a project or the full catalog, `get_projects()` passes the
+selected `block_info.json` paths and catalog digests to `get_blocks()`,
+which compares each digest with the file on disk. A saved discovery
+error is reported when its path is in the search scope. These searches
+use literal filesystem-encoded keys and select current catalog records,
+including copies saved for [diagnostic checking](
+#continuing-after-a-block-fails).
+If no catalog is established, discovery searches the example directories
+directly. A catalog error is reported to the caller.
 
 [check_projects()](src/rst_code_example_pipeline/check_projects.py) skips
-inactive records. Discovery failures, per-block handled exceptions, or failed
-checks make its result an error. After checking, it refreshes a nonempty
-enriched selection only if discovery reported no skipped paths and no
-check/recording exception was handled. A check that returns a failure result
-does not prevent that selection refresh. Older unenriched and empty selections
-need no refresh. Selection writing remains separate from catalog updates and
-can fail after some results have committed.
+inactive records. Discovery failures, handled exceptions, and unsuccessful
+checks produce an error status. After the run, it rewrites a nonempty selection
+with source descriptions if it found every selected path and caught no exception
+while checking an example or saving its result.
+
+For example, if the `Greeting_Demo` build finishes and fails, its
+`block_info.json` path remains selected. In `sources`, the entry for
+`simple_decl.rst` retains that record and gets the saved `check` summary
+with `status_ok` set to `false`. If discovery skips a path or the command
+catches an exception while checking or saving a block, it leaves the
+selection file alone. The refresh is a separate file write and can
+fail after some results have been saved to the catalog.
 
 ### Checking independent examples in parallel
 
