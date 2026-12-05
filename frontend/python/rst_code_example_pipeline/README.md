@@ -591,8 +591,11 @@ indicator, and proof requests must use Ada. Blocks with
 [no-check or syntax-only declarations](ARCHITECTURE.md#code-block-declarations)
 skip these two validations, but their source extraction must still succeed.
 
-After handling a block error, `extract-code` reports it and attempts later
-blocks. It omits the failed occurrence from its selection. The
+After handling a block error during full extraction, `extract-code` reports it
+and attempts later blocks. It omits the failed block from its selection. It
+reports an accumulation error for later blocks in the same project and saves
+the files it can prepare for them. The checking commands still run the requested
+checks on those files for diagnostics and report an overall failure. The
 [recovery explanation](ARCHITECTURE.md#handling-extraction-failures) describes
 which output is removed and which sources later blocks receive. Input or
 selection-file errors such as failed reads or writes allow later input
