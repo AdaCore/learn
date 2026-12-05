@@ -42,6 +42,7 @@ from . import fmt_utils
 
 SCHEMA = 1
 BUSY_TIMEOUT = 1.0
+PARALLEL_CHECK_TIMEOUT = 5.0
 STATE_DIRECTORY = ".rst_pipeline"
 
 
@@ -283,19 +284,21 @@ class Catalog:
     values to reject stale updates, not to lock physical compilation or files.
     Connections are opened and closed for individual operations.
     """
-    def __init__(self, build_dir: str | Path) -> None:
+    def __init__(self, build_dir: str | Path, *, busy_timeout: float = BUSY_TIMEOUT) -> None:
         """Set the build root and validate an existing catalog without writing state.
 
         build_dir may name an existing directory or a missing build root. Existing
         core paths must be accessible and valid. An existing database must have
         schema version 1 and the expected table columns; unsupported or unreadable
-        storage raises [CatalogError](catalog.py). Missing database state is valid
+        storage raises [CatalogError](catalog.py). busy_timeout sets the SQLite lock
+        wait in seconds, including the initial validation. Missing database state is valid
         and is not initialized. JSON export contents are not read as authority.
         Initial path-resolution errors can also propagate. A hot rollback journal
         can require explicit writable SQLite recovery before read-only validation
         succeeds; see the optional [recovery explanation](../../ARCHITECTURE.md#recovering-catalog-storage-and-exports).
         """
         self.root = Path(build_dir).resolve()
+        self._busy_timeout = busy_timeout
         try:
             self.root.stat()
         except FileNotFoundError:
@@ -324,7 +327,7 @@ class Catalog:
 
         writable=False opens read-only; True opens an existing database for writing
         and selects FULL synchronization. Neither mode creates a missing database.
-        SQLite lock waiting uses BUSY_TIMEOUT seconds. The yielded
+        SQLite lock waiting uses the catalog's busy timeout. The yielded
         [sqlite3.Connection](https://docs.python.org/3/library/sqlite3.html#sqlite3.Connection)
         uses named rows and foreign-key enforcement. Closing an unfinished manual
         transaction rolls back its database changes. Handled SQLite, path, payload,
@@ -334,10 +337,9 @@ class Catalog:
         try:
             path = _state_path(self.root, "catalog.sqlite3")
             connection = sqlite3.connect(path.as_uri() + ("?mode=rw" if writable else "?mode=ro"),
-                                         uri=True, timeout=BUSY_TIMEOUT, isolation_level=None)
+                                         uri=True, timeout=self._busy_timeout, isolation_level=None)
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA foreign_keys=ON")
-            connection.execute("PRAGMA busy_timeout=" + str(int(BUSY_TIMEOUT * 1000)))
             if writable:
                 connection.execute("PRAGMA synchronous=FULL")
             self._validate(connection)
@@ -370,12 +372,12 @@ class Catalog:
             connection.execute(statement)
 
     @contextmanager
-    def _writer(self) -> Iterator[None]:
+    def _writer(self, *, timeout: float = BUSY_TIMEOUT) -> Iterator[None]:
         """Hold the local catalog writer lock until the caller's body exits.
 
         The context manager creates the state directory and lock file when needed,
         then attempts an exclusive advisory [flock](https://docs.python.org/3/library/fcntl.html#fcntl.flock)
-        for at most BUSY_TIMEOUT seconds. It yields None and closes its descriptor
+        for at most timeout seconds. It yields None and closes its descriptor
         on exit. A lock timeout raises CatalogError; file-open and other errors can
         also propagate. SQLite has a separate bounded busy wait, so this lock budget
         is not a deadline for the whole operation or a lock around compiler work.
@@ -384,7 +386,7 @@ class Catalog:
         lock.parent.mkdir(parents=True, exist_ok=True)
         descriptor = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
         try:
-            deadline = time.monotonic() + BUSY_TIMEOUT
+            deadline = time.monotonic() + timeout
             while True:
                 try:
                     fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -954,7 +956,8 @@ class Catalog:
         catalog state in place. Storage errors also propagate. This method neither
         recomputes the checking inputs nor locks compiler execution or physical files.
         With export_inventory=False, the caller refreshes inventory.json later via
-        [refresh_inventory_export()](catalog.py). Result JSON is still exported.
+        [refresh_inventory_export()](catalog.py). The writer wait uses the longer
+        parallel publication budget. Result JSON is still exported.
         """
         from .inventory import _is_digest
         validate_result(result)
@@ -967,7 +970,8 @@ class Catalog:
             if _json(result) != _json(expected_result):
                 raise CatalogError("Reused checking result differs from expected evidence")
         reference = self._reference(reference)
-        with self._writer():
+        timeout = BUSY_TIMEOUT if export_inventory else PARALLEL_CHECK_TIMEOUT
+        with self._writer(timeout=timeout):
             with self._connection(writable=True) as connection:
                 connection.execute("BEGIN IMMEDIATE")
                 row = connection.execute(
@@ -1052,20 +1056,22 @@ class Catalog:
                 _atomic_json((self.root / reference).parent / "block_checks.json", value)
 
 
-def locate(metadata: str | Path) -> Catalog | None:
+def locate(metadata: str | Path, *, parallel_root: Path | None = None) -> Catalog | None:
     """Find the nearest ancestor catalog for a block metadata path.
 
     metadata is resolved to an absolute path. The function validates encountered
     state locations while walking its ancestors and returns the first existing
     [Catalog](catalog.py), or None if none exists. Inventory JSON alone does not
     establish a catalog. Path/storage errors propagate; missing state is neither
-    initialized nor written.
+    initialized nor written. When parallel_root matches the resolved catalog root,
+    its SQLite connections use the parallel checking timeout.
     """
     path = Path(metadata).resolve()
     for root in path.parents:
         if not os.path.lexists(root / STATE_DIRECTORY):
             continue
-        store = Catalog(root)
+        busy_timeout = PARALLEL_CHECK_TIMEOUT if root == parallel_root else BUSY_TIMEOUT
+        store = Catalog(root, busy_timeout=busy_timeout)
         if store.exists:
             return store
     return None

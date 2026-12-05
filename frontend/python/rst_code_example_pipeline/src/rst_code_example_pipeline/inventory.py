@@ -1054,11 +1054,11 @@ class CheckSession:
         and loads no checking result.
 
         defer_inventory_for is the resolved build root whose inventory JSON the
-        parent checking process refreshes after parallel checks. Other catalogs
-        keep exporting their own inventory during result publication.
+        parent checking process refreshes after parallel checks. Its catalog also
+        uses the parallel SQLite lock wait to allow other workers' writes to finish.
         """
         self.path = Path(json_file).resolve()
-        self.catalog = catalog.locate(self.path)
+        self.catalog = catalog.locate(self.path, parallel_root=defer_inventory_for)
         self._defer_inventory_for = defer_inventory_for
         self.reference = (self.path.relative_to(self.catalog.root).as_posix()
                           if self.catalog is not None else "")
