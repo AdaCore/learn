@@ -8958,7 +8958,7 @@ can represent its range from 0.0 to 360.0 in steps of its *small*
 
 Let's now look at the size of a normalized fixed-point type:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Numerics.Ordinary_Fixed_Point_Types.Base_Type_Q15
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Numerics.Ordinary_Fixed_Point_Types.Subtype_Size_Q15
 
     with Ada.Text_IO; use Ada.Text_IO;
 
@@ -9065,7 +9065,7 @@ recommended for the type. The base type, on the other hand, uses a size
 that the target machine supports directly. Let's compare the two sizes
 for our three types:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Numerics.Ordinary_Fixed_Point_Types.Base_Type_Angle
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Numerics.Ordinary_Fixed_Point_Types.Base_Type_Size_Angle
 
     with Ada.Text_IO; use Ada.Text_IO;
 
@@ -9118,7 +9118,7 @@ the next size the machine supports directly |mdash| in this case, 32 bits.
 
 Let's now look at the base type of a normalized fixed-point type:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Numerics.Ordinary_Fixed_Point_Types.Base_Type_Q15
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Numerics.Ordinary_Fixed_Point_Types.Base_Type_Size_Q15
 
     with Ada.Text_IO; use Ada.Text_IO;
 
@@ -9164,7 +9164,7 @@ size.
 If we look at :ada:`TQ47`, we see that :ada:`TQ47'Base` does not have the same
 size:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Numerics.Ordinary_Fixed_Point_Types.Base_Type_Q47
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Numerics.Ordinary_Fixed_Point_Types.Base_Type_Size_Q47
 
     with Ada.Text_IO; use Ada.Text_IO;
 
