@@ -4,11 +4,19 @@ import os
 import re
 import hashlib
 import json
-from typing import Any
+from typing import Any, TypedDict
 
 from . import colors as C
 from . import constants
 from . import toolchain_info
+
+class AccumulationFailure(TypedDict):
+    """Record where and why an earlier block failed during extraction."""
+
+    line: int
+    text_hash: str | None
+    message: str
+
 
 class Block(object):
     @staticmethod
@@ -332,6 +340,8 @@ class CodeBlock(Block):
 
         return None
 
+    accumulation_failures: list[AccumulationFailure] | None = None
+
     def __init__(self,
                  rst_file: str,
                  line_start: int,
@@ -362,7 +372,8 @@ class CodeBlock(Block):
                  effective_sources: dict[str, str] | None = None,
                  extraction: dict[str, Any] | None = None,
                  accumulated_text_hash: str | None = None,
-                 accumulated_text_hash_short: str | None = None) -> None:
+                 accumulated_text_hash_short: str | None = None,
+                 accumulation_failures: list[AccumulationFailure] | None = None) -> None:
         """Create a block from parsed declarations or a previously saved record.
 
         Supplied optional flags and all four digests are retained. When absent,
@@ -372,6 +383,10 @@ class CodeBlock(Block):
         does not read or accumulate source files.
 
         Args:
+            accumulation_failures (list, optional): Preceding extraction
+                failures in this document and project, in document order. Each
+                entry has the failed block's line, text_hash or None, and
+                diagnostic message under the keys line, text_hash, and message.
             accumulated_text_hash (str, optional): Saved complete-example
                 SHA-512 digest. None leaves the value unavailable until
                 extraction prepares the complete inputs.
@@ -452,6 +467,24 @@ class CodeBlock(Block):
         self.extraction = extraction
         self.accumulated_text_hash: str | None = accumulated_text_hash
         self.accumulated_text_hash_short: str | None = accumulated_text_hash_short
+        if accumulation_failures is not None:
+            if not isinstance(accumulation_failures, list):
+                raise ValueError("Invalid accumulation failures")
+            previous_line = -1
+            for failure in accumulation_failures:
+                if (not isinstance(failure, dict) or
+                        failure.keys() != {"line", "text_hash", "message"}):
+                    raise ValueError("Invalid accumulation failure entry")
+                line = failure["line"]
+                failed_text_hash = failure["text_hash"]
+                if (type(line) is not int or not previous_line < line < line_start or
+                        (failed_text_hash is not None and
+                         (not isinstance(failed_text_hash, str) or
+                          re.fullmatch(r"[0-9a-f]{128}", failed_text_hash) is None)) or
+                        not isinstance(failure["message"], str)):
+                    raise ValueError("Invalid accumulation failure entry")
+                previous_line = line
+            self.accumulation_failures = accumulation_failures
 
         # Hash of source-code
         str_text = str(self.text).encode("utf-8")
