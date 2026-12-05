@@ -119,7 +119,7 @@ def assert_only_successful_contributions_cached(build, published):
     assert {entry["inputs"]["text_hash"] for entry in cached} == expected_text_digests
 
 
-def assert_client_runs(build, manifest=None):
+def assert_client_runs(build, manifest=None, *, failed_at=None):
     arguments = ["--build-dir", build]
 
     if manifest is not None:
@@ -127,10 +127,21 @@ def assert_client_runs(build, manifest=None):
 
     checked = run("check-code", *arguments, cwd=build)
 
-    assert checked.returncode == 0, checked.stdout + checked.stderr
+    output = checked.stdout + checked.stderr
+    assert checked.returncode == (0 if failed_at is None else 1), output
     clients = [(path, block) for path, block in records(build) if block.run_it]
     assert len(clients) == 1
-    assert CLIENT_MESSAGE in (clients[0][0].parent / RUN_LOG_NAME).read_text()
+    path, block = clients[0]
+    assert [failure["line"] for failure in block.accumulation_failures or ()] == (
+        [] if failed_at is None else [failed_at]
+    )
+    assert CLIENT_MESSAGE in (path.parent / RUN_LOG_NAME).read_text()
+    if failed_at is not None:
+        assert f"Source accumulation failed at {block.rst_file}:{failed_at}" in output
+        result = json.loads((path.parent / constants.BLOCK_CHECKS_FILENAME).read_text())
+        assert result["status_ok"] is False
+        assert result["checks"]["ACCUMULATION"]["status_ok"] is False
+        assert result["checks"]["RUN"]["status_ok"] is True
 
 
 @dataclass

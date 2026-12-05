@@ -89,7 +89,7 @@ class TestSourceTransactions:
         assert len(records(build)) == 2
         assert not list(build.rglob(inputs.REJECTED_NAME))
         inputs.assert_no_temporary_sources(build)
-        inputs.assert_client_runs(build)
+        inputs.assert_client_runs(build, failed_at=inputs.parsed_blocks(lesson)[0].line_start)
 
     @pytest.mark.parametrize(
         "install_failure",
@@ -131,7 +131,7 @@ class TestSourceTransactions:
         assert Path.cwd() == build
         assert_handled_failure(capsys.readouterr().out, failure.diagnostic)
         assert_rollback_outputs(lesson, build, manifest)
-        inputs.assert_client_runs(build, manifest)
+        inputs.assert_client_runs(build, manifest, failed_at=inputs.parsed_blocks(lesson)[1].line_start)
 
     def test_failed_publication_unlinks_owned_symlink_and_preserves_target(
         self, lesson, tmp_path, monkeypatch, failure
@@ -149,7 +149,7 @@ class TestSourceTransactions:
         assert failure.saved_output
         assert all_bytes(failure.redirected) == failure.saved_output
         assert_rollback_outputs(lesson, build, manifest)
-        inputs.assert_client_runs(build, manifest)
+        inputs.assert_client_runs(build, manifest, failed_at=inputs.parsed_blocks(lesson)[1].line_start)
 
     @pytest.mark.parametrize("path_kind", ["parent", "absolute", "deep-parent"])
     def test_rejected_source_basename_cannot_escape_transaction(
@@ -266,7 +266,7 @@ class TestErrorContinuation:
         full_client = [(path, block) for path, block in records(full) if block.run_it]
         assert len(full_client) == 1
         inputs.assert_clean_context(full_client[0][0].parent)
-        inputs.assert_client_runs(full)
+        inputs.assert_client_runs(full, failed_at=inputs.parsed_blocks(lesson)[1].line_start)
         assert records(targeted) == []
 
         # An unsuccessful complete-project preflight must also preserve a
@@ -562,7 +562,7 @@ class TestExtractionCLI:
         assert "Traceback" not in output
         assert "No active exception to reraise" not in output
         assert_rollback_outputs(lesson, build, manifest)
-        inputs.assert_client_runs(build, manifest)
+        inputs.assert_client_runs(build, manifest, failed_at=inputs.parsed_blocks(lesson)[1].line_start)
 
     @pytest.mark.parametrize("missing_first", [True, False], ids=["before", "after"])
     def test_input_io_failure_retains_other_files(

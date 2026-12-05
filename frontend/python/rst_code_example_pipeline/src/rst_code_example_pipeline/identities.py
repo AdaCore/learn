@@ -30,6 +30,20 @@ def source_path(filename: str) -> str:
     return str(Path(filename).resolve())
 
 
+def example_directory_name(block: blocks.CodeBlock) -> str:
+    """Name a prepared example or its copy for diagnostic checks.
+
+    A diagnostic copy includes the block's source location in its name so
+    blocks with identical available inputs can be checked independently.
+    """
+    assert block.accumulated_text_hash_short is not None
+    if not block.accumulation_failures:
+        return block.accumulated_text_hash_short
+    location_and_inputs = json.dumps(
+        [block.rst_file, block.line_start, block.accumulated_text_hash_short])
+    return "incomplete-" + hashlib.md5(location_and_inputs.encode("utf-8")).hexdigest()
+
+
 def source_snapshot(directory: str | Path,
                     filenames: Iterable[str]) -> dict[str, str]:
     """Return source filenames mapped to digests of their file contents.
@@ -206,7 +220,8 @@ def find_block_directory(build_dir: str | Path, project: str,
             try:
                 block = blocks.CodeBlock.from_json_file(
                     str(directory / constants.BLOCK_INFO_FILENAME))
-                if (block is not None and block.project == project and
+                if (block is not None and not block.accumulation_failures and
+                        block.project == project and
                         block.accumulated_text_hash_short == directory.name and
                         (accumulated_text_hash_short is None or
                          block.accumulated_text_hash_short == accumulated_text_hash_short) and

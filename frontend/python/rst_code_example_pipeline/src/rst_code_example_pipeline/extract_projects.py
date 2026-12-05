@@ -738,8 +738,10 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
     Note:
         After a block failure with successful recovery, its source changes
         are excluded and later blocks use the last successfully accumulated
-        sources. The failed block emits no selected record. The function removes
-        its partially written directory. Successful earlier examples are not
+        sources. Later blocks report preceding failures and are saved for
+        diagnostic checking when their own extraction succeeds. The failed block
+        emits no selected record. The function removes its partially written
+        directory. Successful earlier examples are not
         rolled back. Full source reconciliation removes earlier MD5s that were
         not emitted, while retaining destinations protected after a collision.
         During full extraction, project cleanup warns and preserves an obsolete
@@ -826,7 +828,7 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
 
     The helper returns True after a handled block failure or a targeted-project
     preparation error; otherwise it returns False. Full extraction attempts later
-    blocks after a handled failure, using preceding successful source contributions.
+    blocks after a handled failure using the available sources for diagnostics.
     Targeted extraction skips projects whose preparation fails. Only completed
     active examples enter the emitted selection; verified existing unselected
     examples also enter the catalog update. It saves the source's byte digest and full/partial
@@ -946,6 +948,7 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
         preserved_directories: set[Path] = set()
         last_active = max(i for i, block in projects[project] if block.active)
         seen_examples: dict[str, tuple[blocks.CodeBlock, bytes]] = {}
+        accumulation_failures: list[blocks.AccumulationFailure] = []
 
         if verbose:
             print(fmt_utils.header("Checking project {}".format(project)))
@@ -968,6 +971,13 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
             def print_warning(*warning_args):
                 fmt_utils.warning(*warning_args)
 
+            if accumulation_failures:
+                block.accumulation_failures = accumulation_failures.copy()
+                locations = ", ".join(f"{rst_file}:{failure['line']}"
+                                      for failure in accumulation_failures)
+                print_error(loc, f"Source accumulation failed at {locations}. "
+                                 "Continuing with available sources for diagnostics.")
+
             def prepare_project_block_dir(candidate: Path, names: set[str],
                                           encoded: bytes) -> Path:
                 """Install complete files, preserving checks only for intact output.
@@ -983,7 +993,7 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                 """
                 nonlocal publishing_directory
                 assert block.accumulated_text_hash_short is not None
-                destination = directory / block.accumulated_text_hash_short
+                destination = directory / identities.example_directory_name(block)
                 ref_block = blocks.CodeBlock.from_json_file(
                     str(destination / constants.BLOCK_INFO_FILENAME))
                 reference = (destination / constants.BLOCK_INFO_FILENAME).relative_to(work_dir).as_posix()
@@ -1077,7 +1087,8 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                 with _complete_example(block, directory, current_sources, source_cache) as expanded:
                     source_files, candidate, names, encoded = expanded
                     assert block.accumulated_text_hash_short is not None
-                    if block.accumulated_text_hash_short in seen_examples:
+                    if (not block.accumulation_failures and
+                            block.accumulated_text_hash_short in seen_examples):
                         earlier, earlier_bytes = seen_examples[block.accumulated_text_hash_short]
                         kind = ("Duplicate complete example" if earlier_bytes == encoded
                                 else "MD5 collision")
@@ -1091,7 +1102,8 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                             print("Skipping code block {}".format(loc))
                         block.to_json_file()
                     os.chdir(work_dir)
-                seen_examples[block.accumulated_text_hash_short] = (block, encoded)
+                if not block.accumulation_failures:
+                    seen_examples[block.accumulated_text_hash_short] = (block, encoded)
                 current_sources.update(source.basename for source in source_files)
                 if publishing_directory is not None:
                     emitted_directories.add(publishing_directory.resolve())
@@ -1099,13 +1111,19 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                     emitted_records.append(reference)
             except Exception as error:
                 analysis_error = True
+                message = str(error)
+                accumulation_failures.append({
+                    "line": block.line_start,
+                    "text_hash": block.text_hash or None,
+                    "message": message,
+                })
+                print_error(loc, message)
                 os.chdir(work_dir)
                 if publishing_directory is not None and publishing_directory.exists():
                     if publishing_directory.is_symlink():
                         publishing_directory.unlink()
                     else:
                         shutil.rmtree(publishing_directory)
-                print_error(loc, str(error))
                 print("Error while updating code for the block, continuing with next one!")
             finally:
                 os.chdir(work_dir)
@@ -1132,7 +1150,7 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                     except FileNotFoundError:
                         # A project may contain subprojects without block metadata.
                         if (not metadata.is_symlink() and
-                                (not re.fullmatch(r"[0-9a-f]{32}", directory.name) or
+                                (not re.fullmatch(r"(?:incomplete-)?[0-9a-f]{32}", directory.name) or
                                  (directory / latest_project_dir).is_dir())):
                             continue
                         raise
@@ -1147,9 +1165,13 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                             identities.source_path(stored_source) != rst_file):
                         continue
                     if earlier is None:
-                        if info.get("accumulated_text_hash_short") != directory.name:
-                            raise ValueError("accumulated_text_hash_short does not match the directory name")
                         saved_block = blocks.CodeBlock(**info)
+                        if (saved_block.accumulated_text_hash_short is None or
+                                identities.example_directory_name(saved_block) != directory.name):
+                            name_source = ("diagnostic block's location and inputs"
+                                           if saved_block.accumulation_failures else
+                                           "accumulated_text_hash_short")
+                            raise ValueError(f"{name_source} does not match the directory name")
                         current_hash = hashlib.sha512(
                             identities.saved_example_bytes(directory, saved_block)).hexdigest()
                         if current_hash != saved_block.accumulated_text_hash:
