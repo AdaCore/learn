@@ -506,71 +506,110 @@ and tells checking to skip the example's checks.
 
 ### Reusing source extraction
 
-Splitting the same block repeatedly can run the same tool on unchanged
-text. The [extraction_cache.SourceCache class](src/rst_code_example_pipeline/extraction_cache.py)
-lets extraction save those results under the build root's
-`.rst_pipeline/extraction` directory. A saved contribution is the ordered
-list of filenames and source contents produced by this block alone. It
-excludes preceding blocks' accumulated sources. The [README](README.md#forced-check)
-shows ordinary use and the `--force-extraction` option.
+Extracting an unchanged block again can repeat the same source-splitting
+work. The cache stores the filenames and source contents obtained by
+splitting one code block. Extraction can load those saved contents and
+combine them with files from earlier blocks to assemble the current example.
 
-The [extraction_cache.inputs() function](src/rst_code_example_pipeline/extraction_cache.py)
-collects the information that must match before those source contents can
-be reused: the actual block text, language, splitting mode, compiler
-switches, loaded toolchain configuration, and digests of the package files
-that implement parsing, splitting, source identities, extraction, incremental
-selection, inventory management, the [catalog](#tracking-sources-across-extractions),
-and toolchain setup. It reads
-the text itself rather than trusting the saved text-hash fields. For
-compiler-based splitting, it also includes the requested GNAT selection and
-the resolved [gnatchop executable](https://docs.adacore.com/gnat_ugn-docs/html/gnat_ugn/gnat_ugn/the_gnat_compilation_model.html#renaming-files-with-gnatchop)
-path and first version-output line. Manual splitting needs no executable
-version probe. Source location, project, and preceding source contents do
-not affect this identity.
+**Diagram focus:** Load cached filenames and source contents when compatible.
+
+```mermaid
+flowchart LR
+    select("Select documents") --> parse("Parse blocks")
+    parse --> sources("Split or reuse")
+    sources --> snapshot("Write snapshots")
+    snapshot --> inventory("Save inventory")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,parse,snapshot,inventory context
+    class sources code
+```
+
+The [extraction_cache.SourceCache
+class](src/rst_code_example_pipeline/extraction_cache.py) lets extraction save
+those results under the build root's `.rst_pipeline/extraction` directory. Each
+cache file holds an ordered list of filenames and source contents extracted from
+one code block. Files from preceding blocks are added when assembling the
+complete example.
+
+The cache identifies each entry by a `key` calculated from the block's own
+text and splitting settings, the tool identity, and the configuration and
+implementation information [described below](#calculating-the-cache-key).
+It uses that value as the filename for the cache entry. If the entry is
+absent or fails validation, extraction splits the block. The
+[cache reference](#source-extraction-cache-reference) shows the contents
+of a real entry and explains what extraction validates before loading it.
+
+#### Calculating the cache key
+
+To [reuse source contents](#extraction), extraction first identifies the inputs
+that determine how one block is split. The [extraction_cache.inputs()
+function](src/rst_code_example_pipeline/extraction_cache.py) returns a mapping
+containing:
+
+- `text_hash`, recalculated from the actual block text, together with the
+  language, splitting mode, and compiler switches.
+- The loaded toolchain configuration: installation paths, default versions,
+  and configured version lists.
+- For compiler-based splitting, the requested GNAT selection and the resolved
+  [gnatchop executable](
+  https://docs.adacore.com/gnat_ugn-docs/html/gnat_ugn/gnat_ugn/the_gnat_compilation_model.html#renaming-files-with-gnatchop)
+  path. The extractor runs `gnatchop --version` and keeps the first line of its
+  output.
+- A `revision` mapping containing hashes of tracked package files. These
+  make changes to the implementation and bundled configuration part of the
+  cache compatibility check.
+
+Manual splitting needs no executable version probe. Source location,
+project, and source files from preceding blocks do not affect these cache
+inputs.
 
 [SourceCache.prepare()](src/rst_code_example_pipeline/extraction_cache.py)
-calculates a key from that information and reads `<key>.json` from the cache.
-It accepts record format version 1, requires matching input information and
-key, and checks a nonempty ordered list of source entries. Each entry must
-have a basename ending in `.adb`, `.ads`, `.c`, or `.h`, text contents, and
-a matching content digest. Missing records or unavailable required input
-information cause fresh splitting. Read or validation errors handled by
-this method produce a warning and also cause fresh splitting. A cache
-directory that resolves outside the build root disables cache reads and
-writes; it does not disable extraction.
+calculates `key` from the complete `inputs` mapping:
 
-A reused contribution still passes through [_source_transaction()](src/rst_code_example_pipeline/extract_projects.py).
-The helper writes the contribution's source contents into the current
-accumulated tree, hashes the resulting files, and installs the tree as
-`latest` before yielding to its caller. That caller, [_analyze_file()](src/rst_code_example_pipeline/extract_projects.py),
-implements `analyze_file()` and writes the active occurrence's source
-directory, generated project files, and block information.
-Reusing a block's own files therefore preserves the earlier declarations
-needed by this particular occurrence. It also restores missing or changed
-extracted source copies. The extractor records the computed key and input
-information, when available, in [CodeBlock.extraction](src/rst_code_example_pipeline/blocks.py).
-That field describes how splitting inputs were identified; it does not say
-that a saved checking result is reusable.
+1. Serialize the mapping as JSON with object keys sorted, one space after
+   each comma and colon, and non-ASCII characters escaped.
+2. Encode that text as UTF-8 and hash the bytes. The result is `key`, a
+   string of 128 lowercase hexadecimal characters.
+3. Look for `test_output/.rst_pipeline/extraction/<key>.json`.
 
-The helper calls
-[SourceCache.publish()](src/rst_code_example_pipeline/extraction_cache.py) after
-the caller's with statement body completes successfully and before the helper's
-temporary-directory cleanup. For an active block, that body has written its
-sources, generated project files, and block information. The helper can also
-publish a contribution from an inactive predecessor without that predecessor
-emitting its own occurrence record. A new contribution is written through a
-temporary file that replaces its cache record; an already reused or unkeyed
-contribution needs no write. The method reports its handled write and validation
-errors as warnings, so those errors do not reject extracted output. Publication
-also precedes the final selection save; a later failure does not undo a cache
-record already written.
+The block's `text_hash` alone cannot identify the cache entry: the same
+text may need different splitting work after a tool or setting changes.
+The cache key covers all the splitting inputs. It differs from
+[`accumulated_text_hash_short`](#identifying-a-complete-example). That
+hash names the complete example directory. Its calculation includes
+files from preceding blocks.
 
-`--force-extraction` bypasses loading saved contributions, while still
-identifying the inputs and allowing freshly split contents to be saved.
-The checking commands' [`--force` option](README.md#forced-check)
-controls reuse of checking results separately. Their [input fingerprint](#identifying-the-inputs-to-a-check)
-excludes `CodeBlock.extraction` and continues to include the actual source
-contents and recorded accumulated-source digests.
+The [message walkthrough](#reusing-the-message-example) illustrates how
+changes to a block or its splitting inputs can affect the key. Assume
+that the other inputs remain the same for each change below.
+
+| Change | Effect on the cache key |
+| --- | --- |
+| Extract the unchanged document again. | Each block keeps its key; a valid saved entry can supply its source contents. |
+| Move a client to another source line or project. | Its key stays the same because location and project are excluded. |
+| Replace `"First"` with `"Updated"` in the first declaration. | That declaration gets a different key. Both client blocks keep their shared key because their own text is unchanged. |
+| Change a client's compiler switches. | That client gets a different key. |
+| Change the resolved `gnatchop` path or version, loaded configuration, or a tracked package file. | The affected splitting inputs change, producing a different key. |
+
+A different key selects a different cache file. Extraction can reuse that
+entry if it already exists and passes validation; otherwise it splits the
+block again.
+
+#### Forcing extraction or checking
+
+`--force-extraction` bypasses cached source contents and allows successful
+fresh splits to be saved. In an
+[incremental run](#selecting-documents-for-incremental-extraction), it
+also selects every present document in scope, including unchanged ones.
+
+The checking commands' `--force` option requests fresh checks. To decide
+whether a saved result still applies, the checker uses an
+[input fingerprint](#identifying-the-inputs-to-a-check) that includes the
+actual source bytes and the recorded source digests. It omits
+`CodeBlock.extraction`, which describes how the files were split.
 
 ### Extracted files
 
@@ -847,7 +886,7 @@ shown above and the fields for splitting and recovery.
 | `accumulated_text_hash` | The hash of the [complete example](#identifying-a-complete-example), used for internal verification. |
 | `accumulated_text_hash_short` | The compact hash of the encoded files and settings. For a complete example, it is the public reference and directory name. |
 | `effective_sources` | Every source file available to this example, mapped to its byte digest. It includes files supplied by preceding blocks of the same project. |
-| `extraction` | The splitting inputs and their cache key when known, or `null` otherwise. It is omitted from this excerpt; the cache and metadata excerpts show how the field refers to a separate file containing the cached source text. |
+| `extraction` | The splitting inputs and their cache key when known, or `null` otherwise. It is omitted from this excerpt; the [cache and metadata excerpts](#loading-and-validating-a-cache-entry) show how the field refers to a separate file containing the cached source text. |
 | `accumulation_failures` | A list of dictionaries describing failures in preceding blocks when extraction saved this block for diagnostic checking. |
 
 ### Keeping the sources for each example
@@ -1689,6 +1728,29 @@ another document, or a record that disagrees with the complete prepared
 inputs, protects the directory from replacement. If extraction accepts the
 destination, it reports the missing description and rebuilds the directory
 even if its source files and `main.gpr` are intact.
+
+#### Saving cached source contents
+
+Extraction saves fresh splitting results after the source files and any
+requested example files have been written successfully. For an active block,
+extraction first writes its sources, generated project files, and
+`block_info.json`. When that work returns successfully,
+[_source_transaction()](src/rst_code_example_pipeline/extract_projects.py)
+calls [SourceCache.publish()](src/rst_code_example_pipeline/extraction_cache.py)
+before cleaning up its temporary directory.
+
+In targeted extraction, the temporary pass works
+out which complete examples the project still needs and can read cache
+entries. The later pass that writes the selected client can save a cache
+entry for the package declaration it depends on, even though the
+declaration is inactive and this run writes no example directory for it.
+
+New cache data is written through a temporary file that replaces the file
+for that key. The write is skipped for reused source contents or an
+unavailable cache key. Handled write and validation errors are reported as
+warnings and do not reject the extracted example.
+Saving the cache file happens before saving the final checking selection;
+a later failure does not undo a cache file already written.
 
 ### Handling extraction failures
 
@@ -2584,3 +2646,227 @@ access. The integrity check does not repair arbitrary corruption or verify
 all pipeline invariants. If it fails, the procedure stops before regenerating
 exports. A missing database is not created. Rebuild unusable state in a fresh
 build directory rather than treating stale JSON as automatic recovery.
+
+## Source extraction cache reference
+
+The [source extraction cache](#reusing-source-extraction) stores the
+filenames and contents produced by splitting a single block. The following
+example shows what can be reused when an earlier package declaration changes
+and gives the corresponding cache entry and validation rules.
+
+### Reusing the message example
+
+In [Updating previously extracted
+examples](#updating-previously-extracted-examples), we replace `"First"` with
+`"Updated"` in the first package declaration in `message_versions.rst`. That
+section shows how the edit affects the complete example directories.
+
+Here, the same edit shows which files extraction can reuse from the cache. Start
+by extracting the [original four
+blocks](#repeating-a-client-after-changing-the-package) into `test_output`. That
+run can cache the two package declarations and a single shared copy of the
+client file.
+
+The first client (second code block) keeps the same ReST text, so extraction
+can reuse its cached `print_message.adb`. It combines that file with the
+updated `message.ads` to assemble the client's complete example. The four
+blocks below show the document after the edit.
+
+```rst
+Two versions of a message
+=========================
+
+.. code:: ada compile_button project=Messages
+
+    package Message is
+       Text : constant String := "Updated";
+    end Message;
+
+The first client uses the first declaration.
+
+.. code:: ada run_button project=Messages
+
+    with Ada.Text_IO;
+    with Message;
+
+    procedure Print_Message is
+    begin
+       Ada.Text_IO.Put_Line (Message.Text);
+    end Print_Message;
+
+The client prints the text from the preceding declaration.
+
+.. code:: ada compile_button project=Messages
+
+    package Message is
+       Text : constant String := "Second";
+    end Message;
+
+The client text is repeated without changes.
+
+.. code:: ada run_button project=Messages
+
+    with Ada.Text_IO;
+    with Message;
+
+    procedure Print_Message is
+    begin
+       Ada.Text_IO.Put_Line (Message.Text);
+    end Print_Message;
+
+Each client must use the declaration that precedes it.
+```
+
+From the directory containing the edited document, extract it twice and
+then check the examples.
+
+```sh
+extract-code --build-dir test_output message_versions.rst
+extract-code --build-dir test_output message_versions.rst
+check-code --build-dir test_output
+```
+
+On the first extraction after the edit, one cache entry can already
+supply `print_message.adb` to both clients. The unchanged `"Second"`
+declaration can also use its earlier cache entry. The extractor splits the
+updated declaration if its entry is absent. On the second extraction, all
+four blocks can reuse cached splitting results. Both runs still assemble
+complete examples.
+
+When the splitting inputs stay the same, the `key` inside `extraction`
+in either client's `block_info.json` should match between runs. It
+identifies the [same client cache file](#loading-and-validating-a-cache-entry).
+Fresh splitting with the same inputs also gives the same key. The command
+does not save whether it loaded the entry on a particular run.
+`SourceCache.prepare()` sets `reused` on its returned object when it
+loads a validated entry.
+
+The updated first code block needs `message.ads` containing `"Updated"`.
+Extraction loads compatible contents cached for that version, or splits
+the block again if none are available.
+
+The clients in the second and fourth code blocks have identical text and
+splitting settings, so both can use the same cached `print_message.adb`
+filename and contents. Extraction combines that client file with
+`message.ads` containing `"Updated"` for the second code block and `"Second"`
+for the fourth. Their `run.log` files therefore contain `Updated` and
+`Second`, respectively.
+
+The cache can also retain the earlier `message.ads` contents containing
+`"First"`. After extracting the original document and then its updated
+version, the cache can contain these four entries from this example:
+
+```text
+test_output/.rst_pipeline/extraction/
+|-- <first-declaration-key>.json
+|-- <second-declaration-key>.json
+|-- <updated-declaration-key>.json
+`-- <client-key>.json
+```
+
+The declaration labels refer to the `"First"`, `"Second"`, and `"Updated"`
+versions of `message.ads`. Each label stands for a computed cache key. The two
+clients share one cache entry even though their complete example directories
+contain different package versions. Each cache file stores the splitting inputs
+and the filenames and source contents extracted from one code block, as shown in
+the [cache record below](#loading-and-validating-a-cache-entry).
+
+### Loading and validating a cache entry
+
+The two client blocks above share one source-extraction cache file in
+`test_output/.rst_pipeline/extraction/`. Its filename is the cache `key`
+followed by `.json`. For the extraction shown here, the file is:
+
+```text
+test_output/.rst_pipeline/extraction/
+`-- 174f74f0c5001aeb99d16028815734ff2610a041e2e54a911b29ffdfe3a25af88616b186d29dfb7e686b35a6ff76e010276e94f74d86c537ad4cae5ac282f22d.json
+```
+
+The following JSON excerpt shows the contents of this cache file, produced
+using the bundled configuration and GNATCHOP 16.1.0. Its `key` is the complete
+value from that run. The `revision` and `configuration` mappings are omitted
+from `inputs` here; calculating this key also requires those mappings.
+
+```json
+{
+    "schema": 1,
+    "key": "174f74f0c5001aeb99d16028815734ff2610a041e2e54a911b29ffdfe3a25af88616b186d29dfb7e686b35a6ff76e010276e94f74d86c537ad4cae5ac282f22d",
+    "inputs": {
+        "schema": 1,
+        "text_hash": "ed837604a54aca3c20d3cac003b961e3af665f69f55c5720103f3d463637ca2e83ee545a68dce69bb55f6a43eb66c0d76153b88675fd440ead3439d1c6ff91f4",
+        "language": "ada",
+        "manual_chop": false,
+        "compiler_switches": ["-gnata"],
+        "gnat_selection": ["default", "16.1.0-1"],
+        "tool": {
+            "path": "/opt/ada/gnat/16.1.0-1/bin/gnatchop",
+            "version": "GNATCHOP 16.1.0"
+        }
+    },
+    "sources": [
+        {
+            "name": "print_message.adb",
+            "content": "with Ada.Text_IO;\nwith Message;\n\nprocedure Print_Message is\nbegin\n   Ada.Text_IO.Put_Line (Message.Text);\nend Print_Message;",
+            "content_hash": "c9ae1f2fe6359da46d67f7732c2cdb2491fd365d7834b76020063ce0aaaa4bce3de5af474233e40ace6902d796b33ef2e149a771fde859c8bebf1f86f6e54b91"
+        }
+    ]
+}
+```
+
+The `sources` list holds only the client's `print_message.adb` filename and
+contents. Each client's `message.ads` comes from the preceding package
+block when the complete example is assembled.
+
+The `text_hash` in `inputs` describes the UTF-8 bytes of the parsed
+block body, including a newline after `end Print_Message;`. The
+`content_hash` in the source entry describes the cached `content`, which
+ends at the semicolon. The two values differ because they describe
+different bytes.
+
+Extraction also keeps a record of the cache information in each client's
+`block_info.json`. The last client's copy is in
+`test_output/projects/Messages/2b15bdec61fb4a59827edeac72c29312/`.
+The following excerpt shows the `key` inside its `extraction` object. The
+`inputs` mapping and all other fields are omitted:
+
+```json
+{
+    "extraction": {
+        "key": "174f74f0c5001aeb99d16028815734ff2610a041e2e54a911b29ffdfe3a25af88616b186d29dfb7e686b35a6ff76e010276e94f74d86c537ad4cae5ac282f22d"
+    }
+}
+```
+
+In both files, the field is named `key`: it is a top-level field in the
+cache file and a field inside the `extraction` object in `block_info.json`.
+Both fields contain the same value. The `extraction` object also holds the
+full `inputs` mapping. The source contents remain in the separate cache
+file named by that key.
+
+The concrete key shown above depends on the full splitting inputs. A
+different toolchain installation or package revision can therefore produce
+a different key for the same client text.
+
+Finding the cache file only identifies a candidate for reuse.
+[SourceCache.prepare()](src/rst_code_example_pipeline/extraction_cache.py)
+validates it before loading any source contents:
+
+- The top-level `schema` must be the integer `1`.
+- The saved `inputs` must match the current splitting inputs. The saved
+  `key` must match the computed key and the value recalculated from the
+  saved inputs.
+- The `sources` list must be nonempty. Each entry must have a basename
+  ending in `.adb`, `.ads`, `.c`, or `.h`, text contents, and a `content_hash`
+  matching those contents.
+
+If the cache file is absent, the extractor splits the block. If the file
+cannot be read or fails validation, the extractor warns and splits the
+block again. If the splitter is available but its identity cannot be
+determined, the extractor also tries fresh splitting without reuse. A cache
+directory that resolves outside the build root disables cache reads and
+writes.
+
+Compiler-based Ada splitting requires a working `gnatchop`. If the
+executable is missing, the extractor cannot set up that tool environment
+and extraction of the block fails. A saved entry does not replace the
+tool used to identify the inputs.
