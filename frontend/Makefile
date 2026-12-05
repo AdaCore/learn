@@ -6,7 +6,9 @@ SPHINXCONF         = sphinx
 BUILDDIR           = dist
 SRC_TEST_DIR       = $(BUILDDIR)/test_output
 TEST_LAMBDA       ?= 0
-TEST_LOCAL_DRIVER  = PYTHONPATH="$$PYTHONPATH:sphinx" python3 tests/compile_blocks.py --keep_files -B $(SRC_TEST_DIR)
+CODE_EXAMPLE_CHECK_JOBS ?= 4
+TEST_LOCAL_DRIVER  = PYTHONPATH="$$PYTHONPATH:sphinx" python3 tests/compile_blocks.py \
+                     --keep_files -B $(SRC_TEST_DIR) --jobs $(CODE_EXAMPLE_CHECK_JOBS)
 TEST_OPTIONS      ?=
 TEST_LAMBDA_DRIVER = PYTHONPATH="$$PYTHONPATH:sphinx" python3 tests/execute_rst_code_blocks.py --halt-on-failure
 
