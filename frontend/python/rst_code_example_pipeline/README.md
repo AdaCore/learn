@@ -281,6 +281,12 @@ still update the selection's checking summary with that outcome. If a worker
 process exits unexpectedly, the pool can leave examples unchecked; completed
 results remain saved.
 
+Workers save results to the catalog and update `block_checks.json` as checks
+finish. The parent refreshes the build directory's `inventory.json` after the
+workers finish. A parallel worker can retry a catalog lock error up to five
+times, with delays of 5, 10, 20, 40, and 80 seconds. When retrying a save, the
+worker uses the result it already produced.
+
 Both checking commands use a persistent lock at `.rst_pipeline/check.lock`
 below each example's metadata directory. This lets independent commands wait
 for another check of the same example before loading results or running tools.
@@ -402,9 +408,10 @@ identifies what can remain after a partial update.
 ## Extract only documents that need an update
 
 Use incremental extraction when a build directory already contains many
-examples and you want to refresh the affected documents. The
-[source inventory](#keep-track-of-extracted-documents) is the retained
-baseline: a selection from an earlier command is not enough. The command
+examples and you want to refresh the affected documents. Keep the same build
+directory across runs. Its
+[source inventory](#keep-track-of-extracted-documents) provides the baseline
+for selecting documents to refresh. The command
 also refreshes present documents discovered within scope whose baseline
 is missing, incomplete, or no longer matches the inputs needed for
 extraction.
@@ -477,6 +484,12 @@ so it skips retained unchanged documents. A run with no work writes an
 intentional empty selection. Checking the build directory without a selection
 still queries all current catalog records, including compatible unchanged
 documents. Extraction does not run checks or advance checking timestamps.
+
+A script that runs both commands can use a fresh selection filename for each
+extraction. If extraction reports a block failure and writes a partial
+selection, checking can still process the records in that file. A missing
+selection leaves nothing to check for that run. The script can report any
+failure from extraction or checking in its exit status.
 
 `--changed-files` and `--since-commit` are mutually exclusive and cannot be
 combined with `--code-block-at`. Add `--force-extraction` to refresh all
