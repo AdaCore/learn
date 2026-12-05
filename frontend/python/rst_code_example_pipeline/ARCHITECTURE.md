@@ -458,7 +458,7 @@ work requested; they do not mean a build or run has happened.
 
 Both accumulated hash fields are `null` because extraction has not yet prepared
 the complete example's files and settings. See the
-saved block description
+[saved block description](#saving-the-example-description-in-block_infojson)
 for values that extraction assigns to the other output fields.
 JSON uses `true`, `false`, and `null` where Python uses `True`, `False`,
 and `None`.
@@ -574,29 +574,281 @@ contents and recorded accumulated-source digests.
 
 ### Extracted files
 
-The [extract-code command](README.md#simple-usage) calls
-[extract_projects.analyze_file()](src/rst_code_example_pipeline/extract_projects.py)
-for each document. The function parses declarations, splits each example
-into source files, and writes those files below the chosen build directory.
-An example for project `Hello` can be written under
-`projects/Hello/<text_hash_short>/`. The placeholder means the digest stored
-on that example. Other occurrences can need a suffix, so readers should
-use the emitted paths rather than construct a directory name.
+Extraction gives checking tools the source and configuration files needed
+for an example. It writes code from ReST blocks into named source files and
+adds any project or configuration files required by the requested checks.
+Each complete example has its own directory, so its files can be inspected
+or checked later without parsing the original document again.
+
+**Diagram focus:** Obtain block sources and write the extracted example files.
+
+```mermaid
+flowchart LR
+    select("Select documents") --> parse("Parse blocks")
+    parse --> sources("Split or reuse")
+    sources --> snapshot("Write snapshots")
+    snapshot --> inventory("Save inventory")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,parse,inventory context
+    class sources,snapshot code
+```
+
+The `extract-code` command uses [the extraction workflow](#extraction) to turn
+documents into example files. It calls [extract_projects.analyze_file()](
+src/rst_code_example_pipeline/extract_projects.py) for each document. The
+function parses declarations, splits each example into source files, and writes
+those files below the chosen build directory. An example for project `Hello` is
+written under `projects/Hello/<accumulated_text_hash_short>/`. The directory
+name is the block's saved `accumulated_text_hash_short` value, with no
+additional suffix. Dots in a project name become directory separators. To find
+the example, use the project path together with its short hash. Different
+projects can have directories with the same hash.
+
+One ReST block can contain more than one Ada compilation unit. For example,
+save this document as `simple_decl.rst`:
+
+```rst
+A declaration and its client
+============================
+
+.. code:: ada run_button project=Greeting_Demo main=show_greeting.adb
+
+    package Greeting is
+       Text : constant String := "Hello";
+    end Greeting;
+
+    with Ada.Text_IO;
+    with Greeting;
+
+    procedure Show_Greeting is
+    begin
+       Ada.Text_IO.Put_Line (Greeting.Text);
+    end Show_Greeting;
+
+The client prints the text from the package.
+```
+
+From that document's directory, extract it with:
+
+```sh
+extract-code --build-dir test_output simple_decl.rst
+```
+
+Extraction splits the block into two files. It writes the package declaration to
+`greeting.ads` and the procedure to `show_greeting.adb`. Both files belong to
+this block's example directory below `test_output/projects/Greeting_Demo/`. They
+sit beside [block_info.json](#saving-the-example-description-in-block_infojson)
+and the generated project files. The directory name comes from the complete
+example; use the emitted path or the [lookup
+function](#finding-a-record-for-a-source-location) to find it.
+
+The tree below shows where extraction writes the files for
+`Greeting_Demo`. The directory named
+`627e9167b788d0aec02e1ec5fdd6eec2` holds this example.
+
+```text
+test_output/projects/Greeting_Demo/
+|-- latest/
+|   |-- greeting.ads
+|   `-- show_greeting.adb
+`-- 627e9167b788d0aec02e1ec5fdd6eec2/
+    |-- greeting.ads
+    |-- show_greeting.adb
+    |-- main.gpr
+    |-- main.adc
+    `-- block_info.json
+```
+
+The `latest` directory holds the project's accumulated sources while extraction
+works through the document. The digest directory keeps the sources for this
+particular example, together with the files needed to check it later. Checking
+results and logs appear only after [checking runs](#saved-results). The build
+root also contains catalog and cache
+files, outside this
+project directory.
+
+Both directories contain the extracted `greeting.ads`:
+
+```ada
+package Greeting is
+   Text : constant String := "Hello";
+end Greeting;
+```
+
+Their `show_greeting.adb` contains the client from the same ReST block:
+
+```ada
+with Ada.Text_IO;
+with Greeting;
+
+procedure Show_Greeting is
+begin
+   Ada.Text_IO.Put_Line (Greeting.Text);
+end Show_Greeting;
+```
 
 The extractor uses [chop.real_gnatchop()](src/rst_code_example_pipeline/chop.py)
-to split Ada compilation units into files. For C, or an Ada example that
-requests manual splitting, [chop.manual_chop()](src/rst_code_example_pipeline/chop.py)
-reads filename markers such as `!hello.c` and collects the following lines
-as that file's contents. A project's `latest` directory collects sources
-as extraction processes its blocks, so a later example's directory can
-also contain source files supplied by earlier examples of that project.
+to split Ada compilation units into files. Add `manual_chop` to an Ada
+`.. code::` directive to supply filenames yourself. For C, the extractor
+always uses [chop.manual_chop()](src/rst_code_example_pipeline/chop.py).
+In this block, each line beginning with `!` names the file that receives
+the lines below it, up to the next marker.
 
-Beside the sources, the extractor writes `block_info.json`, a
-[JSON](https://www.json.org/json-en.html) representation of the example's
-`CodeBlock` fields. It generates project and configuration files for the
-requested build or proof work. Checking commands read these files rather
-than reopening the original document. Running extraction is therefore a
-prerequisite after changing a document.
+```rst
+.. code:: c run_button project=Hello_C main=hello.c
+
+    !hello.h
+    #define GREETING "Hello"
+    !hello.c
+    #include "hello.h"
+    #include <stdio.h>
+    int main(void) {
+        puts(GREETING);
+        return 0;
+    }
+```
+
+`hello.h` contains the `#define` line. `hello.c` contains the two includes
+and the function. Extraction uses each marker to name the next file and
+leaves the marker line out of its contents.
+
+The project's `latest` directory accumulates these files as extraction
+processes its blocks. A later example can therefore use sources supplied by
+earlier examples of the same project.
+
+For the Ada example in `simple_decl.rst`, the generated `main.gpr`
+tells the builder to use `show_greeting.adb` as the main program and
+sets the compiler switches. The file begins with a newline before
+`project Main is` and ends with a newline after `end Main;`.
+
+```gpr
+project Main is
+
+   for Main use ("show_greeting.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use ("-g", "-O0");
+      for Switches ("Ada") use ("-gnata");
+   end Compiler;
+
+   package Builder is
+      for Default_Switches ("Ada") use ("-g");
+      for Global_Configuration_Pragmas use "main.adc";
+   end Builder;
+
+end Main;
+```
+
+The `main.adc` file supplies configuration pragmas through that project.
+For this example, all six restrictions are commented out. The file begins
+with a newline and ends with a newline after the last comment.
+
+```ada
+--  pragma Restrictions (No_Specification_of_Aspect => Import);
+--  pragma Restrictions (No_Use_Of_Pragma => Import);
+--  pragma Restrictions (No_Use_Of_Pragma => Interface);
+--  pragma Restrictions (No_Use_Of_Pragma => Linker_Options);
+--  pragma Restrictions (No_Dependence => System.Machine_Code);
+--  pragma Restrictions (No_Dependence => Machine_Code);
+```
+
+The [write_project_file()
+function](src/rst_code_example_pipeline/extract_projects.py) generates both
+files. A proof request creates `main_spark.gpr` and `main_spark.adc`, with the
+proof configuration. They are absent from this example because it requests a
+build and a run.
+
+#### Saving the example description in block_info.json
+
+Checking an extracted example requires its source files and the
+instructions from its ReST directive. Saving those instructions in
+`block_info.json` alongside the files lets later checks use the original
+declarations without parsing the document again.
+
+**Diagram focus:** Save the example description alongside its source snapshot.
+
+```mermaid
+flowchart LR
+    select("Select documents") --> parse("Parse blocks")
+    parse --> sources("Split or reuse")
+    sources --> snapshot("Write snapshots")
+    snapshot --> inventory("Save inventory")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,parse,sources,inventory context
+    class snapshot code
+```
+
+In `simple_decl.rst`, `run_button` requests a build followed by a run, and
+`main=show_greeting.adb` selects the main program. Other examples can request
+different checks or declare that a particular failure is expected.
+
+When extraction [writes the example directory](#extraction),
+[analyze_file()](src/rst_code_example_pipeline/extract_projects.py) saves its
+[CodeBlock description](#code-block-declarations) as `block_info.json` beside
+its source files. The JSON contains this block's original text and checking
+instructions, the filenames it introduces, and the digests of all sources in its
+[snapshot](#keeping-the-sources-for-each-occurrence). To read the bytes of an
+inherited source such as
+`message.ads`, open the file beside `block_info.json`.
+
+The [check-code command](#running-the-requested-checks) and
+[check-block command](#running-the-requested-checks) use this saved
+description to check an extracted example later without parsing the ReST
+document again. After changing a document, run extraction again to refresh
+both the sources and their description. The outcomes of checking go into a
+separate [block_checks.json result file](#saved-results).
+
+For a document stored as `/work/examples/simple_decl.rst`, the following
+excerpt shows its saved description after extraction. The `/work/examples`
+path is illustrative. Values such as `<greeting source digest>` label computed
+digests; they are not literal values written by the extractor:
+
+```json
+{
+    "rst_file": "/work/examples/simple_decl.rst",
+    "project": "Greeting_Demo",
+    "main_file": "show_greeting.adb",
+    "source_files": ["greeting.ads", "show_greeting.adb"],
+    "project_filename": "main.gpr",
+    "spark_project_filename": null,
+    "project_main_file": "show_greeting.adb",
+    "text_hash": "9a2d6d60b64f3569f36b317bb3598f804e4a5a11f7bbc3f0fe96bb0219ff77ac09df902b81f5db6e485707aebdccdfc7fb0598179b777c81cd9d81e68dbc68b2",
+    "text_hash_short": "3d783e15e74fe067f9674af879867f63",
+    "accumulated_text_hash": "87a66df135ef12e2afddcb37d181f2fdba3e8644f6201c041df4be659c474be7f9382e73219d1e7037f7c7b82c47084c8ec2c43716f9971a3abf80baf69a737a",
+    "accumulated_text_hash_short": "627e9167b788d0aec02e1ec5fdd6eec2",
+    "effective_sources": {
+        "greeting.ads": "<greeting source digest>",
+        "show_greeting.adb": "<client source digest>"
+    }
+}
+```
+
+The full file also contains the text, tool selections, and checking
+flags shown in the earlier CodeBlock example. The table explains the fields
+shown above and the fields for splitting and recovery.
+
+| Field | Meaning |
+| --- | --- |
+| `rst_file` | The source document that supplied the example. |
+| `project` | The project that groups this example with related blocks. |
+| `main_file` | The main filename declared by the directive's `main=` option. |
+| `source_files` | The files introduced by this block alone. |
+| `project_filename` | The generated build project file, `main.gpr` in this example. |
+| `spark_project_filename` | The generated proof project file. It remains `null` here because no proof was requested. |
+| `project_main_file` | The main program selected for running. For a run, extraction uses the declared `main_file` or, if absent, the last file introduced by the block. A block that only requests compilation has no selected main program. |
+| `text_hash` | The hash of this block's own text. |
+| `text_hash_short` | The compact hash of this block's own text. |
+| `accumulated_text_hash` | The hash of the [complete example](#keeping-the-sources-for-each-occurrence), used for internal verification. |
+| `accumulated_text_hash_short` | The compact hash of the encoded files and settings. For a complete example, it is the public reference and directory name. |
+| `effective_sources` | Every source file available to this example, mapped to its byte digest. It includes files supplied by preceding blocks of the same project. |
+| `extraction` | The splitting inputs and their cache key when known, or `null` otherwise. It is omitted from this excerpt; the cache and metadata excerpts show how the field refers to a separate file containing the cached source text. |
+| `accumulation_failures` | A list of dictionaries describing failures in preceding blocks when extraction saved this block for diagnostic checking. |
 
 ### Keeping the sources for each occurrence
 
