@@ -465,7 +465,7 @@ and `None`.
 
 A CodeBlock has two pairs of hash fields. The local pair describes the
 block's own text. The accumulated pair describes the
-[complete example](#keeping-the-sources-for-each-occurrence), including source files
+complete example, including source files
 from preceding blocks, generated configuration, and requested operations:
 
 | Field | Input | Purpose |
@@ -793,8 +793,8 @@ When extraction [writes the example directory](#extraction),
 [CodeBlock description](#code-block-declarations) as `block_info.json` beside
 its source files. The JSON contains this block's original text and checking
 instructions, the filenames it introduces, and the digests of all sources in its
-[snapshot](#keeping-the-sources-for-each-occurrence). To read the bytes of an
-inherited source such as
+[snapshot](#keeping-the-sources-for-each-example). To read the bytes of [an
+inherited source](#using-a-declaration-from-an-earlier-block) such as
 `message.ads`, open the file beside `block_info.json`.
 
 The [check-code command](#running-the-requested-checks) and
@@ -844,96 +844,346 @@ shown above and the fields for splitting and recovery.
 | `project_main_file` | The main program selected for running. For a run, extraction uses the declared `main_file` or, if absent, the last file introduced by the block. A block that only requests compilation has no selected main program. |
 | `text_hash` | The hash of this block's own text. |
 | `text_hash_short` | The compact hash of this block's own text. |
-| `accumulated_text_hash` | The hash of the [complete example](#keeping-the-sources-for-each-occurrence), used for internal verification. |
+| `accumulated_text_hash` | The hash of the complete example, used for internal verification. |
 | `accumulated_text_hash_short` | The compact hash of the encoded files and settings. For a complete example, it is the public reference and directory name. |
 | `effective_sources` | Every source file available to this example, mapped to its byte digest. It includes files supplied by preceding blocks of the same project. |
 | `extraction` | The splitting inputs and their cache key when known, or `null` otherwise. It is omitted from this excerpt; the cache and metadata excerpts show how the field refers to a separate file containing the cached source text. |
 | `accumulation_failures` | A list of dictionaries describing failures in preceding blocks when extraction saved this block for diagnostic checking. |
 
-### Keeping the sources for each occurrence
+### Keeping the sources for each example
 
-A later example can rely on a declaration introduced by an earlier block
-of the same project. Extraction processes a project's blocks in document
-order and collects their files. If a later block supplies a file with the
+An example can use source files introduced by preceding blocks in the same
+document and project. Extraction gathers those files with the files
+introduced by the current block. Each example keeps its own copy of the
+accumulated sources, so redefining a file later in the document does not
+change the dependencies already saved for earlier examples.
+
+**Diagram focus:** Assemble the sources available to each example.
+
+```mermaid
+flowchart LR
+    select("Select documents") --> parse("Parse blocks")
+    parse --> sources("Split or reuse")
+    sources --> snapshot("Write snapshots")
+    snapshot --> inventory("Save inventory")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,parse,sources,inventory context
+    class snapshot code
+```
+
+#### Using a declaration from an earlier block
+
+A document can present a package declaration in one code block and a client
+in another. When both blocks belong to the same project, extraction carries
+the declaration forward so the client can be checked as a complete program.
+
+**Diagram focus:** Include preceding declarations in the current snapshot.
+
+```mermaid
+flowchart LR
+    select("Select documents") --> parse("Parse blocks")
+    parse --> sources("Split or reuse")
+    sources --> snapshot("Write snapshots")
+    snapshot --> inventory("Save inventory")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,parse,sources,inventory context
+    class snapshot code
+```
+
+Extraction processes a project's blocks in document order and collects
+their files. If a later block supplies a file with the
 same name, its contents replace the earlier contents for subsequent blocks.
-This collection starts again for each input document and each project.
+For each project the extractor processes, it clears the project's `latest/`
+directory before the pass that writes examples. If two documents use
+`Messages` in the same build directory, `projects/Messages/latest/`
+contains the second document's accumulated sources after its full extraction
+finishes successfully. The first document's saved examples have their own
+directories and still carry their original sources.
 
-Two blocks with identical text can therefore require different checks.
-Consider four successive blocks of one project: a library declaration,
-a client that uses it, a changed library declaration, and the same client
-text again. The digests of the two client blocks' own text match, but the client must
-be checked once with each library version. Giving both clients
+For example, save the following content as `message_versions.rst`. Its first
+block declares the `Message` package, and its second block uses that package.
+Both blocks belong to project `Messages`. The declaration uses
+[compile_button](#code-block-declarations) to request compilation without
+execution. The client uses `run_button` to request a build and a run:
+
+```rst
+Two versions of a message
+=========================
+
+.. code:: ada compile_button project=Messages
+
+    package Message is
+       Text : constant String := "First";
+    end Message;
+
+The first client uses the first declaration.
+
+.. code:: ada run_button project=Messages
+
+    with Ada.Text_IO;
+    with Message;
+
+    procedure Print_Message is
+    begin
+       Ada.Text_IO.Put_Line (Message.Text);
+    end Print_Message;
+
+The client prints the text from the preceding declaration.
+```
+
+From the document's directory, extract and check these two blocks:
+
+```sh
+extract-code --build-dir test_output message_versions.rst
+check-code --build-dir test_output
+```
+
+Extraction collects the sources in this order. The buttons tell `check-code`
+which actions to perform for each block:
+
+| Block | Files introduced by this block | Files available to this example | Requested action |
+| --- | --- | --- | --- |
+| Package declaration | `message.ads` | `message.ads` | Compile the package. |
+| Client program | `print_message.adb` | `message.ads` and `print_message.adb` | Build and run the client. |
+
+The package block needs no main program. Its generated `main.gpr` therefore
+has no `for Main use` attribute. The client's project file selects a main
+program because the client requests execution.
+
+For a runnable block without an explicit `main=` option, extraction selects
+the last file introduced by that block as its main program. This client
+introduces only `print_message.adb`, so it is selected automatically.
+
+The client's extracted directory also receives the earlier `message.ads`.
+The build can therefore resolve `with Message;`, and the client's `run.log`
+contains:
+
+```text
+First
+```
+
+Both blocks must be in the same document and project for this accumulation
+to apply. Putting the client in another document, or assigning it to another
+project, starts a separate collection that does not inherit `message.ads`.
+
+#### Repeating a client after changing the package
+
+Identical client text can depend on different versions of a package.
+Extend the example to four successive blocks: the package declaration, its
+client, a changed package declaration, and the same client text again. Both
+`text_hash` and `text_hash_short` match for the clients, but each client must
+be checked with the package version that precedes it. Giving both clients
 one extracted directory would lose one of those source combinations.
 
-An occurrence means one block at its original parsed position in a source
-document. For each occurrence it emits, the extractor writes a separate
-directory holding the sources accumulated through that point: its source
-snapshot. The [identities.source_path() function](src/rst_code_example_pipeline/identities.py)
-converts the source filename to an absolute path and resolves symbolic links.
-Extraction, selection, and lookup use this normalized path when comparing
-source documents. The
-[identities.occurrence_id() function](src/rst_code_example_pipeline/identities.py)
-calculates `occurrence_id` from the normalized source filename, project,
-and the position assigned before active-block selection. Full and targeted
-extraction of the same input therefore agree on that identity. Inserting
-an earlier parsed block can change the position and therefore the identity.
+**Diagram focus:** Write a separate snapshot for each client context.
 
-The [identities.source_snapshot() function](src/rst_code_example_pipeline/identities.py)
-reads the source files and maps each distinct filename to a digest of its
-bytes. The extractor saves that mapping as `CodeBlock.effective_sources`.
-It describes every source file available to the occurrence, while
-`CodeBlock.source_files` names only the files introduced by that block.
-The [checking input fingerprint](#identifying-the-inputs-to-a-check) includes
-these recorded source digests and the actual extracted file contents, but
-excludes `occurrence_id`: source location alone does not change a check.
+```mermaid
+flowchart LR
+    select("Select documents") --> parse("Parse blocks")
+    parse --> sources("Split or reuse")
+    sources --> snapshot("Write snapshots")
+    snapshot --> inventory("Save inventory")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,parse,sources,inventory context
+    class snapshot code
+```
 
-A directory can retain the original `text_hash_short` name. Other
-occurrences with that text use names with an occurrence suffix. Callers
-should use the emitted record paths or the [lookup function](#finding-a-record-for-a-source-location),
-rather than constructing paths from the block text.
+Append the following content to the same `message_versions.rst` document,
+after its final prose paragraph. The new declaration supplies another
+`message.ads` and requests compilation again. The repeated client still
+belongs to project `Messages`:
 
-[analyze_file()](src/rst_code_example_pipeline/extract_projects.py) compares
-a retained directory's recorded source digests with the new snapshot and
-reads its actual source files. If sources changed, are missing, or no longer
-match their recorded contents, the function replaces that directory's sources
-and discards the old checking data. When the existing directory belongs to
-this occurrence, is not a symbolic link, and its recorded and actual sources
-match with no unexpected source files, the function retains its saved
-checking results.
-It still writes the current block information and required generated project
-files; the checking cache independently decides whether a result is reusable.
+```rst
+.. code:: ada compile_button project=Messages
 
-If a block fails during this call, `analyze_file()` attempts to discard its
-source changes and removes any partially written occurrence directory. It
-also removes saved directories whose block information matches the failed
-block's normalized source path, project, and occurrence ID. For an older
-record without an occurrence ID, the saved source path and project must
-match, together with the exact line range. The failed occurrence is omitted
-from the selection. After successful recovery, later blocks use the last
-successfully accumulated sources. Previously completed occurrences remain
-saved. Source recovery or temporary-directory cleanup can fail and leave
-partially changed sources; errors reading or removing saved output can also
-stop processing. The [recovery explanation](#handling-extraction-failures)
-distinguishes the source restoration and output removal steps.
+    package Message is
+       Text : constant String := "Second";
+    end Message;
 
-During full extraction, the function first removes obsolete occurrence
-directories in the projects processed by this call, using the saved source
-path and project to identify this document's output. It then uses the
-[persistent inventory](#updating-one-source-and-cleaning-older-output) to
-reconcile earlier output for the document, including projects no longer
-present. Targeted extraction collects sources from preceding blocks for
-the selected block and leaves other stored occurrences in place. If one of
-those preceding blocks fails, the function still removes its saved
-occurrence directories under the matching rules above.
+The client text is repeated without changes.
 
-An older directory has only `text_hash_short` as its name, and its saved record
-has no `occurrence_id`. The extractor can use it for the current occurrence
-when its normalized saved source path and project match. If several blocks
-in the current project share that short digest, the saved `line_start` and
-`line_end` must also match the current block. If only one block has that
-digest, its source lines may have moved. When the extractor uses an older
-directory, it writes the current block information, including the occurrence
-ID and source snapshot, and replaces its source files as needed.
+.. code:: ada run_button project=Messages
+
+    with Ada.Text_IO;
+    with Message;
+
+    procedure Print_Message is
+    begin
+       Ada.Text_IO.Put_Line (Message.Text);
+    end Print_Message;
+
+Each client must use the declaration that precedes it.
+```
+
+From the document's directory, extract the updated document into the same
+build directory and check all four blocks:
+
+```sh
+extract-code --build-dir test_output message_versions.rst
+check-code --build-dir test_output
+```
+
+The first client's `run.log` contains `First`, and the second client's
+`run.log` contains `Second`. Both client directories contain a file named
+`print_message.adb` with identical contents. Their copies of `message.ads`
+differ. All four blocks have their own directories, named by
+`accumulated_text_hash_short`, under the same
+`test_output/projects/Messages/` project root. The following tree lists the
+client files and abbreviates the contents of `latest` and the two
+package-declaration directories with `...`:
+
+```text
+test_output/projects/Messages/
+|-- latest/...
+|-- 4f1933d7b96ca89439723e97e9bd9bd3/...
+|-- ce061aa62ba892cd0d1c77d58f09c307/
+|   |-- message.ads
+|   |-- print_message.adb
+|   |-- main.gpr
+|   |-- main.adc
+|   |-- block_info.json
+|   |-- block_checks.json
+|   |-- build.log
+|   `-- run.log
+|-- 624788d172409344496bf89277a60f63/...
+`-- 2b15bdec61fb4a59827edeac72c29312/
+    |-- message.ads
+    |-- print_message.adb
+    |-- main.gpr
+    |-- main.adc
+    |-- block_info.json
+    |-- block_checks.json
+    |-- build.log
+    `-- run.log
+```
+
+The third block's directory (`624788d172409344496bf89277a60f63`) contains
+the new `message.ads` and the earlier `print_message.adb`. Extraction
+processes the blocks in document order and keeps the latest version of
+every file introduced so far in `Messages`, regardless of Ada dependencies.
+
+Each client directory uses its block's saved `accumulated_text_hash_short`
+value.
+The first client's `accumulated_text_hash_short` is
+`ce061aa62ba892cd0d1c77d58f09c307`;
+the second client's is `2b15bdec61fb4a59827edeac72c29312`.
+These values cover the complete files and
+settings shown here, including the configured version selections; changing
+those inputs can change the values.
+
+In the first client's `message.ads`, the package is:
+
+```ada
+package Message is
+   Text : constant String := "First";
+end Message;
+```
+
+In the second client's copy, it is:
+
+```ada
+package Message is
+   Text : constant String := "Second";
+end Message;
+```
+
+The client source remains the same in both directories. Each `main.gpr`
+selects `print_message.adb`; each `block_checks.json` describes that
+example's [checking outcome](#saved-results). The following array compares
+excerpts from the two clients' `block_info.json` files, in document order.
+The four block hashes are shown in full. The file-digest labels stand for
+hashes stored in `effective_sources` for the individual source files:
+
+```json
+[
+    {
+        "text_hash": "ed837604a54aca3c20d3cac003b961e3af665f69f55c5720103f3d463637ca2e83ee545a68dce69bb55f6a43eb66c0d76153b88675fd440ead3439d1c6ff91f4",
+        "text_hash_short": "53e7cab7811891cb4a03937b98779db0",
+        "accumulated_text_hash": "bedce41a846fc3d25c08165332b9d809eb6f64087c818b03f35238999ff48c9ca5af06a75df86e869a013b461916ab6302c87a5f0442049c1e19e021c84d64d0",
+        "accumulated_text_hash_short": "ce061aa62ba892cd0d1c77d58f09c307",
+        "source_files": ["print_message.adb"],
+        "effective_sources": {
+            "message.ads": "<First declaration digest>",
+            "print_message.adb": "<shared client digest>"
+        }
+    },
+    {
+        "text_hash": "ed837604a54aca3c20d3cac003b961e3af665f69f55c5720103f3d463637ca2e83ee545a68dce69bb55f6a43eb66c0d76153b88675fd440ead3439d1c6ff91f4",
+        "text_hash_short": "53e7cab7811891cb4a03937b98779db0",
+        "accumulated_text_hash": "7cb26f8c41cf7e08d2280aa750a6295a1b9b96cae7338c2299b46b692f0a6d4b36f713b0d7c698a529a557f2a588c36a1990a873e915ea04d39e4cc99c7d4ca0",
+        "accumulated_text_hash_short": "2b15bdec61fb4a59827edeac72c29312",
+        "source_files": ["print_message.adb"],
+        "effective_sources": {
+            "message.ads": "<Second declaration digest>",
+            "print_message.adb": "<shared client digest>"
+        }
+    }
+]
+```
+
+> **Note:** The [checking fingerprint](#identifying-the-inputs-to-a-check)
+> includes the contents of `message.ads` as well as the client's own code.
+> These two examples therefore have different checking fingerprints as well as
+> different `accumulated_text_hash_short` values. A saved checking result for
+> one package version cannot be reused for the other.
+
+In the JSON array above, both `text_hash_short` entries contain
+`53e7cab7811891cb4a03937b98779db0`, and both `text_hash` entries also match:
+the displayed client bodies are identical. The `accumulated_text_hash`
+entries differ because the complete examples contain different declarations.
+The `accumulated_text_hash_short` entries also differ:
+`ce061aa62ba892cd0d1c77d58f09c307` identifies the first complete example and
+`2b15bdec61fb4a59827edeac72c29312` identifies the second. Both
+`print_message.adb` entries show the same digest label because the client
+source files have the same contents. The `message.ads` entries show different
+digests because the clients use different package versions.
+
+Both clients use the same `print_message.adb`. They print different
+greetings because they use different copies of `message.ads`. The
+following diagram shows the output of checking both clients.
+
+```mermaid
+flowchart TB
+    first["message.ads: Text is First"] --> snapshot1["First client snapshot"]
+    client["Identical print_message.adb text"] --> snapshot1
+    second["message.ads: Text is Second"]
+    second --> snapshot2["Second client snapshot"]
+    client --> snapshot2
+    snapshot1 --> checking1("check_block()")
+    snapshot2 --> checking2("check_block()")
+    checking1 --> output1["run.log contains First"]
+    checking2 --> output2["run.log contains Second"]
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a
+    class first,client,second,snapshot1,snapshot2,output1,output2 data
+    class checking1,checking2 code
+```
+
+To share the extracted examples, you can package the `test_output/` directory
+in an archive file, such as a ZIP or tar file. Including both client
+directories in that archive preserves each program together with the version
+of `message.ads` it uses. Showing each example's saved
+`accumulated_text_hash_short` value beside its code in the documentation lets
+readers find the matching directory under `projects/Messages/`.
+
+After unpacking on another machine, readers can inspect the saved files
+at those same relative paths. For
+[lookup by source location](#finding-a-record-for-a-source-location),
+supply the source path saved in `block_info.json`. An absolute path in
+that record still names the original location. To check the unpacked
+examples, point `check-code --build-dir` at the unpacked build directory
+and configure the required tools on that machine. Checking reads the
+extracted sources and can decide anew whether a saved result is reusable.
+It does not need to reopen the original ReST document.
 
 ### Handling extraction failures
 
@@ -971,7 +1221,7 @@ preceding tree existed, recovery removes the new tree instead. This helper
 restores only `latest`, not an older occurrence directory. Its caller
 separately removes partial output and uses [_remove_occurrence()](src/rst_code_example_pipeline/extract_projects.py)
 to remove saved directories under the [source, project, and occurrence
-matching rules](#keeping-the-sources-for-each-occurrence). A directory rejected
+matching rules](#keeping-the-sources-for-each-example). A directory rejected
 because its saved occurrence ID belongs to another block is preserved,
 including during full extraction's cleanup.
 
@@ -1019,7 +1269,7 @@ to inspect current source entries. The commands export `inventory.json` and
 files do not override an existing catalog.
 
 The exported inventory JSON keeps format version 1: its top-level `schema`
-is `1`, and its `sources` mapping uses [normalized absolute source paths](#keeping-the-sources-for-each-occurrence)
+is `1`, and its `sources` mapping uses [normalized absolute source paths](#keeping-the-sources-for-each-example)
 as keys. Each source entry describes the input bytes, whether extraction
 covered the whole document successfully, and the records currently saved
 for it. The JSON `null` value becomes `None` when loaded by Python:
