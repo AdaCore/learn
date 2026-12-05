@@ -2203,54 +2203,378 @@ records are cleared.
 
 ### Tracking sources across extractions
 
-A selection describes one command's intended records. The
-[catalog.Catalog class](src/rst_code_example_pipeline/catalog.py) stores
-which document produced each current record and the full saved checking
-results in `.rst_pipeline/catalog.sqlite3` below the build root. It uses
-[SQLite](https://www.sqlite.org/about.html), an embedded database stored in
-a file. Once that catalog exists, pipeline operations read its state rather
-than importing older JSON contents.
+The [extracted files](#extracted-files) describe individual examples. A later
+extraction also needs to know which documents were processed and which output
+came from each document. The
+[inventory](src/rst_code_example_pipeline/inventory.py) keeps that information
+across runs. For each source document, it keeps a record of the document's
+[content digest](#information-recorded-for-each-document), the examples
+extracted from it, and whether extraction covered the whole document
+successfully. It also remembers earlier output that may need removal.
 
-[inventory.Inventory](src/rst_code_example_pipeline/inventory.py) provides
-mutable source snapshots for extraction and selections. Loading an object
-reads detached entries from the catalog; edits become persistent only when
-a method saves them. It also reads older inventory JSON when no catalog
-exists. The [README](README.md#json-file-and-build-directory) shows how
-to inspect current source entries. The commands export `inventory.json` and
-`block_checks.json` so existing consumers can continue reading JSON; those
-files do not override an existing catalog.
+**Diagram focus:** Keep the document inventory and reconcile earlier output.
 
-The exported inventory JSON keeps format version 1: its top-level `schema`
-is `1`, and its `sources` mapping uses [normalized absolute source paths](#keeping-the-sources-for-each-example)
-as keys. Each source entry describes the input bytes, whether extraction
-covered the whole document successfully, and the records currently saved
-for it. The JSON `null` value becomes `None` when loaded by Python:
+```mermaid
+flowchart LR
+    select("Select documents") --> parse("Parse blocks")
+    parse --> sources("Split or reuse")
+    sources --> snapshot("Write snapshots")
+    snapshot --> inventory("Save inventory")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,parse,sources,snapshot context
+    class inventory code
+```
+
+For example, create a document named `greetings.rst` with two independent
+projects, `Greeting_Hello` and `Goodbye`. Each uses a
+[run_button declaration](#code-block-declarations) to request building and
+running its program:
+
+```rst
+Greeting examples
+=================
+
+.. code:: ada run_button project=Greeting_Hello main=hello.adb
+
+    with Ada.Text_IO;
+
+    procedure Hello is
+    begin
+       Ada.Text_IO.Put_Line ("Hello");
+    end Hello;
+
+.. code:: ada run_button project=Goodbye main=goodbye.adb
+
+    with Ada.Text_IO;
+
+    procedure Goodbye is
+    begin
+       Ada.Text_IO.Put_Line ("Goodbye");
+    end Goodbye;
+```
+
+From the directory containing `greetings.rst`, extract both examples into
+the same [build directory](#extracted-files):
+
+```sh
+extract-code --build-dir test_output greetings.rst
+```
+
+Extraction writes the examples below `test_output/projects/Greeting_Hello/` and
+`test_output/projects/Goodbye/`. The inventory keeps a record of `greetings.rst`
+as the source of both examples. The distinct project name lets this `Hello`
+program coexist with the one from `first_steps.rst`. See [Rejecting duplicate
+examples and hash collisions](#rejecting-duplicate-examples-and-hash-collisions)
+for examples that use the same project and directory.
+
+Now remove the `Greeting_Hello` project from the document, leaving this content:
+
+```rst
+Greeting examples
+=================
+
+.. code:: ada run_button project=Goodbye main=goodbye.adb
+
+    with Ada.Text_IO;
+
+    procedure Goodbye is
+    begin
+       Ada.Text_IO.Put_Line ("Goodbye");
+    end Goodbye;
+```
+
+Extract the whole document again into the existing build directory:
+
+```sh
+extract-code --build-dir test_output greetings.rst
+```
+
+The inventory now keeps a record of only the `Goodbye` example for
+`greetings.rst`. Looking only at project names still present in the document
+would not find the older `Greeting_Hello` output. The inventory remembers which
+output came from `greetings.rst`, so the extractor can identify and remove the
+obsolete `Greeting_Hello` example directory while keeping the current `Goodbye`
+example. It checks the saved block information before removing a directory,
+preserving output that now belongs to another document or example. The [cleanup
+rules](#updating-one-source-and-cleaning-older-output) explain those comparisons
+and what happens if cleanup fails.
+
+Completeness matters even when extraction produces no examples. For example,
+create `chapter_notes.rst` with only ordinary prose:
+
+```rst
+Notes for the reader
+====================
+
+This chapter introduces the subject in words.
+Its runnable examples will be added later.
+```
+
+From the directory containing that document, run a full extraction:
+
+```sh
+extract-code --build-dir test_output chapter_notes.rst
+```
+
+The command succeeds without producing an example directory for this
+document. The tree shows the state files it uses. The `Goodbye` example
+from the preceding walkthrough can still be present under `projects/`.
+
+```text
+test_output/
+`-- .rst_pipeline/
+    |-- extract.lock
+    |-- catalog.sqlite3
+    `-- inventory.json
+```
+
+The inventory entry for `chapter_notes.rst` keeps the document's content
+digest, sets `complete` to `True`, and lists no examples. The catalog
+includes this entry when it writes `inventory.json`. You can inspect
+the completeness flag and count the records through the
+[Catalog API](src/rst_code_example_pipeline/catalog.py).
+
+```sh
+python3 - <<'PYTHON'
+from pathlib import Path
+from rst_code_example_pipeline.catalog import Catalog
+
+sources, _ = Catalog("test_output").sources()
+entry = sources[str(Path("chapter_notes.rst").resolve())]
+print("complete:", entry["complete"])
+print("example records:", len(entry["records"]))
+PYTHON
+```
+
+The output is:
+
+```text
+complete: True
+example records: 0
+```
+
+Before this first extraction, the new build directory has no entry for
+`chapter_notes.rst`. Finding no extracted examples at that point does not
+tell the pipeline whether the document has no supported code blocks or has
+simply never been processed. After the command succeeds, the complete entry
+establishes that extraction processed the whole saved version of the document
+and found no supported code blocks.
+
+An incomplete entry gives different information. The
+[failed-block example](#handling-extraction-failures) saves two records.
+The first is the package declaration. The second is the client saved for
+diagnostic checks. The middle block failed, so the inventory entry has
+`complete` set to `False`. A targeted
+run also leaves an incomplete entry: successfully extracting a selected block
+does not establish that the whole document was extracted.
+
+[Incremental extraction](#selecting-documents-for-incremental-extraction)
+uses these distinctions when deciding which documents need processing:
+
+| Saved state for a document | What is known | What an incremental run does |
+| --- | --- | --- |
+| Complete entry with no example records | The entire saved document was processed successfully and had no supported code blocks. | It can retain this entry when the document bytes and extraction inputs still match. |
+| No entry | There is no saved baseline for the document. | It processes the whole document to establish a baseline. |
+| Incomplete entry | A successful full extraction has not been established, even if some valid examples were saved. | It processes the whole document again. |
+
+These decisions apply to present documents discovered within the run's selected
+scope. An explicit change request can also force a refresh of a complete
+entry. Completeness describes extraction; it does not establish that any
+requested compilation, execution, or proof checks passed.
+
+The [Inventory class](src/rst_code_example_pipeline/inventory.py) loads and
+updates these source descriptions for one build directory. Its `sources`
+mapping is an in-memory copy: changing it alone does not save anything.
+Methods such as [replace_source()](src/rst_code_example_pipeline/inventory.py)
+and [save()](src/rst_code_example_pipeline/inventory.py) save updates through
+the Catalog class,
+which manages the database. Inventory also prepares source descriptions for a
+[selection](#selecting-records-for-checking). A selection identifies the records
+intended for checking by one invocation; the inventory retains information
+about all documents tracked in the build directory. Replacing a selection
+does not discard the other documents' inventory entries. To inspect them,
+read the [inventory JSON export](#information-recorded-for-each-document) or
+call [Catalog.sources()](src/rst_code_example_pipeline/catalog.py), which
+returns the source entries and their generation numbers.
+
+#### Information recorded for each document
+
+A document's inventory entry connects its original contents with the
+examples extracted from it. Later runs use this information to recognize
+unchanged input, distinguish complete and incomplete extractions, and find
+earlier output that may need removal.
+
+**Diagram focus:** Describe the document and its completed extraction output.
+
+```mermaid
+flowchart LR
+    select("Select documents") --> parse("Parse blocks")
+    parse --> sources("Split or reuse")
+    sources --> snapshot("Write snapshots")
+    snapshot --> inventory("Save inventory")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,parse,sources,snapshot context
+    class inventory code
+```
+
+The `sources` mapping uses [normalized absolute source
+paths](#identifying-a-complete-example) as keys. Each entry describes the input
+bytes, whether extraction covered the whole document successfully, and the
+records currently saved for it. The catalog also exports this mapping as JSON in
+`.rst_pipeline/inventory.json`. The top-level `schema` field identifies the
+inventory JSON format and must contain the integer `1`; `sources` contains the
+document entries. This excerpt shows how a source document, one extracted
+example, its block metadata, and its file digests fit together. It uses the
+`simple_decl.rst` example from [extracted files](#extracted-files):
+
+```json
+{
+    "schema": 1,
+    "sources": {
+        "/work/examples/simple_decl.rst": {
+            "source_hash": "<document byte digest>",
+            "complete": true,
+            "records": {
+                "projects/Greeting_Demo/627e9167b788d0aec02e1ec5fdd6eec2/block_info.json": {
+                    "block": {
+                        "rst_file": "/work/examples/simple_decl.rst",
+                        "project": "Greeting_Demo",
+                        "main_file": "show_greeting.adb",
+                        "source_files": ["greeting.ads", "show_greeting.adb"],
+                        "project_filename": "main.gpr",
+                        "project_main_file": "show_greeting.adb",
+                        "accumulated_text_hash": "87a66df135ef12e2afddcb37d181f2fdba3e8644f6201c041df4be659c474be7f9382e73219d1e7037f7c7b82c47084c8ec2c43716f9971a3abf80baf69a737a",
+                        "accumulated_text_hash_short": "627e9167b788d0aec02e1ec5fdd6eec2",
+                        "effective_sources": {
+                            "greeting.ads": "<greeting source digest>",
+                            "show_greeting.adb": "<client source digest>"
+                        }
+                    },
+                    "metadata_hash": "<block_info.json byte digest>",
+                    "text_hash": "<block text digest>",
+                    "files": {
+                        "greeting.ads": "<greeting source digest>",
+                        "show_greeting.adb": "<client source digest>",
+                        "main.gpr": "<generated project digest>",
+                        "main.adc": "<generated pragma digest>"
+                    },
+                    "fingerprint": "<extraction record fingerprint>",
+                    "check": null
+                }
+            },
+            "projects": {
+                "Greeting_Demo": "<project fingerprint>"
+            }
+        }
+    }
+}
+```
+
+Read the JSON object above from the outside in. The absolute source path selects
+the document. The relative `block_info.json` path selects one example within the
+build directory. Its `block` contains the example's description, while `files`
+contains digests of both sources and generated project files. The newly
+extracted record has no saved checking summary, so `check` is `null`.
+
+This is an excerpt: `block` has the same additional fields as a full CodeBlock,
+and the source entry's `extraction` mapping is omitted. The digest labels are
+illustrative. A successful full entry needs no `retained_records` cleanup
+mapping. The JSON `null` value becomes `None` when loaded by Python. The
+following table explains the source-entry fields:
 
 | Field | Meaning |
 | --- | --- |
-| `sha256` | A digest of the original document bytes, before UTF-8 decoding and newline normalization. It can be `null` in stored JSON for an incomplete entry when that identity is unknown. |
+| `source_hash` | The hash of the original document bytes, before UTF-8 decoding and newline normalization. It can be `null` in stored JSON for an incomplete entry when that hash is unknown. |
 | `complete` | `True` only for a successful full extraction. Successful full extraction of a document without supported code blocks produces a complete entry with no records. Targeted extraction, handled block failures, and invalidation produce incomplete entries. |
-| `records` | Relative `block_info.json` paths mapped to the saved information for each occurrence. |
-| `projects` | Project names mapped to digests calculated from the identities and fingerprints of their current occurrences. |
-| `retained_records` | An optional mapping that remembers which source produced earlier output so a later full update can clean it up. These rows are separate from current records. |
-| `extraction` | Optional information identifying the extractor implementation, toolchain configuration, and Python interpreter used for this source. It supports incremental retention even when no block was emitted. |
+| `records` | Relative `block_info.json` paths mapped to the saved information for each example. |
+| `projects` | Project names mapped to digests calculated from the paths and record fingerprints of their current examples. |
+| `retained_records` | An optional mapping that remembers which source produced earlier output for later cleanup. These rows are separate from current records and do not make those examples current for checking. |
+| `extraction` | Optional information identifying the extractor implementation, toolchain configuration, and Python interpreter used for this source. A later run uses it to decide whether to reuse the saved entry, even for a document with no examples. |
 
-Each current record contains a copy of the [block description](#code-block-declarations),
-the saved metadata file's byte digest as `metadata_sha256`, the parsed block
-text's UTF-8 digest as `text_sha256`, and a `files` mapping of source and
-generated-project filenames to byte digests. Its `fingerprint`, calculated
-by [record_fingerprint()](src/rst_code_example_pipeline/inventory.py),
-combines the declarations and file digests. It excludes location, active
-state, occurrence ID, public text-hash fields, and derived extraction
-provenance. An optional `check` describes a [saved checking outcome](#recording-checking-outcomes).
+Each current record contains a copy of the
+[block description](#code-block-declarations). Its `metadata_hash` comes from
+the metadata file's bytes, and its `files` mapping associates each source
+and generated-project filename with a hash of that file's bytes. Inventory
+calculates `record["text_hash"]` from the UTF-8 bytes of
+`record["block"]["text"]`. The validator repeats that calculation and
+compares it with `record["text_hash"]`. The separate
+`record["block"]["text_hash"]` is the hash field saved with the CodeBlock.
 
-These identities answer different questions. The original-byte digest
-recognizes an unchanged input document, while a record fingerprint
-recognizes unchanged declarations and extracted files. Neither includes
-the current checking tool versions, required phases, or logs. Only the
-[checking cache](#reusing-a-saved-result) decides whether a check can be
-reused. Retaining an inventory entry does not independently establish that
-its physical source files remain unchanged.
+[record_fingerprint()](src/rst_code_example_pipeline/inventory.py) calculates
+the record's `fingerprint` from its declarations and file digests. It omits
+the saved block's own location, active state, the four derived hash fields,
+and splitting information. For example, adding a line of prose before an
+ordinary example's directive changes its line bounds and `metadata_hash`.
+If the declarations and files stay the same, `fingerprint` stays the same.
+For a diagnostic copy, `accumulation_failures` also enters the fingerprint.
+The catalog uses this fingerprint when
+[deciding whether to retain a
+result](#updating-one-source-and-cleaning-older-output). The optional `check`
+field summarizes the [saved checking
+outcome](#recording-checking-outcomes).
+
+Several fields describe the same example at different stages. The
+document's `source_hash` tells incremental extraction whether the input
+document's bytes changed. The other fields answer more specific questions.
+
+| Field | Decision it supports |
+| --- | --- |
+| [`accumulated_text_hash_short` and `accumulated_text_hash`](#identifying-a-complete-example) | Find the complete example's directory within its project and verify its saved files and settings. |
+| [`key` inside `extraction`](#calculating-the-cache-key) | Find the splitting cache entry for this block's own source contents. |
+| Inventory record's `fingerprint` | Decide whether the catalog can keep a result associated with the same example path after extraction. |
+| [Checking result's `fingerprint`](#identifying-the-inputs-to-a-check) | Compare the files, settings, and tools for the current check against those of a saved result. Reuse also requires the recorded phases and logs. |
+
+For the first client in `message_versions.rst`, editing the earlier
+package declaration changes the complete example's files and directory.
+The client's splitting key can stay the same because its own text and
+splitting inputs stayed the same. With the extracted files left in place,
+changing only the compiler used for checking can leave the inventory
+record's fingerprint unchanged while changing the checking fingerprint.
+
+#### Validating earlier extraction output
+
+During [incremental selection](#selecting-documents-for-incremental-extraction),
+the extractor checks whether a saved entry still describes the current
+document and the files already extracted from it. Both the implementation
+and the settings can affect that decision.
+
+[extraction_cache.source_provenance()](
+src/rst_code_example_pipeline/extraction_cache.py) identifies the extraction
+implementation and toolchain configuration plus the interpreter's [cache
+tag](https://docs.python.org/3/library/sys.html#sys.implementation). The
+extractor saves that mapping as the document entry's `extraction` field,
+even after a successful full extraction of a prose-only document. The
+`extraction` field on a block instead describes that block's splitting
+inputs and cache key. The selection file omits the document-level field.
+If that field is missing or differs from the current implementation and
+settings, the command selects the document for extraction again.
+
+For a candidate not forced or named by a change hint,
+[incremental._current()](src/rst_code_example_pipeline/incremental.py)
+requires a complete source entry, matching source-level extraction
+information, and matching original source bytes. It then compares every
+record's metadata bytes and recorded file digests with the files now
+present. An additional source or generated-project file with a recognized
+suffix also requires a refresh. The method reconstructs saved block
+objects without parsing the original document and compares each block's
+current splitting inputs with its saved provenance.
+
+For compiler-based splitting, validation uses [toolchain_setup.environment()](
+src/rst_code_example_pipeline/toolchain_setup.py) to prepare temporary command
+links and probe `gnatchop`. The context removes those links afterward. Probe
+results are shared for blocks requesting the same GNAT selection within this
+invocation. Manual splitting needs no compiler probe. If the command catches an
+error while validating one document's saved entry, it selects that document for
+extraction. Errors loading the inventory, validating scope or Git input, or
+obtaining common extractor information can abort document selection. At this
+stage the command may create temporary tool links. Inventory, example, and
+checking selection writes occur later.
 
 ### Finding a record for a source location
 
