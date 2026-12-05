@@ -17,17 +17,15 @@ class CodeBlockInfo():
     """Retrieve a displayed example's saved command output and block information.
 
     The [WidgetCodeDirective renderer](widget_extension.py) supplies the
-    project's name, source document, source position, and the full [SHA-512
-    digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha512) of
+    project's name, source document, source position, and `text_hash` of
     the current directive body.
     [find_block_directory()](../python/rst_code_example_pipeline/src/rst_code_example_pipeline/identities.py)
     must find exactly one saved record matching the supplied values before this
-    object reads any output. With text_hash, lookup requires the saved
-    block's text field to contain a string. It encodes that string as UTF-8 and
-    recomputes the digest. Lookup also verifies the saved complete input files
-    against accumulated_text_hash, their SHA-512 digest. Omitting text_hash retains the
-    lookup without comparing the current body. Neither form establishes that
-    preceding sources, tools, or checking results are up to date.
+    object reads any output. Lookup verifies the complete saved inputs
+    against `accumulated_text_hash`. When given `text_hash`, it also requires
+    the saved `text` field to contain a string and compares the hash of its
+    UTF-8 bytes with the supplied value. The renderer should use files from
+    the current extraction and checking run.
 
     The SRC_TEST_DIR environment variable supplies the extracted build root and
     is captured during construction. Without it,
@@ -54,18 +52,15 @@ class CodeBlockInfo():
                 paths are resolved by lookup from the current working directory.
             line_number (int): Zero-based line index in the original source
                 document. A match requires line_start <= line_number < line_end.
-            accumulated_text_hash_short (str, optional): Known public MD5 reference or None
-                to locate metadata by source position and current body. The
-                renderer supplies None because extraction calculates the MD5
-                from all accumulated files and generated configuration.
-            text_hash (str, optional): Full lowercase hexadecimal
-                [SHA-512 digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha512)
-                of the current UTF-8 directive body, including its trailing newline.
-                When this digest is provided, lookup requires the saved block's text
-                field to contain a string. It encodes that string as UTF-8 and computes
-                its digest for comparison.
-                None omits the body comparison. The public reference is read
-                from the matching metadata, without recalculating it here.
+            accumulated_text_hash_short (str, optional): Known public
+                reference, or None to locate metadata by source position
+                and any supplied text hash. The renderer supplies None and
+                reads the reference from the matching metadata. Extraction
+                calculates it from the complete example.
+            text_hash (str, optional): Lowercase hexadecimal hash of the
+                current UTF-8 directive body, including its trailing newline,
+                using the pipeline's `CodeBlock.text_hash` convention.
+                None omits the body comparison.
         """
         self.__project_name: str = project_name
         self.__filename: str = filename
@@ -85,8 +80,8 @@ class CodeBlockInfo():
     def __get_code_block_dir(self) -> str | None:
         """Return the unique matching extracted directory as a string, or None.
 
-        Delegates source, project, line-range, public-hash, and optional
-        current-text matching to
+        Delegates source, project, line-range, public reference, and optional
+        `text_hash` matching to
         [find_block_directory()](../python/rst_code_example_pipeline/src/rst_code_example_pipeline/identities.py).
         If no readable record matches, or more than one matches, this method
         returns None.
@@ -109,16 +104,15 @@ class CodeBlockInfo():
 
             Without SRC_TEST_DIR, the method returns an empty dictionary. If
             lookup finds no unique record, including when no record matches the
-            supplied body digest, it returns only {'_metadata': None} and reads
+            supplied `text_hash`, it returns only {'_metadata': None} and reads
             no logs.
 
         Note:
             File-reading and JSON-decoding errors after a match propagate. Lookup
-            validates the saved input files against their accumulated SHA-512
-            and can compare the current body. It does not compare those files
-            with the current document's preceding declarations, current tools,
-            or saved phase statuses. Refresh extraction and checking before
-            building documentation after an edit.
+            validates the saved input files against `accumulated_text_hash`
+            and can compare the current body's `text_hash`. Refresh
+            extraction and checking before building documentation after
+            changes to preceding declarations or tool settings.
         """
         info : Dict[str, Any] = {}
 
