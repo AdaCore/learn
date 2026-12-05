@@ -40,9 +40,7 @@ _T = TypeVar("_T")
 
 
 def digest(data: bytes) -> str:
-    """Return the [SHA-512](https://docs.python.org/3/library/hashlib.html#hashlib.sha512)
-    digest of the supplied bytes as 128 lowercase hexadecimal characters.
-    """
+    """Hash the supplied bytes as 128 lowercase hexadecimal characters."""
     return hashlib.sha512(data).hexdigest()
 
 
@@ -57,7 +55,7 @@ def fingerprint(value: Any) -> str:
 
 
 def _is_digest(value: Any) -> bool:
-    """Return whether value contains a full lowercase hexadecimal SHA-512 digest.
+    """Return whether value has the inventory's hash format.
 
     This checks the 128-character form without hashing or comparing data.
     [digest()](inventory.py) computes this form from bytes.
@@ -129,11 +127,10 @@ def _validate_owned_record(source: str, reference: Any, record: Any) -> None:
     and no trailing slash. record must supply a block mapping
     with the matching normalized rst_file, a nonempty project matching the
     path's project directory, integer diagnostic line bounds with end greater
-    than start, a 32-character lowercase hexadecimal MD5 in
-    accumulated_text_hash_short, and its 128-character lowercase hexadecimal
-    SHA-512 counterpart in accumulated_text_hash. Only
-    declared [CodeBlock fields](blocks.py) and the documented record fields
-    are accepted. The local text_hash_short is not an ownership reference.
+    than start, a 32-character lowercase hexadecimal
+    `accumulated_text_hash_short`, and a 128-character lowercase hexadecimal
+    `accumulated_text_hash`. Only declared [CodeBlock fields](blocks.py) and
+    the documented record fields are accepted.
 
     Invalid fields raise ValueError. This function reads no saved metadata or
     output files and checks neither text nor checking summaries. Errors while
@@ -171,12 +168,12 @@ def _ownership_records(records: dict[str, Any]) -> dict[str, Any]:
     """Copy only the fields needed to recognize earlier output during cleanup.
 
     records maps saved block-info paths to rows with a block mapping. The
-    returned rows retain rst_file, project, both accumulated digests, and the
-    diagnostic line bounds, using None for missing block fields. The MD5 names
-    the path; the SHA-512 is compared when verifying its recorded ownership.
-    The rows contain no text, per-file digests, extraction provenance, or checking
-    summary. The function neither validates these values nor reads files;
-    malformed input can raise errors.
+    returned rows retain rst_file, project, both accumulated hash fields,
+    and the diagnostic line bounds, using None for missing block fields.
+    `accumulated_text_hash_short` supplies the public directory name.
+    Cleanup compares both accumulated values when it verifies ownership.
+    This function copies the fields as supplied. Malformed input can raise
+    errors.
     """
     return {reference: {"block": {name: record["block"].get(name)
                                  for name in ("rst_file", "project", "line_start",
@@ -541,13 +538,12 @@ class Inventory:
         Returns:
             dict: A record mapping with a nested block mapping containing the
             copied [CodeBlock fields](blocks.py), including normalized rst_file.
-            Alongside block, metadata_hash is the full [digest()](inventory.py)
-            of the actual block-info bytes. text_hash is the parsed text's full
-            SHA-512 digest, recomputed
-            from its UTF-8 bytes using the [CodeBlock.text_hash](blocks.py) convention.
-            The other sibling
-            fields are files (filenames mapped to byte digests), fingerprint
-            (the [record fingerprint](inventory.py)), and check (set to None).
+            Alongside block, `metadata_hash` is the [hash](inventory.py) of
+            the actual block-info bytes. `text_hash` is recomputed from the
+            parsed text's UTF-8 bytes using the [CodeBlock.text_hash](blocks.py)
+            convention. The remaining fields are `files`, which maps filenames
+            to hashes, `fingerprint` (the [record fingerprint](inventory.py)),
+            and `check`, which starts as None.
             Existing checking files do not create a summary.
 
         The block's saved source must match source. File digests cover its recorded
@@ -753,24 +749,24 @@ class Inventory:
 
     def _prune_records(self, source: str, old_records: dict[str, Any],
                        records: dict[str, Any]) -> None:
-        """Remove obsolete directories with the recorded source and accumulated digests.
+        """Remove obsolete directories that match recorded source and hashes.
 
         Args:
             source (str): Expected normalized absolute source filename.
             old_records (dict[str, Any]): Earlier current and retained records,
                 mapped by relative block-info path. Their block fields describe
-                the source, project, public MD5, and full accumulated SHA-512.
+                the source, project, `accumulated_text_hash_short`, and
+                `accumulated_text_hash`.
             records (dict[str, Any]): Current record paths to preserve, including
                 resolved aliases of those paths.
 
         For each obsolete path, the helper resolves it inside root and loads the
-        actual metadata. Source, project, and both accumulated digests must match
-        the earlier row. The MD5 identifies its public path; the SHA-512 verifies
-        the recorded complete-example ownership. This does not reread obsolete
-        source files: damaged files can still belong to the earlier output.
+        actual metadata. Source, project, and both accumulated hashes must match
+        the earlier row. The comparison uses the metadata, so damaged source
+        files can still belong to the earlier output.
         Diagnostic line ranges do not participate in this comparison. The
         helper warns and preserves directories whose metadata identifies a
-        different source, project, or accumulated digest. It skips paths whose
+        different source, project, or accumulated hash. It skips paths whose
         directories are already absent. An existing directory with unavailable
         metadata raises ValueError.
 

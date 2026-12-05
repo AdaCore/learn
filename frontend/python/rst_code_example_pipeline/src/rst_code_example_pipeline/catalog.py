@@ -7,9 +7,8 @@ cleanup, and raw overall/per-phase checking results. The pipeline also
 exports JSON for existing consumers; once the database exists, those files
 do not override it. Missing state is left untouched by construction/queries.
 
-Each current record includes metadata_hash, the full
-[SHA-512 digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha512)
-of the exact saved block-information bytes, captured by
+Each current record includes `metadata_hash`, the hash of the exact saved
+block-information bytes, captured by
 [Inventory.record()](inventory.py). Comparing those bytes before publishing a
 result detects metadata edits even when the complete example's code is unchanged.
 

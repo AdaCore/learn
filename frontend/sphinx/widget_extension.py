@@ -248,8 +248,8 @@ class WidgetCodeDirective(Directive):
             if self.options:
                 widget.parseOpts(self.options)
 
-            # Locate the saved example by source position and current body. Its
-            # public MD5 includes accumulated files unavailable to this renderer.
+            # Use text_hash to locate the saved example. Its public reference,
+            # accumulated_text_hash_short, comes from the complete example.
             str_content = ('\n'.join(self.content) + "\n").encode("utf-8")
             text_hash = hashlib.sha512(str_content).hexdigest()
 
