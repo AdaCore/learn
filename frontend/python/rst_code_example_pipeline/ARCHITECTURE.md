@@ -1223,8 +1223,8 @@ writes its files and description there.
 For example, if a client directory lacks `message.ads`, the earlier package
 declaration supplies it during extraction, from its own cache entry or by fresh
 splitting. Combining that file with the client's cached `print_message.adb`
-supplies both sources to the temporary directory. When extraction checks the
-existing directory, it finds the
+supplies both sources to the temporary directory. When extraction [checks the
+existing directory](#updating-previously-extracted-examples), it finds the
 missing file and rebuilds the accepted client directory from the prepared files.
 
 When the extractor can identify this block's splitting inputs, it keeps
@@ -1477,6 +1477,218 @@ these recorded source digests and the actual extracted file contents. It also
 includes tools and checking options that `accumulated_text_hash_short` does
 not describe. A saved `accumulated_text_hash_short` value or source-digest
 mapping alone cannot establish that a checking result remains valid.
+
+#### Rejecting duplicate examples and hash collisions
+
+Two source blocks can attempt to use the same example directory. Saving
+both there could overwrite source files or checking results belonging to
+one of them. Extraction detects duplicate examples and hash collisions
+before accepting the destination, so each directory continues to describe
+one complete example.
+
+**Diagram focus:** Report conflicting examples and preserve an existing
+destination.
+
+```mermaid
+flowchart LR
+    select("Select documents") --> parse("Parse blocks")
+    parse --> sources("Split or reuse")
+    sources --> snapshot("Write snapshots")
+    snapshot --> inventory("Save inventory")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,parse,sources,inventory context
+    class snapshot code
+```
+
+If two current blocks in a project would use the same directory, extraction
+compares their [complete encoded inputs](#identifying-a-complete-example).
+Matching files and settings cause a duplicate error. Different inputs
+with the same `accumulated_text_hash_short` cause a hash-collision error,
+which is extremely unlikely to occur accidentally. The error names the two
+source locations and any conflicting existing destination stays in place.
+
+The following table shows when extraction can reuse an existing directory,
+when it uses separate directories, and when it reports a conflict.
+
+| Situation | Result |
+| --- | --- |
+| Extraction runs again on a block that produces the same files and settings. | Extraction can reuse its existing directory after checking that the saved files match. |
+| Two current blocks in a project produce identical complete inputs. | Extraction reports a duplicate rather than sharing a directory. |
+| Identical client bodies use different accumulated dependencies. | Their complete inputs differ and ordinarily produce different `accumulated_text_hash_short` values and directories. |
+| The same complete inputs occur in different project locations. | Each location can contain its own directory with that `accumulated_text_hash_short` value. |
+| Different complete inputs produce the same `accumulated_text_hash_short` within a project location. | Extraction reports a collision and preserves the existing destination. |
+
+If the catalog already has an entry for the directory, extraction uses it
+to check that the saved example matches the one it has just prepared. To
+detect duplicates within the document, extraction compares the complete
+examples produced by the blocks in that document.
+
+Two documents in the same build directory also cannot claim the same
+example directory. For example, if
+[another ReST file](#tracking-sources-across-extractions) declares the same
+program with the same settings and project, the second extraction reports a
+duplicate and preserves the first document's files.
+
+While one extractor chooses output directories and saves the catalog,
+another extractor using the same build directory must wait for the
+[extraction lock](#handling-extraction-failures).
+
+#### Updating previously extracted examples
+
+Running extraction again in the same build directory must bring previously
+saved examples into agreement with the current document. The document may
+have changed, or extracted files such as `message.ads` may have been edited
+or removed.
+
+Extraction keeps each client together with the package version it uses. It can
+keep an intact example, write a new directory when the complete inputs change,
+or rebuild the saved example when its files differ from the prepared files.
+Rebuilding removes local checking files such as `block_checks.json`,
+`build.log`, and `run.log`. The catalog can still [retain the result for
+matching inputs](#updating-one-source-and-cleaning-older-output), but reuse also
+requires any logs referenced by that result.
+
+**Diagram focus:** Keep intact examples and rebuild those with missing or
+changed files.
+
+```mermaid
+flowchart LR
+    select("Select documents") --> parse("Parse blocks")
+    parse --> sources("Split or reuse")
+    sources --> snapshot("Write snapshots")
+    snapshot --> inventory("Save inventory")
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class select,parse,sources,inventory context
+    class snapshot code
+```
+
+To determine the output for each block,
+[analyze_file()](src/rst_code_example_pipeline/extract_projects.py) prepares
+its complete example from the current document and uses the resulting
+`accumulated_text_hash_short` value as the directory name.
+
+These directory names identify complete inputs. An edit that changes an
+example's sources or requested settings normally changes
+`accumulated_text_hash_short`. Extraction writes the updated example to the
+resulting new directory; [cleanup](#updating-one-source-and-cleaning-older-output) can remove
+the earlier directory once no current example needs it.
+
+When the calculated directory already exists for the same document and
+project, its saved description must agree with the prepared example:
+
+- The saved `accumulated_text_hash` must equal the value calculated for the
+  prepared example.
+- The saved requested settings must match the prepared example's settings.
+- The catalog's `files` mapping, when available, must match the filenames
+  and hashes of the prepared files.
+
+If a comparison fails, the saved description and the prepared example
+disagree even though they claim the same directory name. Extraction
+reports a [hash collision](#rejecting-duplicate-examples-and-hash-collisions)
+and preserves the directory. Accidental collisions between different complete
+inputs are extremely unlikely. An inconsistent saved description can also
+trigger this error.
+
+After accepting an existing directory, extraction checks its saved source
+description and actual source and configuration files. If they match the
+prepared example and there are no unexpected source or project files, it
+keeps the local checking files and logs. Otherwise, rebuilding removes
+those files from the directory. In both cases, it saves the current block
+description in `block_info.json`.
+
+During subsequent checking, the [checking cache](#reusing-a-saved-result)
+validates any retained result against the current checking inputs before
+reusing it.
+
+For example, use the four-block version of `message_versions.rst`, first
+introduced in [Using a declaration from an earlier
+block](#using-a-declaration-from-an-earlier-block) and extended in [Repeating a
+client after changing the
+package](#repeating-a-client-after-changing-the-package). Replace `"First"` with
+`"Updated"` in its first package declaration:
+
+```rst
+.. code:: ada compile_button project=Messages
+
+    package Message is
+       Text : constant String := "Updated";
+    end Message;
+```
+
+Keep the other three blocks as they were and extract the whole document
+again into the same `test_output` directory. The first client (second code
+block) now needs `message.ads` containing `"Updated"`. Its own text has not
+changed, but its
+`accumulated_text_hash_short` changes because the dependency changed.
+Extraction writes the new example under that new value and removes the
+earlier path if no current block in this document and project produces the
+earlier value. After a successful check, the new client's `run.log` contains
+`Updated`. The last client (fourth code block) still receives `"Second"` and
+keeps its existing reference.
+
+An example directory can need repair even when the document still
+produces the same `accumulated_text_hash_short`. Extraction rebuilds the
+directory if a prepared file is missing or different, or if it finds an
+extra `.adb`, `.ads`, `.c`, `.h`, `.gpr`, or `.adc` file. A `run.log`
+or a compiler object file on its own does not trigger a rebuild.
+Rebuilding removes the local result file and logs. A matching result
+can [remain in the catalog](#updating-one-source-and-cleaning-older-output).
+
+| Retained output before extraction | What extraction does |
+| --- | --- |
+| The saved description and actual files match the prepared example. | It keeps the files and checking results, and updates the block description. Checking then decides whether the saved result still applies. |
+| The earlier package declaration changed in the document. | It writes the client and the updated package declaration to a new directory. The old directory becomes a candidate for cleanup if no current block in that document and project needs it. |
+| `message.ads` is missing or was edited in the extracted directory. | It restores the files at the current example path and removes the local result file and logs. |
+| An unrelated `unexpected.adb` was added to the extracted directory. | It rebuilds that directory from the prepared example and removes the local result file and logs. |
+
+The following decision diagram shows how extraction chooses whether to keep
+or replace an example's files before the checking cache evaluates result reuse.
+The orange diamonds represent decisions, and their outgoing arrows are
+labeled with the answers:
+
+```mermaid
+flowchart TB
+    prepared["Complete files and settings from the document"]
+    hashes("Calculate accumulated hashes<br/>and choose the example directory")
+    prepared --> hashes
+    hashes --> exists{"Destination exists?"}
+    exists -->|No| install("Write prepared files")
+    full{"Saved description and digests match the prepared example?"}
+    exists -->|Yes| full
+    full -->|No| conflict("Report conflict and preserve destination")
+    compare{"Actual files match, with no unexpected source or project files?"}
+    full -->|Yes| compare
+    compare -->|Yes| keep("Keep existing files and logs")
+    compare -->|No| rebuild("Replace directory with prepared files")
+    install --> write("Write current block information")
+    keep --> write
+    rebuild --> write
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a
+    class prepared data
+    class hashes,exists,full,conflict,compare,keep,rebuild,install,write code
+```
+
+The diagram covers new destinations and existing directories with readable
+metadata. If a symbolic-link destination leads to metadata for another
+document or project, extraction preserves the link. Extraction also
+preserves the link if the saved description establishes a conflict with
+the prepared inputs. When it accepts the destination for writing,
+extraction removes the link itself and writes a real directory at that
+path. The link's target remains untouched.
+
+If `block_info.json` is missing, extraction checks ownership and the
+expected example against any catalog record for that path. A record for
+another document, or a record that disagrees with the complete prepared
+inputs, protects the directory from replacement. If extraction accepts the
+destination, it reports the missing description and rebuilds the directory
+even if its source files and `main.gpr` are intact.
 
 ### Handling extraction failures
 
