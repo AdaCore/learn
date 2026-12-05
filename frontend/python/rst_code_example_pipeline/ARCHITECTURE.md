@@ -4727,82 +4727,125 @@ string values with that same UTF-8 error handler.
 
 ### Recovering catalog storage and exports
 
-The catalog initializes format version 1 and checks the version and expected
-table columns when opening connections. [Inventory](src/rst_code_example_pipeline/inventory.py)
-validates loaded source entries. [Catalog.records()](src/rst_code_example_pipeline/catalog.py)
-validates retrieved record rows. [Catalog.result()](src/rst_code_example_pipeline/catalog.py)
-and [Catalog.query_results()](src/rst_code_example_pipeline/catalog.py) validate
-raw result fields. A direct [Catalog.sources()](src/rst_code_example_pipeline/catalog.py)
-call decodes stored JSON without validating the source-entry fields. These
-checks do not detect every form of database damage. Missing storage is valid;
-a save can initialize it as needed. Inventory.adopt_legacy() requires at least
-one current legacy record or discovery error before creating a catalog.
-Detected storage or schema errors fail the operation without importing older
-JSON as authority.
+A save can commit valid catalog data and then fail while writing its JSON
+exports, leaving those files missing or outdated. Recovery must first
+establish whether the database can be read and validated. When it is valid,
+the exports can be regenerated from its saved data without extracting or
+checking the examples again.
 
-Local catalog writers share an [advisory flock lock](https://docs.python.org/3/library/fcntl.html#fcntl.flock)
-with a one-second wait budget. SQLite has a separate one-second busy wait.
-During initialization, Catalog selects [DELETE journaling](https://www.sqlite.org/pragma.html#pragma_journal_mode):
-SQLite records original database pages in a rollback journal so it can undo an
-interrupted transaction, then deletes the journal on commit. With
-[FULL synchronization](https://www.sqlite.org/pragma.html#pragma_synchronous),
-SQLite requests that the operating system flush data at critical points before
-completing the transaction. These requests depend on the operating system and
-storage; they do not extend the transaction to source files or JSON exports.
-The separate lock waits are not an overall operation deadline, and the writer
-lock does not cover compiler execution.
+**Diagram focus:** Read valid catalog state and regenerate its JSON exports.
 
-A source or result transaction commits before exports are written. To
-rewrite inventory and result JSON from an existing valid catalog, use the
-[export command](README.md#recovering-missing-json-exports). It preserves raw
-results and times, writes no source files, metadata, or logs, and does not
-rerun tools. An error can leave some exports already regenerated. A missing
-catalog fails before the command creates state or rewrites legacy JSON.
-
-An interrupted writer can leave a [hot rollback journal](https://www.sqlite.org/lockingv3.html#hot_journals).
-The catalog's read-only open can then report
-[SQLITE_READONLY_ROLLBACK](https://www.sqlite.org/rescode.html#readonly_rollback)
-because recovery needs a writable connection. Stop pipeline writers and
-keep the database and journal in place. From the Python environment with
-this package installed, the following procedure opens only an existing
-database with [mode=rw](https://docs.python.org/3/library/sqlite3.html#how-to-work-with-sqlite-uris),
-requires [integrity_check](https://www.sqlite.org/pragma.html#pragma_integrity_check)
-to return `ok`, closes it, and regenerates exports:
-
-```sh
-python3 - test_output <<'PYTHON'
-from pathlib import Path
-import sqlite3
-import subprocess
-import sys
-
-build_dir = Path(sys.argv[1]).resolve()
-connection = None
-try:
-    database = (build_dir / ".rst_pipeline" / "catalog.sqlite3").resolve(strict=True)
-    if not database.is_relative_to(build_dir):
-        raise ValueError("Catalog path is outside the build directory")
-    connection = sqlite3.connect(database.as_uri() + "?mode=rw", uri=True, timeout=1.0)
-    if connection.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-        raise SystemExit("Catalog recovery failed: integrity_check was not ok")
-except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
-    raise SystemExit("Catalog recovery failed: " + str(error))
-finally:
-    if connection is not None:
-        connection.close()
-
-raise SystemExit(subprocess.run([
-    sys.executable, "-m", "rst_code_example_pipeline.catalog",
-    "--build-dir", str(build_dir), "--export",
-]).returncode)
-PYTHON
+```mermaid
+flowchart LR
+    read("Read saved state") --> validate("Validate update")
+    validate --> commit("Commit update")
+    commit --> export("Write JSON exports")
+    read -.->|Export only| export
+    classDef context fill:#f8fafc,stroke:#94a3b8,color:#475569
+    classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a,stroke-width:3px
+    classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a,stroke-width:3px
+    classDef store fill:#ecfdf5,stroke:#047857,color:#0f172a,stroke-width:3px
+    class validate,commit context
+    class read,export code
 ```
 
-SQLite can roll back the interrupted transaction during this writable
-access. The integrity check does not repair arbitrary corruption or verify
-all pipeline invariants. If it fails, the procedure stops before regenerating
-exports. A missing database is not created. Rebuild unusable state in a fresh
-build directory rather than treating stale JSON as automatic recovery.
+The catalog identifies its database layout by storing the integer `1` as the
+SQLite [user_version](src/rst_code_example_pipeline/catalog.py) value. It checks
+that value and the expected table columns when opening connections. This value
+identifies the database layout independently of the inventory JSON's `schema`
+field. [Inventory](src/rst_code_example_pipeline/inventory.py) validates loaded
+source entries. [Catalog.records()](src/rst_code_example_pipeline/catalog.py)
+validates retrieved record rows.
+[Catalog.result()](src/rst_code_example_pipeline/catalog.py) and
+[Catalog.query_results()](src/rst_code_example_pipeline/catalog.py) validate raw
+result fields. A direct
+[Catalog.sources()](src/rst_code_example_pipeline/catalog.py) call decodes
+stored JSON without validating the source-entry fields. These checks can detect
+invalid schema and payloads.
+
+If the database file is missing, a save can create it.
+[Initialization from saved files](#initializing-the-catalog-from-saved-files)
+during checking requires at least one current record or discovery error.
+If an existing database fails validation, the command reports the error
+and stops. It cannot continue by reading `inventory.json` or
+`block_checks.json`.
+
+Local catalog writers share an [advisory flock
+lock](https://docs.python.org/3/library/fcntl.html#fcntl.flock). The default
+wait is one second. A parallel worker can wait up to five seconds to save its
+result while other workers finish their writes. [SQLite's busy
+timeout](https://www.sqlite.org/c3ref/busy_timeout.html) controls how long a
+connection waits for a database lock. It is also five seconds for workers
+accessing the build directory's catalog during parallel checking. The default
+SQLite wait is one second.
+
+If a parallel worker still encounters a catalog lock error, it reports the
+error and retries the affected catalog operation up to five times. It waits
+five seconds before the first retry and doubles the wait for each subsequent
+retry. Before waiting, it closes the connection and releases any catalog writer
+lock. When saving a result, it uses the same result on each retry. A lock error
+on the last attempt fails the check.
+
+During initialization, Catalog selects [DELETE
+journaling](https://www.sqlite.org/pragma.html#pragma_journal_mode): SQLite
+keeps a record of original database pages in a rollback journal so it can undo
+an interrupted transaction, then deletes the journal on commit. With [FULL
+synchronization](https://www.sqlite.org/pragma.html#pragma_synchronous), SQLite
+requests that the operating system flush data at critical points before
+completing the transaction. These requests depend on the operating system and
+storage; they do not extend the transaction to source files or JSON exports. The
+separate lock waits are not an overall operation deadline, and the writer lock
+does not cover compiler execution.
+
+A source or result transaction commits before exports are written. To
+rewrite inventory and result JSON from an existing valid catalog, run the
+following command from the directory containing `test_output`:
+
+```sh
+python3 -m rst_code_example_pipeline.catalog --build-dir test_output --export
+```
+
+The command preserves raw results and times, writes no source files,
+metadata, or logs, and does not rerun tools. An error can leave some exports
+already regenerated. If the catalog is missing, the export command fails
+before creating state files or rewriting saved JSON.
+
+An interrupted writer can leave a [hot rollback
+journal](https://www.sqlite.org/lockingv3.html#hot_journals). The catalog's
+read-only open can then report [SQLITE_READONLY_ROLLBACK](
+https://www.sqlite.org/rescode.html#readonly_rollback) because recovery needs a
+writable connection. Stop pipeline writers and keep the database and journal in
+place. The [recovery script](tools/recover-catalog.py) opens the existing
+catalog with write access so SQLite can roll back the interrupted
+transaction. It checks the recovered database before regenerating its JSON
+exports. The example runs from the package directory with the package
+installed in the active environment.
+
+```sh
+python3 tools/recover-catalog.py --build-dir test_output
+```
+
+The script requires SQLite's
+[integrity_check](https://www.sqlite.org/pragma.html#pragma_integrity_check)
+to return `ok` before it regenerates exports. If the check reports an error,
+the recovery table shows how to proceed with a backup or a fresh build.
+
+Use the condition reported by the command to decide which recovery path
+applies:
+
+| Condition | Recovery | Earlier results |
+| --- | --- | --- |
+| `--export` reports a missing database, but example files still exist. | Run `check-code --build-dir test_output` to [initialize from saved files](#initializing-the-catalog-from-saved-files). | Initialization can import valid `block_checks.json` files. Checking then decides whether to reuse them. |
+| A database update committed, but writing a JSON export failed. | After resolving the filesystem error, rerun `--export`. | The committed results remain in SQLite. |
+| An interrupted transaction left a hot journal. | Keep the database and journal together and run `recover-catalog.py`. | SQLite rolls back the interrupted transaction. Earlier committed results can survive. |
+| The existing database fails validation. | Restore a known-good backup of the build state or extract and check in a fresh build directory. | A usable backup can provide saved results. A fresh extraction and check produce new results. |
+
+Restoring only `catalog.sqlite3` recovers the inventory and the results
+stored in that backup. To reuse a result, checking still needs the
+matching `block_info.json`, the source and generated project files for
+the current inputs, and any logs referenced by the result. For a saved
+successful run, that includes `run.log`. Regenerating the JSON exports
+cannot recreate those inputs or logs.
 
 ## Source extraction cache reference
 
