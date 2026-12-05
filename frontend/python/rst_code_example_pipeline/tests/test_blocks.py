@@ -13,7 +13,7 @@ Covers:
   suppressing nothing anywhere, satisfies those on its own.  The run button, the
   syntax-only class and the two no-check classes are deliberately not paired
   with any language, and are pinned as such
-- text_hash / text_hash_short: exact SHA-512 and MD5 of each block's own text
+- text_hash / text_hash_short: the expected hashes of each block's own text
 - CodeBlock.to_json_file() + from_json_file() round-trip
 - CodeBlock.from_json_file() on a record that is present but cannot be turned
   into a block: read back as no block, and reported with the file name and the

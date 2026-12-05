@@ -132,16 +132,17 @@ class BlockCheck(object):
         """Create an overall result and restore any supplied phase dictionaries.
 
         Args:
-            text_hash (str): The block's local SHA-512 text digest, as recorded by
-                [CodeBlock](blocks.py).
-            text_hash_short (str): Full local MD5 of the same block text.
-            accumulated_text_hash (str, optional): SHA-512 of the complete
-                example's named files and settings, copied from CodeBlock.
-                None means that the result supplies no accumulated digest.
-            accumulated_text_hash_short (str, optional): Complete-example MD5
-                reference copied from CodeBlock. This value names the extracted
-                directory; the local text_hash_short does not. Missing values
-                remain None when loading older standalone results.
+            text_hash (str): Hash of the block's own text, copied from
+                [CodeBlock.text_hash](blocks.py).
+            text_hash_short (str): The same block's shorter text hash, copied
+                from `CodeBlock.text_hash_short`.
+            accumulated_text_hash (str, optional): Hash used to verify the
+                complete example's files and settings, copied from CodeBlock.
+                None means the result has no accumulated hash.
+            accumulated_text_hash_short (str, optional): Complete-example
+                reference copied from CodeBlock. It names the extracted
+                directory within the project. Missing values remain None
+                when loading older standalone results.
             timestamp (float, optional): Result time in seconds since the Unix
                 epoch, as returned by
                 [time.time()](https://docs.python.org/3/library/time.html#time.time).

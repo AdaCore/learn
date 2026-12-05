@@ -1,10 +1,11 @@
 """Describe complete examples and locate their saved records.
 
 [extract_projects.analyze_file()](extract_projects.py) uses
-[example_bytes()](identities.py) to calculate accumulated SHA-512 and MD5
-digests from the source files, generated configuration, and requested operations.
-Consumers locate saved output by document, project, source position, and an
-optional digest of the displayed body, then read that public reference from
+[example_bytes()](identities.py) to calculate `accumulated_text_hash` and
+`accumulated_text_hash_short` from the sources, generated configuration,
+and requested operations. Consumers locate saved output by document,
+project, source position, and optionally the current `text_hash`. The
+matching record supplies the public reference in
 [CodeBlock.accumulated_text_hash_short](blocks.py).
 """
 
@@ -46,7 +47,7 @@ def example_directory_name(block: blocks.CodeBlock) -> str:
 
 def source_snapshot(directory: str | Path,
                     filenames: Iterable[str]) -> dict[str, str]:
-    """Return source filenames mapped to digests of their file contents.
+    """Return source filenames mapped to hashes of their file contents.
 
     Args:
         directory (str | Path): Base directory for relative source filenames.
@@ -55,13 +56,11 @@ def source_snapshot(directory: str | Path,
 
     Returns:
         dict[str, str]: Distinct names in sorted order, each mapped to the
-        hexadecimal [SHA-512 digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha512)
-        of the file's bytes. The extractor records this information as [CodeBlock.effective_sources](blocks.py).
+        hexadecimal hash of the file's bytes. Extraction records this mapping
+        in [CodeBlock.effective_sources](blocks.py).
 
     Note:
-        Reading errors propagate. This function reads contents; it neither
-        copies sources nor changes a stored block. The digest uses
-        [hashlib.sha512()](https://docs.python.org/3/library/hashlib.html#hashlib.sha512).
+        File-reading errors propagate to the caller.
     """
     directory = Path(directory)
     return {name: hashlib.sha512((directory / name).read_bytes()).hexdigest()
@@ -98,11 +97,11 @@ def example_bytes(directory: str | Path, block: blocks.CodeBlock,
     The caller supplies all accumulated sources and generated project files.
     Source locations, extraction provenance, results, and stored hashes are
     excluded. Reading and encoding errors propagate; invalid names raise ValueError.
-    [extract_projects.analyze_file()](extract_projects.py) hashes these bytes with
-    SHA-512 and MD5 for the two accumulated fields in [CodeBlock](blocks.py).
-    The MD5 names the public directory. Extraction compares these complete
-    bytes when detecting a collision; a public reference is not a security
-    credential. The local text digests are independent of this encoding.
+    [extract_projects.analyze_file()](extract_projects.py) hashes these bytes
+    to calculate the two accumulated fields in [CodeBlock](blocks.py).
+    `accumulated_text_hash_short` names the public directory. Extraction
+    compares the complete bytes when resolving a collision. The local
+    `text_hash` and `text_hash_short` come from the block text alone.
     """
     settings = example_settings(block)
     encoded = bytearray(b"rst-code-example\x00v1\x00")
@@ -126,7 +125,7 @@ def example_bytes(directory: str | Path, block: blocks.CodeBlock,
 
 
 def saved_example_bytes(directory: str | Path, block: blocks.CodeBlock) -> bytes:
-    """Read a saved example's complete inputs for accumulated-digest validation.
+    """Read a saved example's complete inputs for hash validation.
 
     block supplies the names in effective_sources, or source_files when no
     accumulated source map is available. Include regular project and
@@ -158,9 +157,9 @@ def find_block_directory(build_dir: str | Path, project: str,
     The function reads saved block information in the project directory.
     Supply None for accumulated_text_hash_short when the public reference is
     unknown; the returned record supplies it. An optional text_hash compares
-    the actual saved block text. A candidate's accumulated_text_hash must match
-    the SHA-512 of [saved_example_bytes()](identities.py), so a matching MD5 path
-    alone does not validate its contents. This does not establish that the
+    the actual saved block text. After matching the public directory name,
+    lookup hashes [saved_example_bytes()](identities.py) and compares the
+    result with `accumulated_text_hash`. This does not establish that the
     current source document's dependencies or checking results are up to date.
 
     Args:
@@ -171,37 +170,34 @@ def find_block_directory(build_dir: str | Path, project: str,
             paths in older stored blocks are instead based on build_dir.
         line_number (int): Zero-based line index in the original source
             document. A match requires line_start <= line_number < line_end.
-        accumulated_text_hash_short (str, optional): Known complete-example MD5
-            reference, or None to search by source location and current body.
-            Extraction sets [CodeBlock.accumulated_text_hash_short](blocks.py) from the
-            complete example, so hashing the displayed body cannot supply it.
+        accumulated_text_hash_short (str, optional): Known complete-example
+            reference, or None to search by source location and any supplied
+            text hash. Extraction sets
+            [CodeBlock.accumulated_text_hash_short](blocks.py) from all the
+            files and settings for the example.
         base_project_dir (str): Project subtree below build_dir; defaults to
             ``projects``. Dots in project become path separators.
-        text_hash (str, optional): Full lowercase hexadecimal
-            [SHA-512 digest](https://docs.python.org/3/library/hashlib.html#hashlib.sha512)
-            of the caller's current block text encoded as UTF-8, including any
-            trailing newline. When supplied, the function requires the saved block's text field
-            to contain a string. It encodes that string as UTF-8 and computes
-            its SHA-512 digest for comparison with text_hash, following the local
-            [CodeBlock.text_hash](blocks.py) convention. It applies no line-ending
-            or whitespace normalization and uses no stored digest field for this
-            comparison.
+        text_hash (str, optional): [CodeBlock.text_hash](blocks.py) of the
+            caller's current block. It is the lowercase hexadecimal hash of
+            the exact UTF-8 body, including any trailing newline. When supplied,
+            lookup requires the saved `text` field to contain a string and
+            recomputes its hash from the exact UTF-8 bytes for comparison.
             None omits this additional text comparison.
 
     Returns:
         Path, optional: The resolved directory if exactly one readable record
         matches project, normalized source path, line range, and any supplied
-        public reference and text digest, with a valid accumulated SHA-512 for
-        its actual saved input files.
+        public reference and text hash. Its saved input files must match
+        the recorded `accumulated_text_hash`.
         The function returns None if no record matches, including when body
-        digests differ, or when several records match. It also returns None if
+        hashes differ, or when several records match. It also returns None if
         searching the project root raises OSError or ValueError. Candidate records
         raising either error or TypeError for malformed input fields are ignored.
 
     Note:
         text_hash follows base_project_dir, so callers can keep the existing
-        positional arguments. Records without both accumulated digests cannot
-        identify a verified complete example. A matching body does not validate
+        positional arguments. Lookup requires both accumulated hash fields to
+        verify a complete example. A matching body does not validate
         the current source document's preceding declarations,
         current tools, or checking results; rerun extraction and checking after
         changing those inputs. Other loader or path-resolution errors can propagate.

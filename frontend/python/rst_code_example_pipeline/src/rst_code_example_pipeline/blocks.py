@@ -227,30 +227,28 @@ class CodeBlock(Block):
     function](check_code_block.py) reads the requested operations and
     expectations.
 
-    text_hash and text_hash_short describe this block's own text throughout
-    extraction. When omitted, the constructor computes the hexadecimal
-    [SHA-512 and MD5 digests](https://docs.python.org/3/library/hashlib.html#hash-algorithms)
-    of str(text).encode("utf-8"), respectively. The MD5 contains all 32 hexadecimal
-    characters despite the field's name. Supplied digests are retained.
+    `text_hash` and `text_hash_short` describe this block's own text. The
+    constructor retains supplied values. For omitted values, it hashes
+    `str(text).encode("utf-8")` and stores 128 lowercase hexadecimal characters
+    in `text_hash` and 32 in `text_hash_short`.
 
-    The accumulated digests describe the complete example, including earlier
-    source contributions. On a newly parsed block, they remain None until
-    extraction prepares its files and configuration. [example_bytes()](identities.py) defines the canonical
-    input used for both digests. A renderer reads the saved accumulated MD5
-    reference, which names the downloadable example directory; the displayed
-    block alone does not supply its dependencies.
+    The accumulated hashes describe the complete example, including sources
+    from earlier blocks. On a newly parsed block, they remain None until
+    extraction prepares its files and configuration.
+    [example_bytes()](identities.py) defines the input shared by both hashes.
+    A renderer reads the saved `accumulated_text_hash_short` to locate the
+    downloadable example directory.
 
     Attributes:
-        accumulated_text_hash (str, optional): Hexadecimal SHA-512 digest of
-            the complete named files, generated configuration, and requested
-            settings. Extraction computes it from the same bytes as the
-            accumulated MD5. None means no complete-example digest was supplied
-            or calculated; the constructor does not derive it from block text.
+        accumulated_text_hash (str, optional): Hash of the complete named
+            files, generated configuration, and requested settings. Extraction
+            uses it to verify the complete example. None means the value has
+            yet to be supplied or calculated.
 
-        accumulated_text_hash_short (str, optional): Full hexadecimal MD5 of
-            those complete inputs, used as the public reference within a
-            project. It remains None until supplied or calculated by extraction.
-            text_hash_short continues to describe only this block's text.
+        accumulated_text_hash_short (str, optional): Hash of the same complete
+            inputs, used as the public reference within a project. It remains
+            None until supplied or calculated by extraction. `text_hash_short`
+            continues to describe only this block's text.
 
         effective_sources (dict[str, str], optional): Names of all source files
             accumulated through this block, mapped to digests of their byte
@@ -268,8 +266,8 @@ class CodeBlock(Block):
     The optional source and extraction fields default to None. For result reuse,
     [cache.input_fingerprint()](cache.py) describes the checking inputs and
     [cache.can_reuse()](cache.py) compares that identity and validates saved
-    phase records. The public MD5 is a reader's reference within a project;
-    checking reuse still requires the independently validated inputs and results.
+    phase records. `accumulated_text_hash_short` supplies the reader's reference
+    within a project.
     """
 
     @staticmethod
@@ -387,11 +385,12 @@ class CodeBlock(Block):
                 failures in this document and project, in document order. Each
                 entry has the failed block's line, text_hash or None, and
                 diagnostic message under the keys line, text_hash, and message.
-            accumulated_text_hash (str, optional): Saved complete-example
-                SHA-512 digest. None leaves the value unavailable until
+            accumulated_text_hash (str, optional): Saved hash used to verify
+                the complete example. None leaves the value unavailable until
                 extraction prepares the complete inputs.
             accumulated_text_hash_short (str, optional): Saved complete-example
-                MD5 reference. None does not fall back to the local body MD5.
+                reference. A value of None leaves the reference unavailable
+                until extraction calculates it.
             effective_sources (dict[str, str], optional): Recorded names and
                 byte digests of the accumulated sources. None means no source
                 snapshot has been recorded. source_files instead names only
