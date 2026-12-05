@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 
 import pytest
 
@@ -563,6 +564,97 @@ class TestExtractionCLI:
         assert "No active exception to reraise" not in output
         assert_rollback_outputs(lesson, build, manifest)
         inputs.assert_client_runs(build, manifest, failed_at=inputs.parsed_blocks(lesson)[1].line_start)
+
+    def test_accumulation_failure_keeps_later_independent_diagnostics(self, lesson, tmp_path):
+        client = section(inputs.client_source())
+        broken_client = section("!main.c\n#include \"unavailable.h\"\nint main(void) { return 0; }")
+        lesson.write_text(
+            inputs.unchecked_section(inputs.previous_source())
+            + client
+            + malformed_section("button")
+            + client
+            + malformed_section("prove")
+            + broken_client
+            + section(simple_program(), project="Other")
+        )
+        parsed = inputs.parsed_blocks(lesson)
+        build = tmp_path / inputs.BUILD_NAME
+        manifest = tmp_path / inputs.SELECTION_NAME
+        extracted = run("extract-code", "--build-dir", build, "--extracted_projects",
+                        manifest, lesson, cwd=tmp_path)
+        output = extracted.stdout + extracted.stderr
+        assert extracted.returncode == 1, output
+        assert "Expected at least 'no_button' indicator" in output
+        assert "Wrong language selected for prove button" in output
+        assert f"at {lesson}:{parsed[4].line_start}" in output
+        assert f"Source accumulation failed at {lesson}:{parsed[2].line_start}" in output
+
+        published = records(build)
+        assert [block.line_start for _, block in published] == [
+            parsed[index].line_start for index in (0, 1, 3, 5, 6)]
+        original, repeated, broken, independent = published[1:]
+        assert original[1].accumulated_text_hash_short == repeated[1].accumulated_text_hash_short
+        assert original[0].parent != repeated[0].parent
+        assert repeated[0].parent.name.startswith("incomplete-")
+        assert not identities.find_block_directory(build, PROJECT_NAME, str(lesson),
+                                                   repeated[1].line_start, None)
+
+        checked = run("check-code", "--build-dir", build, "--extracted_projects",
+                      manifest, "--jobs", "2", cwd=tmp_path)
+        output = checked.stdout + checked.stderr
+        assert checked.returncode == 1, output
+        assert f"Source accumulation failed at {lesson}:{parsed[2].line_start}" in output
+        assert f"Source accumulation failed at {lesson}:{parsed[4].line_start}" in output
+        assert "Expected at least 'no_button' indicator" in output
+        assert "Wrong language selected for prove button" in output
+        assert "unavailable.h" in output
+
+        for path, block in (original, independent):
+            assert block.accumulation_failures is None
+            result = json.loads((path.parent / constants.BLOCK_CHECKS_FILENAME).read_text())
+            assert result["status_ok"] is True
+        first_failure = {
+            "line": parsed[2].line_start,
+            "text_hash": parsed[2].text_hash,
+            "message": "Expected at least 'no_button' indicator, got none!",
+        }
+        second_failure = {
+            "line": parsed[4].line_start,
+            "text_hash": parsed[4].text_hash,
+            "message": "Wrong language selected for prove button",
+        }
+        for (path, _), failures, phase, phase_ok in (
+            (repeated, [first_failure], "RUN", True),
+            (broken, [first_failure, second_failure], "BUILD", False),
+        ):
+            assert json.loads(path.read_text())["accumulation_failures"] == failures
+            result = json.loads((path.parent / constants.BLOCK_CHECKS_FILENAME).read_text())
+            assert result["status_ok"] is False
+            assert result["checks"]["ACCUMULATION"]["status_ok"] is False
+            assert result["checks"][phase]["status_ok"] is phase_ok
+
+        rechecked = run("check-block", repeated[0], cwd=tmp_path)
+        assert rechecked.returncode == 1, rechecked.stdout + rechecked.stderr
+        assert "Source accumulation failed" in rechecked.stdout
+        assert "Wrong language selected for prove button" not in rechecked.stdout
+
+        standalone = tmp_path / "standalone"
+        shutil.copytree(repeated[0].parent, standalone)
+        metadata = standalone / constants.BLOCK_INFO_FILENAME
+        data = json.loads(metadata.read_text())
+        data["accumulation_failures"][0]["text_hash"] = None
+        metadata.write_text(json.dumps(data))
+        rechecked = run("check-block", metadata, cwd=tmp_path)
+        assert rechecked.returncode == 1, rechecked.stdout + rechecked.stderr
+        assert f"Source accumulation failed at {lesson}:{parsed[2].line_start}" in rechecked.stdout
+        assert "Expected at least 'no_button' indicator" in rechecked.stdout
+
+        lesson.write_text(inputs.unchecked_section(inputs.previous_source()) + client)
+        fixed = run("extract-code", "--build-dir", build, lesson, cwd=tmp_path)
+        assert fixed.returncode == 0, fixed.stdout + fixed.stderr
+        assert not repeated[0].parent.exists()
+        assert not broken[0].parent.exists()
+        assert original[0].is_file()
 
     @pytest.mark.parametrize("missing_first", [True, False], ids=["before", "after"])
     def test_input_io_failure_retains_other_files(
