@@ -250,6 +250,24 @@ class TestIncrementalSelection:
         assert selected.changed == [str(paths[0][0])]
         assert str(paths[1][0]) not in selected.reasons
 
+    def test_output_relocated_outside_the_build_requires_extraction(self, tmp_path):
+        store, (hint, saved) = inputs.baseline(
+            tmp_path, (inputs.SCOPED_FIRST, inputs.SCOPED_SECOND)
+        )
+        source, _, metadata, _ = saved
+        outside = tmp_path / "relocated-example"
+        metadata.parent.rename(outside)
+        metadata.parent.symlink_to(outside, target_is_directory=True)
+        before = inputs.evidence(outside)
+
+        selected = incremental.select(
+            store.root, [str(tmp_path / inputs.SCOPE_NAME)], changed_files=[str(hint[0])]
+        )
+
+        assert selected.changed == sorted([str(hint[0]), str(source)])
+        assert selected.reasons[str(source)] == "output escapes build directory"
+        assert inputs.evidence(outside) == before
+
     @pytest.mark.parametrize("change", ["path", "version", "selection", "unknown"])
     def test_relevant_chopping_identity_changes_refresh_and_restore_selected_tools(
         self, tmp_path, monkeypatch, change
