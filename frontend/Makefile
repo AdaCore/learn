@@ -215,9 +215,13 @@ test_engine: webpack-production                                                #
 	"$(BUILDDIR)" $(SPHINXOPTS) $(O) -v -c "$(SPHINXCONF)"
 	@echo ""
 
+PARSER_PIPELINE_SRC := python/rst_code_example_pipeline/src/rst_code_example_pipeline
+
 test_parser:                                                                   ## Test the parser.
-	@coverage run --source=widget,footnote_checks,rst_code_example_pipeline.chop,rst_code_example_pipeline.resource -m unittest discover --start-directory sphinx
-	@coverage report --fail-under=90 -m
+	@coverage run --source=sphinx,$(PARSER_PIPELINE_SRC) \
+		-m unittest discover --start-directory sphinx
+	@coverage report --fail-under=90 --precision=2 -m sphinx/widget/*.py sphinx/footnote_checks.py \
+		$(PARSER_PIPELINE_SRC)/chop.py $(PARSER_PIPELINE_SRC)/resource.py
 
 # Parser discovery skips tests/pdf because it has no __init__.py. The books
 # workflow runs this module explicitly with the PDF tools installed.
