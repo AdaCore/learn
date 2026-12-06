@@ -86,6 +86,7 @@ import ast
 import copy
 import json
 import os
+from contextlib import nullcontext
 import re
 import subprocess
 
@@ -2671,7 +2672,6 @@ class TestCheckCodeBlockJsonInactive:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.toolchain
 class TestCheckBlockVersionProbeFailures:
     PROBE_DETAIL = "ignored second line"
     VERSION_BY_TOOL = {
@@ -2687,6 +2687,29 @@ class TestCheckBlockVersionProbeFailures:
         "gprbuild": "GPRbuild",
     }
 
+    def test_absent_tools_in_selected_environment_record_unknown_versions(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        block = _make_block(buttons=["no"])
+        json_file = str(tmp_path / BLOCK_INFO_FILENAME)
+        block.to_json_file(json_file)
+        monkeypatch.setattr(
+            ccb.toolchain_setup, "environment",
+            lambda *args: nullcontext({"PATH": str(tmp_path)}),
+        )
+        monkeypatch.setattr(
+            ccb.S, "check_output", lambda *args, **kwargs: pytest.fail("launched a missing tool")
+        )
+
+        assert ccb.check_block(block, json_file, verbose=True) is False
+
+        lines = capsys.readouterr().out.splitlines()
+        for label in self.DISPLAY_BY_TOOL.values():
+            assert f"{label} version <unknown>" in lines
+        written = json.loads(_check_record(tmp_path, json_file).read_text())
+        assert written["checks"]["SYNTAX"]["version"] == "<unknown>"
+
+    @pytest.mark.toolchain
     @pytest.mark.parametrize(
         "failed", [None, "gcc", "gnat", "gnatprove", "gprbuild", "all"]
     )
