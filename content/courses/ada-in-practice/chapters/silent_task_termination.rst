@@ -892,6 +892,26 @@ with mode in-out for the state:
 
 .. code:: ada compile_button project=Courses.Ada_In_Practice.Silent_Task_Termination.Resilient_Workers
 
+    with System;
+    with Ada.Exceptions; use Ada.Exceptions;
+
+    generic
+       type Task_Local_State is limited private;
+       with procedure Fully_Initialize (This : out Task_Local_State);
+       with procedure Partially_Initialize (This : in out Task_Local_State);
+       with procedure Update (This : in out Task_Local_State);
+       with procedure Respond_To_Exception
+              (Current_State : in out Task_Local_State;
+               Error         : Exception_Occurrence);
+    package Resilient_Workers is
+
+       task type Worker
+         (Urgency : System.Priority := System.Default_Priority)
+       with
+          Priority => Urgency;
+
+    end Resilient_Workers;
+
     package body Resilient_Workers is
 
        task body Worker is

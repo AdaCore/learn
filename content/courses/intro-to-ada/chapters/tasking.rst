@@ -714,7 +714,7 @@ objects are only created by variable definitions, not type definitions.
 
 To illustrate this, we repeat our first example:
 
-.. code:: ada run_button project=Courses.Intro_To_Ada.Tasking.Show_Simple_Task
+.. code:: ada run_button project=Courses.Intro_To_Ada.Tasking.Show_Single_Task_Object
     :class: ada-run-expect-variable-output
 
     with Ada.Text_IO; use Ada.Text_IO;
