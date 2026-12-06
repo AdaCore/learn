@@ -354,6 +354,37 @@ def test_forced_md5_collision_preserves_existing_files_and_catalog_ownership(
         assert entry["complete"] is False
 
 
+@pytest.mark.parametrize("filename", ["main.c", "main.gpr", "main.adc", "main_spark.gpr", "main_spark.adc"])
+def test_unreadable_foreign_example_reports_why_it_cannot_be_compared(
+    tmp_path, monkeypatch, capsys, filename
+):
+    source, other = tmp_path / "lesson.rst", tmp_path / "other.rst"
+    build = tmp_path / "build"
+    example = section(simple_program())
+    if filename.startswith("main_spark"):
+        example = section(
+            "!main.adb\nprocedure Main is begin null; end Main;",
+            language="ada", main="main.adb", button="prove_button manual_chop",
+        )
+    source.write_text(example)
+    other.write_text("Another lesson.\n\n" + example)
+    assert extract(source, build, monkeypatch) is False
+    path, saved = records(build)[0]
+    missing = path.parent / filename
+    missing.unlink()
+    before = {p.name: p.read_bytes() for p in path.parent.iterdir() if p.is_file()}
+
+    assert extract(other, build, monkeypatch) is True
+    output = capsys.readouterr().out
+    diagnostic = next(line for line in output.splitlines() if "Cannot compare" in line)
+    assert f"{source}:{saved.line_start} with {other}:{saved.line_start + 2} " in diagnostic
+    assert str(missing) in diagnostic
+    assert "MD5 collision" not in output and "Duplicate complete example" not in output
+    assert {p.name: p.read_bytes() for p in path.parent.iterdir() if p.is_file()} == before
+    reference = path.relative_to(build).as_posix()
+    assert reference in Inventory(build).sources[str(source)]["records"]
+
+
 def test_damaged_metadata_cannot_erase_a_foreign_catalog_record(
     tmp_path, monkeypatch, capsys
 ):
