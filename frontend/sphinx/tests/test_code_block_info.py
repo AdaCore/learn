@@ -25,6 +25,7 @@ from .pipeline_support import (
     file_snapshot,
     run_command,
     run_wrapper,
+    sphinx_environment,
 )
 
 PROJECT = "Example"
@@ -216,7 +217,7 @@ class TestDirectiveSourceOccurrence(PipelineWorkspace):
 
     def test_real_html_and_epub_builds_preserve_occurrence_outputs(self):
         copy_fixture("conf.py", self.root / "conf.py")
-        environment = dict(os.environ, SRC_TEST_DIR=str(self.build))
+        environment = sphinx_environment(self.build)
 
         for builder, page_name in (("html", "lesson.html"), ("epub", "lesson.xhtml")):
             with self.subTest(builder=builder):

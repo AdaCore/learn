@@ -1,7 +1,6 @@
 """Saved references agree across ebook output and the maintained ZIP recipe."""
 
 import json
-import os
 from pathlib import Path
 import sys
 import tempfile
@@ -9,7 +8,7 @@ import unittest
 import zipfile
 
 from rst_code_example_pipeline import constants
-from .pipeline_support import copy_fixture, run_command
+from .pipeline_support import copy_fixture, run_command, sphinx_environment
 
 FRONTEND = Path(__file__).resolve().parents[2]
 
@@ -53,7 +52,7 @@ class TestCompleteExampleReferences(unittest.TestCase):
                 str(self.root),
                 str(output),
             ],
-            env=dict(os.environ, SRC_TEST_DIR=str(self.build)),
+            env=sphinx_environment(self.build),
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return output
