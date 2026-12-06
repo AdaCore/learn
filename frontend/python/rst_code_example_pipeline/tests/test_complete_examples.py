@@ -298,6 +298,28 @@ def test_unverified_example_warns_and_is_preserved_without_inventory_adoption(
     assert reference not in entry.get("retained_records", {})
 
 
+def test_missing_owned_metadata_is_reported_by_inventory_cleanup(tmp_path, monkeypatch, capsys):
+    source, build = tmp_path / "lesson.rst", tmp_path / "build"
+    source.write_text(section(simple_program()))
+    assert extract(source, build, monkeypatch) is False
+    metadata, _ = records(build)[0]
+    saved_code = metadata.parent / "main.c"
+    before = saved_code.read_bytes()
+    metadata.unlink()
+    source.write_text(section(simple_program().replace("return 0", "return 1")))
+    capsys.readouterr()
+
+    with pytest.raises(ValueError, match="Obsolete owned record is unavailable") as error:
+        extract(source, build, monkeypatch)
+
+    assert str(metadata) in str(error.value)
+    assert "Project cleanup skipped the example directory" not in capsys.readouterr().out
+    assert saved_code.read_bytes() == before
+    entry = Inventory(build).sources[str(source)]
+    assert entry["complete"] is False
+    assert metadata.relative_to(build).as_posix() in entry["retained_records"]
+
+
 def test_cleanup_stays_quiet_for_other_documents_and_subprojects(tmp_path, monkeypatch, capsys):
     source, other = tmp_path / "lesson.rst", tmp_path / "other.rst"
     build = tmp_path / "build"
