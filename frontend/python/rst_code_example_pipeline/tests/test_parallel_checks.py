@@ -442,6 +442,30 @@ class TestCompleteWorkerCollection:
 
 @pytest.mark.toolchain
 class TestSpawnedChecking:
+    def test_failed_inventory_refresh_preserves_the_selection_and_worker_result(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        source, build = tmp_path / LESSON_NAME, tmp_path / BUILD_NAME
+        selection = build / SELECTION_NAME
+        source.write_text(_program("Alpha"))
+        _extract_cli(source, build, selection)
+        original_selection = selection.read_bytes()
+        state = inventory.Inventory(build)
+
+        def deny_inventory_write(path, value):
+            assert path == state.path
+            raise PermissionError("inventory write denied")
+
+        monkeypatch.setattr(catalog, "_atomic_json", deny_inventory_write)
+
+        assert cp.check_projects(str(build), str(selection), jobs=2) is True
+        output = capsys.readouterr().out
+        assert f"{build}: Could not refresh inventory JSON" in output
+        assert "inventory write denied" in output
+        assert selection.read_bytes() == original_selection
+        results = state.catalog.query_results()
+        assert len(results) == 1 and results[0]["result"]["status_ok"] is True
+
     def test_queued_metadata_change_is_rejected_before_tools_and_later_blocks_complete(
         self, tmp_path, monkeypatch, capsys
     ):
