@@ -68,6 +68,34 @@ def assert_rollback_outputs(source, build, manifest):
 # Restoring source files after failed extraction
 # ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("dangling", [False, True], ids=["live-target", "dangling-target"])
+def test_metadata_failure_unlinks_the_public_example(
+    lesson, tmp_path, monkeypatch, capsys, failure, dangling
+):
+    lesson.write_text(section(simple_program()))
+    build = inputs.build_directory(tmp_path, monkeypatch)
+    target = tmp_path / "missing" if dangling else failure.redirected
+    destinations = []
+
+    def fail_metadata_write(block):
+        destination = Path.cwd()
+        destinations.append(destination)
+        failure.saved_output.update(all_bytes(destination))
+        destination.rename(failure.redirected)
+        destination.symlink_to(target, target_is_directory=True)
+        failure.reject()
+
+    monkeypatch.setattr(ep.blocks.CodeBlock, "to_json_file", fail_metadata_write)
+    assert ep.analyze_file(str(lesson)) is True
+
+    destination, = destinations
+    assert destination.parent == build / ep.get_project_dir(PROJECT_NAME)
+    assert_handled_failure(capsys.readouterr().out, failure.diagnostic)
+    assert not os.path.lexists(destination)
+    assert failure.saved_output
+    assert all_bytes(failure.redirected) == failure.saved_output
+
+
 @pytest.mark.toolchain
 class TestSourceTransactions:
     @pytest.mark.parametrize(

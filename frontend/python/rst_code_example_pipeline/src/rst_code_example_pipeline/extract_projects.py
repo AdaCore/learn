@@ -1110,7 +1110,7 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                 })
                 print_error(loc, message)
                 os.chdir(work_dir)
-                if publishing_directory is not None and publishing_directory.exists():
+                if publishing_directory is not None and os.path.lexists(publishing_directory):
                     if publishing_directory.is_symlink():
                         publishing_directory.unlink()
                     else:
