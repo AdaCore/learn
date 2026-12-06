@@ -594,6 +594,20 @@ class TestInventoryOwnership:
 
         assert path.is_file()
 
+    def test_replacing_an_old_alias_with_its_target_preserves_the_example(self, tmp_path):
+        store, source, _, path, _ = _stored(tmp_path)
+        destination = path.parent.with_name("relocated")
+        path.parent.rename(destination)
+        path.parent.symlink_to(destination, target_is_directory=True)
+        reference = (destination / path.name).relative_to(store.root).as_posix()
+        before = {p.name: p.read_bytes() for p in destination.iterdir()}
+
+        store.replace_source(str(source), _sha(source.read_bytes()), [reference], True)
+
+        assert {p.name: p.read_bytes() for p in destination.iterdir()} == before
+        current = inventory.Inventory(store.root).sources[str(source)]["records"]
+        assert set(current) == {reference}
+
     @pytest.mark.parametrize("operation", ["record", "replace", "selected", "refresh"])
     def test_external_references_are_rejected_without_reading_or_deleting_foreign_output(
         self, tmp_path, operation
