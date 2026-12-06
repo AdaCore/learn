@@ -1018,10 +1018,7 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                          identities.source_path(str(Path(work_dir) / ref_block.rst_file)) != rst_file)):
                     preserved_directories.add(destination.resolve())
                     try:
-                        old_names = set(ref_block.effective_sources or ref_block.source_files)
-                        old_names.update(p.name for p in destination.iterdir()
-                                         if p.is_file() and p.suffix in {".gpr", ".adc"})
-                        same = identities.example_bytes(destination, ref_block, old_names) == encoded
+                        same = identities.saved_example_bytes(destination, ref_block) == encoded
                     except OSError:
                         same = False
                     kind = "Duplicate complete example" if same else "MD5 collision"
@@ -1041,10 +1038,7 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                                      f"{rst_file}:{block.line_start} ({block.accumulated_text_hash_short})")
                 if ref_block is not None:
                     try:
-                        old_names = set(ref_block.effective_sources or ref_block.source_files)
-                        old_names.update(p.name for p in destination.iterdir()
-                                         if p.is_file() and p.suffix in {".gpr", ".adc"})
-                        old_bytes = identities.example_bytes(destination, ref_block, old_names)
+                        old_bytes = identities.saved_example_bytes(destination, ref_block)
                     except (OSError, ValueError):
                         old_bytes = None
                     if (old_bytes is not None and old_bytes != encoded and
