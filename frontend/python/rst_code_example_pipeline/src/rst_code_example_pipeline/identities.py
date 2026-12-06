@@ -128,11 +128,11 @@ def saved_example_bytes(directory: str | Path, block: blocks.CodeBlock) -> bytes
     """Read a saved example's complete inputs for hash validation.
 
     block supplies the names in effective_sources, or source_files when no
-    accumulated source map is available. Include regular project and
-    configuration files immediately inside directory with the suffixes .gpr
-    and .adc. The recorded source names keep compiler-generated source files
-    from becoming inputs. Logs, object files, and generated subdirectories
-    do not enter the input.
+    accumulated source map is available. Read the recorded project files and
+    the pragmas files that the extractor generates with its standard projects.
+    Include any other regular .gpr and .adc files immediately inside directory.
+    Recording the source names keeps compiler-generated sources out of the hash.
+    Logs, object files, and generated subdirectories do not enter the input.
 
     [example_bytes()](identities.py) supplies the canonical encoding and checks
     that every filename remains within directory. Filesystem, malformed-field,
@@ -141,6 +141,12 @@ def saved_example_bytes(directory: str | Path, block: blocks.CodeBlock) -> bytes
     """
     root = Path(directory)
     names = set(block.effective_sources or block.source_files)
+    names.update(name for name in (block.project_filename, block.spark_project_filename)
+                 if name is not None)
+    if block.project_filename == constants.PROJECT_FILENAME:
+        names.add(constants.PROJECT_PRAGMAS_FILENAME)
+    if block.spark_project_filename == constants.SPARK_PROJECT_FILENAME:
+        names.add(constants.SPARK_PROJECT_PRAGMAS_FILENAME)
     names.update(path.name for path in root.iterdir()
                  if path.is_file() and path.suffix in
                  {".gpr", ".adc"})

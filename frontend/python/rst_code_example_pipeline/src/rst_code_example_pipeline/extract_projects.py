@@ -1019,8 +1019,10 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                     preserved_directories.add(destination.resolve())
                     try:
                         same = identities.saved_example_bytes(destination, ref_block) == encoded
-                    except OSError:
-                        same = False
+                    except OSError as error:
+                        raise ValueError(f"Cannot compare {ref_block.rst_file}:{ref_block.line_start} "
+                                         f"with {rst_file}:{block.line_start} in project {project}: "
+                                         f"{error}") from error
                     kind = "Duplicate complete example" if same else "MD5 collision"
                     raise ValueError(f"{kind} in project {project}: "
                                      f"{ref_block.rst_file}:{ref_block.line_start} and "
