@@ -79,8 +79,8 @@ Covers:
 NOTE: check_block() sets the toolchain up for every block before any early return, so a
 test needs the Ada toolchain even when it stops at a no-check block or a cache hit and
 never reaches a compiler.  Every test that calls check_block() therefore carries the
-`toolchain` marker; only the Diag repr tests and the two check_code_block_json() tests
-that bail out on a missing file are free of it.
+`toolchain` marker. The Diag repr tests and checks that reject missing or malformed
+block metadata can run without the toolchain.
 """
 import ast
 import copy
@@ -669,6 +669,27 @@ class TestCheckCodeBlockJson:
         ccb.check_code_block_json(missing)
         captured = capsys.readouterr()
         assert "ERROR" in captured.out
+
+    _failure = {"line": 2, "text_hash": None, "message": "source extraction failed"}
+
+    @pytest.mark.parametrize("failures", [
+        pytest.param(_failure, id="not-a-list"),
+        pytest.param(["failure"], id="not-an-entry"),
+        pytest.param([{"line": 2, "message": "missing hash field"}], id="missing-key"),
+        pytest.param([dict(_failure, line=True)], id="boolean-line"),
+        pytest.param([_failure, _failure], id="repeated-line"),
+        pytest.param([dict(_failure, line=5)], id="current-block-line"),
+        pytest.param([dict(_failure, text_hash="a" * 32)], id="short-hash"),
+        pytest.param([dict(_failure, message=None)], id="non-text-message"),
+    ])
+    def test_malformed_accumulation_failures_reject_the_block(self, tmp_path, capsys, failures):
+        record = vars(_make_block(line_start=5)).copy()
+        record["accumulation_failures"] = failures
+        path = tmp_path / BLOCK_INFO_FILENAME
+        path.write_text(json.dumps(record))
+
+        assert ccb.check_code_block_json(str(path)) is True
+        assert f"{path}: Invalid accumulation failure" in capsys.readouterr().out
 
     @pytest.mark.toolchain
     def test_valid_nocheck_block_json_returns_false(self, work_dir):
