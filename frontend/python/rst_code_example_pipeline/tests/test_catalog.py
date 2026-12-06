@@ -93,6 +93,35 @@ class TestCatalogExport:
         assert summary["timestamp"] == result["timestamp"]
         assert summary["last_successful"]["timestamp"] == previous["timestamp"]
 
+    def test_refresh_preserves_a_current_inventory_export(self, tmp_path):
+        state, *_ = _stored(tmp_path)
+        # A rewrite would discard this valid but noncanonical formatting.
+        original = state.path.read_bytes() + b"\n\n"
+        state.path.write_bytes(original)
+        modified = state.path.stat().st_mtime_ns
+
+        state.catalog.refresh_inventory_export()
+
+        assert state.path.read_bytes() == original
+        assert state.path.stat().st_mtime_ns == modified
+
+    @pytest.mark.parametrize(
+        "contents", [None, b"{", b"\xff"], ids=["missing", "invalid-json", "invalid-utf8"]
+    )
+    def test_refresh_restores_the_inventory_from_the_catalog(self, tmp_path, capsys, contents):
+        state, *_ = _stored(tmp_path)
+        expected = json.loads(state.path.read_bytes())
+        if contents is None:
+            state.path.unlink()
+        else:
+            state.path.write_bytes(contents)
+
+        state.catalog.refresh_inventory_export()
+
+        assert json.loads(state.path.read_bytes()) == expected
+        diagnostic = f"{state.path}: Regenerating invalid inventory JSON"
+        assert (diagnostic in capsys.readouterr().out) == (contents is not None)
+
     @pytest.mark.parametrize("interface", ["api", "module_cli"])
     def test_missing_catalog_export_preserves_legacy_inventory(
         self, tmp_path, interface
