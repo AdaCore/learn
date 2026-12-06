@@ -314,9 +314,9 @@ def test_cleanup_stays_quiet_for_other_documents_and_subprojects(tmp_path, monke
     assert all(path.read_bytes() == contents for path, contents in saved.items())
 
 
-@pytest.mark.parametrize("separate_documents", [False, True])
+@pytest.mark.parametrize("change", ["same-document", "other-document", "saved-file"])
 def test_forced_md5_collision_preserves_existing_files_and_catalog_ownership(
-    tmp_path, monkeypatch, capsys, separate_documents
+    tmp_path, monkeypatch, capsys, change
 ):
     from types import SimpleNamespace
 
@@ -332,10 +332,14 @@ def test_forced_md5_collision_preserves_existing_files_and_catalog_ownership(
     source, build = tmp_path / "lesson.rst", tmp_path / "build"
     source.write_text(section(simple_program()))
     assert extract(source, build, monkeypatch) is False
-    path, saved = records(build)[0]
+    path, _ = records(build)[0]
+    changed = tmp_path / "other.rst" if change == "other-document" else source
+    if change == "saved-file":
+        # The catalog and block metadata still match the incoming document.
+        (path.parent / "main.c").write_text("int main(void) { return 7; }\n")
+    else:
+        changed.write_text(section(simple_program().replace("return 0", "return 1")))
     original = {p.name: p.read_bytes() for p in path.parent.iterdir() if p.is_file()}
-    changed = tmp_path / "other.rst" if separate_documents else source
-    changed.write_text(section(simple_program().replace("return 0", "return 1")))
     assert extract(changed, build, monkeypatch) is True
     assert "MD5 collision" in capsys.readouterr().out
     assert {
@@ -343,7 +347,7 @@ def test_forced_md5_collision_preserves_existing_files_and_catalog_ownership(
     } == original
     entry = Inventory(build).sources[str(source)]
     reference = path.relative_to(build).as_posix()
-    if separate_documents:
+    if change == "other-document":
         assert reference in entry["records"]
     else:
         assert reference in entry["retained_records"]
