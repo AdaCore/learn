@@ -915,20 +915,6 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
 
         latest_project_dir = "latest"
 
-        def init_project_dir(project):
-            project_dir = get_project_dir(project)
-
-            if os.path.exists(project_dir):
-                if verbose:
-                    print("Project directory already exists: " + project_dir)
-                    print("Removing 'latest'...")
-                shutil.rmtree(project_dir + "/" + latest_project_dir,
-                              ignore_errors=True)
-
-            os.makedirs(project_dir, exist_ok=True)
-
-            return project_dir
-
         project_dir = get_project_dir(project)
         os.makedirs(project_dir, exist_ok=True)
         current_examples: dict[str, tuple[blocks.CodeBlock, bytes]] = {}
@@ -946,7 +932,10 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
             current_references.update(
                 (Path(project_dir) / public_md5 / constants.BLOCK_INFO_FILENAME).as_posix()
                 for public_md5 in current_examples)
-        init_project_dir(project)
+        if verbose:
+            print("Project directory already exists: " + project_dir)
+            print("Removing 'latest'...")
+        shutil.rmtree(Path(project_dir) / latest_project_dir, ignore_errors=True)
         current_sources: set[str] = set()
         emitted_directories: set[Path] = set()
         preserved_directories: set[Path] = set()
