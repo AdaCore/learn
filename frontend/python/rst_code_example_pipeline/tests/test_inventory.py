@@ -967,8 +967,9 @@ class TestEnrichedSelection:
         with pytest.raises(ValueError):
             ep.ProjectsList(projects, records, sources)
 
+    @pytest.mark.parametrize("jobs", [1, 2])
     def test_valid_enriched_empty_selection_does_not_refresh_or_write_inventory(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, capsys, jobs
     ):
         path = tmp_path / "selection.json"
         ep.ProjectsList(records={}, sources={}).to_json_file(str(path))
@@ -987,7 +988,17 @@ class TestEnrichedSelection:
             lambda *args: pytest.fail("empty selection must not refresh inventory"),
         )
 
-        assert check_projects.check_projects(str(tmp_path), str(path)) is False
+        monkeypatch.setattr(
+            check_projects, "ProcessPoolExecutor",
+            lambda **kwargs: pytest.fail("empty selection started a worker pool"),
+        )
+        monkeypatch.setattr(
+            catalog.Catalog, "refresh_inventory_export",
+            lambda self: pytest.fail("empty selection refreshed the inventory export"),
+        )
+
+        assert check_projects.check_projects(str(tmp_path), str(path), jobs=jobs) is False
+        assert capsys.readouterr() == ("", "")
         assert path.read_bytes() == before
         assert store.path.read_bytes() == state_before
 
