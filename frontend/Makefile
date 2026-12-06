@@ -219,6 +219,11 @@ test_parser:                                                                   #
 	@coverage run --source=widget,footnote_checks,rst_code_example_pipeline.chop,rst_code_example_pipeline.resource -m unittest discover --start-directory sphinx
 	@coverage report --fail-under=90 -m
 
+# Parser discovery skips tests/pdf because it has no __init__.py. The books
+# workflow runs this module explicitly with the PDF tools installed.
+test_pdf_example_references:                                                   ## Verify saved example references in a compiled PDF (epub VM).
+	@cd sphinx && python -m unittest -v tests.pdf.test_pdf_example_references
+
 test_rst_pipeline:                                                             ## Test the rst_code_example_pipeline package (epub VM).
 	@cd python/rst_code_example_pipeline && pytest
 
@@ -436,5 +441,5 @@ cleantest:                                                                     #
 	$(SPHINXBUILD) -M $@ $(CONTENT_DIR) \
 	"$(BUILDDIR)" $(SPHINXOPTS) $(O) -v -c "$(SPHINXCONF)"
 
-.PHONY: Makefile help test_content test_engine \
+.PHONY: Makefile help test_content test_engine test_pdf_example_references \
 	pdf_books epub_books $(BOOKS)
