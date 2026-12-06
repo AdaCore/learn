@@ -13,6 +13,7 @@ import pytest
 from rst_code_example_pipeline import blocks, catalog, check_projects, checks, constants
 from rst_code_example_pipeline import extract_projects as ep, identities, inventory
 from .catalog_helpers import legacy_store, replace_result_payload
+from .catalog_test_fixtures import _published
 from .inventory_helpers import (
     BUILD_NAME,
     FIXTURES,
@@ -718,6 +719,33 @@ class TestInventoryOwnership:
 # ---------------------------------------------------------------------------
 
 class TestRecordedChecking:
+    @pytest.mark.parametrize("difference", [None, "fingerprint", "status"])
+    def test_reuse_takes_its_timestamp_from_matching_catalog_evidence(
+        self, tmp_path, difference
+    ):
+        store, source, reference, path, block, saved = _published(tmp_path)
+        result = checks.BlockCheck(
+            block.text_hash, block.text_hash_short, timestamp=saved["timestamp"] + 100,
+            fingerprint=saved["fingerprint"], status_ok=saved["status_ok"],
+        )
+        inventory.record_check(str(path), result, result.fingerprint)
+        if difference == "fingerprint":
+            result.fingerprint = _sha(b"different checking inputs")
+        elif difference == "status":
+            result.status_ok = not saved["status_ok"]
+
+        inventory.record_check(str(path), result, result.fingerprint, reused=True)
+
+        summary = inventory.Inventory(store.root).sources[str(source)]["records"][reference]["check"]
+        if difference is None:
+            assert summary["timestamp"] == saved["timestamp"]
+            assert summary["last_successful"] == {
+                "timestamp": saved["timestamp"], "fingerprint": saved["fingerprint"],
+            }
+        else:
+            assert summary is None
+        assert store.catalog.result(reference) == saved
+
     @pytest.mark.parametrize(
         "prior", ["none", "matching", "different", "status", "missing_identity"]
     )
@@ -923,6 +951,15 @@ class TestRecordedChecking:
         assert store.path.read_bytes() == before
         assert store.catalog.sources()[0] == canonical
         assert unowned.relative_to(store.root).as_posix() not in store.catalog.records()
+
+        legacy = legacy_store(inventory.Inventory(store.root))
+        owned = legacy.sources[str(tmp_path / LESSON_NAME)]["records"]
+        assert path.relative_to(legacy.root).as_posix() in owned
+        before = (legacy.path.read_bytes(), legacy.path.stat().st_mtime_ns)
+        inventory.record_check(str(unowned), result, None)
+
+        assert (legacy.path.read_bytes(), legacy.path.stat().st_mtime_ns) == before
+        assert not legacy.catalog.exists
 
 
 # ---------------------------------------------------------------------------
