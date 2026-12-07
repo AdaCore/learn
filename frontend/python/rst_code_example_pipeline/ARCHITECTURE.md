@@ -1606,7 +1606,9 @@ Two documents in the same build directory also cannot claim the same
 example directory. For example, if
 [another ReST file](#tracking-sources-across-extractions) declares the same
 program with the same settings and project, the second extraction reports a
-duplicate and preserves the first document's files.
+duplicate and preserves the first document's files. If extraction cannot
+read the first document's saved files to compare them, it reports the
+read error and preserves the directory.
 
 While one extractor chooses output directories and saves the catalog,
 another extractor using the same build directory must wait for the

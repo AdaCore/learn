@@ -298,6 +298,28 @@ def test_unverified_example_warns_and_is_preserved_without_inventory_adoption(
     assert reference not in entry.get("retained_records", {})
 
 
+def test_missing_owned_metadata_is_reported_by_inventory_cleanup(tmp_path, monkeypatch, capsys):
+    source, build = tmp_path / "lesson.rst", tmp_path / "build"
+    source.write_text(section(simple_program()))
+    assert extract(source, build, monkeypatch) is False
+    metadata, _ = records(build)[0]
+    saved_code = metadata.parent / "main.c"
+    before = saved_code.read_bytes()
+    metadata.unlink()
+    source.write_text(section(simple_program().replace("return 0", "return 1")))
+    capsys.readouterr()
+
+    with pytest.raises(ValueError, match="Obsolete owned record is unavailable") as error:
+        extract(source, build, monkeypatch)
+
+    assert str(metadata) in str(error.value)
+    assert "Project cleanup skipped the example directory" not in capsys.readouterr().out
+    assert saved_code.read_bytes() == before
+    entry = Inventory(build).sources[str(source)]
+    assert entry["complete"] is False
+    assert metadata.relative_to(build).as_posix() in entry["retained_records"]
+
+
 def test_cleanup_stays_quiet_for_other_documents_and_subprojects(tmp_path, monkeypatch, capsys):
     source, other = tmp_path / "lesson.rst", tmp_path / "other.rst"
     build = tmp_path / "build"
@@ -314,9 +336,9 @@ def test_cleanup_stays_quiet_for_other_documents_and_subprojects(tmp_path, monke
     assert all(path.read_bytes() == contents for path, contents in saved.items())
 
 
-@pytest.mark.parametrize("separate_documents", [False, True])
+@pytest.mark.parametrize("change", ["same-document", "other-document", "saved-file"])
 def test_forced_md5_collision_preserves_existing_files_and_catalog_ownership(
-    tmp_path, monkeypatch, capsys, separate_documents
+    tmp_path, monkeypatch, capsys, change
 ):
     from types import SimpleNamespace
 
@@ -332,10 +354,14 @@ def test_forced_md5_collision_preserves_existing_files_and_catalog_ownership(
     source, build = tmp_path / "lesson.rst", tmp_path / "build"
     source.write_text(section(simple_program()))
     assert extract(source, build, monkeypatch) is False
-    path, saved = records(build)[0]
+    path, _ = records(build)[0]
+    changed = tmp_path / "other.rst" if change == "other-document" else source
+    if change == "saved-file":
+        # The catalog and block metadata still match the incoming document.
+        (path.parent / "main.c").write_text("int main(void) { return 7; }\n")
+    else:
+        changed.write_text(section(simple_program().replace("return 0", "return 1")))
     original = {p.name: p.read_bytes() for p in path.parent.iterdir() if p.is_file()}
-    changed = tmp_path / "other.rst" if separate_documents else source
-    changed.write_text(section(simple_program().replace("return 0", "return 1")))
     assert extract(changed, build, monkeypatch) is True
     assert "MD5 collision" in capsys.readouterr().out
     assert {
@@ -343,11 +369,42 @@ def test_forced_md5_collision_preserves_existing_files_and_catalog_ownership(
     } == original
     entry = Inventory(build).sources[str(source)]
     reference = path.relative_to(build).as_posix()
-    if separate_documents:
+    if change == "other-document":
         assert reference in entry["records"]
     else:
         assert reference in entry["retained_records"]
         assert entry["complete"] is False
+
+
+@pytest.mark.parametrize("filename", ["main.c", "main.gpr", "main.adc", "main_spark.gpr", "main_spark.adc"])
+def test_unreadable_foreign_example_reports_why_it_cannot_be_compared(
+    tmp_path, monkeypatch, capsys, filename
+):
+    source, other = tmp_path / "lesson.rst", tmp_path / "other.rst"
+    build = tmp_path / "build"
+    example = section(simple_program())
+    if filename.startswith("main_spark"):
+        example = section(
+            "!main.adb\nprocedure Main is begin null; end Main;",
+            language="ada", main="main.adb", button="prove_button manual_chop",
+        )
+    source.write_text(example)
+    other.write_text("Another lesson.\n\n" + example)
+    assert extract(source, build, monkeypatch) is False
+    path, saved = records(build)[0]
+    missing = path.parent / filename
+    missing.unlink()
+    before = {p.name: p.read_bytes() for p in path.parent.iterdir() if p.is_file()}
+
+    assert extract(other, build, monkeypatch) is True
+    output = capsys.readouterr().out
+    diagnostic = next(line for line in output.splitlines() if "Cannot compare" in line)
+    assert f"{source}:{saved.line_start} with {other}:{saved.line_start + 2} " in diagnostic
+    assert str(missing) in diagnostic
+    assert "MD5 collision" not in output and "Duplicate complete example" not in output
+    assert {p.name: p.read_bytes() for p in path.parent.iterdir() if p.is_file()} == before
+    reference = path.relative_to(build).as_posix()
+    assert reference in Inventory(build).sources[str(source)]["records"]
 
 
 def test_damaged_metadata_cannot_erase_a_foreign_catalog_record(

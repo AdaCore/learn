@@ -17,6 +17,7 @@ from rst_code_example_pipeline import (
 from rst_code_example_pipeline import extract_projects as ep, extraction_cache as ec
 
 from . import incremental_helpers as inputs
+from .environment_helpers import NEW, OLD, install_tool, tool_roots
 from .identity_helpers import all_bytes, run
 
 
@@ -50,6 +51,33 @@ class TestIncrementalSelection:
             incremental.select(root, [], changed_files=["lesson.rst"])
 
         assert not root.exists()
+
+    @pytest.mark.parametrize("name", ["removed.rst", "recorded.txt"])
+    def test_explicit_missing_source_remains_selected_for_removal(self, tmp_path, name):
+        store, _ = inputs.baseline(tmp_path, ("recorded.txt",))
+        source = tmp_path / name
+        source.unlink(missing_ok=True)
+        before = inputs.evidence(store.root)
+
+        selected = incremental.select(store.root, [str(source)], changed_files=[str(source)])
+
+        assert selected.changed == []
+        assert selected.removed == [str(source)]
+        assert selected.reasons == {str(source): "source removed"}
+        assert inputs.evidence(store.root) == before
+
+    def test_recorded_source_replaced_by_directory_is_rejected(self, tmp_path):
+        store, (saved, hint) = inputs.baseline(tmp_path, (inputs.SCOPED_FIRST, inputs.SCOPED_SECOND))
+        source = saved[0]
+        source.unlink()
+        source.mkdir()
+        before = inputs.evidence(store.root)
+
+        with pytest.raises(ValueError, match="Incremental source is not a regular file") as error:
+            incremental.select(store.root, [str(source.parent)], changed_files=[str(hint[0])])
+
+        assert str(source) in str(error.value)
+        assert inputs.evidence(store.root) == before
 
     @pytest.mark.parametrize(
         "shape", ["missing_directory", "fifo", "outside_hint", "non_rst_hint"]
@@ -250,29 +278,44 @@ class TestIncrementalSelection:
         assert selected.changed == [str(paths[0][0])]
         assert str(paths[1][0]) not in selected.reasons
 
-    @pytest.mark.parametrize("change", ["path", "version", "selection", "unknown"])
+    def test_output_relocated_outside_the_build_requires_extraction(self, tmp_path):
+        store, (hint, saved) = inputs.baseline(
+            tmp_path, (inputs.SCOPED_FIRST, inputs.SCOPED_SECOND)
+        )
+        source, _, metadata, _ = saved
+        outside = tmp_path / "relocated-example"
+        metadata.parent.rename(outside)
+        metadata.parent.symlink_to(outside, target_is_directory=True)
+        before = inputs.evidence(outside)
+
+        selected = incremental.select(
+            store.root, [str(tmp_path / inputs.SCOPE_NAME)], changed_files=[str(hint[0])]
+        )
+
+        assert selected.changed == sorted([str(hint[0]), str(source)])
+        assert selected.reasons[str(source)] == "output escapes build directory"
+        assert inputs.evidence(outside) == before
+
+    @pytest.mark.parametrize("change", ["unchanged", "path", "version", "selection", "unknown"])
     def test_relevant_chopping_identity_changes_refresh_and_restore_selected_tools(
         self, tmp_path, monkeypatch, change
     ):
-        store, paths = inputs.baseline(tmp_path)
-        source, reference, path, block = paths[0]
+        store, paths = inputs.baseline(tmp_path, (inputs.SCOPED_FIRST, inputs.SCOPED_SECOND))
         original = {"path": "/private/tool-one/gnatchop", "version": "fixture one"}
-        block.language, block.manual_chop = "ada", False
-        block.gnat_version = ["selected", "fixture-one"]
-        block.extraction = {
-            "key": inputs.RECORDED_EXTRACTION_KEY,
-            "inputs": ec.inputs(block, tool_identity=original),
-        }
-        if change == "selection":
-            block.gnat_version = ["selected", "fixture-two"]
-        block.to_json_file(str(path))
-        store.replace_source(
-            str(source),
-            inventory.digest(source.read_bytes()),
-            [reference],
-            True,
-            extraction=ec.source_provenance(),
-        )
+        selection = ["selected", "fixture-two" if change == "selection" else "fixture-one"]
+        for source, reference, path, block in paths:
+            block.language, block.manual_chop = "ada", False
+            block.gnat_version = ["selected", "fixture-one"]
+            block.extraction = {
+                "key": inputs.RECORDED_EXTRACTION_KEY,
+                "inputs": ec.inputs(block, tool_identity=original),
+            }
+            block.gnat_version = selection
+            block.to_json_file(str(path))
+            store.replace_source(
+                str(source), inventory.digest(source.read_bytes()), [reference], True,
+                extraction=ec.source_provenance(),
+            )
         current = None if change == "unknown" else dict(original)
         if change in {"path", "version"}:
             assert current is not None
@@ -285,7 +328,7 @@ class TestIncrementalSelection:
 
         @contextmanager
         def environment(actual, commands=()):
-            assert actual.gnat_version == block.gnat_version
+            assert actual.gnat_version == selection
             assert commands == ("gnatchop",)
             calls.append("environment")
             active.append(chosen_environment)
@@ -321,7 +364,10 @@ class TestIncrementalSelection:
             store.root, [str(tmp_path)], changed_files=[str(hint)]
         )
 
-        assert str(source) in selected.changed
+        expected = [str(hint)]
+        if change != "unchanged":
+            expected.extend(str(source) for source, _, _, _ in paths)
+        assert selected.changed == sorted(expected)
         assert {
             name: calls.count(name) for name in ("environment", "probe", "restore")
         } == {
@@ -331,6 +377,38 @@ class TestIncrementalSelection:
         }
         assert active == []
         assert Path.cwd() == before
+
+    def test_chopping_tool_changes_only_refresh_sources_using_that_gnat_version(
+        self, tmp_path, tool_roots
+    ):
+        _, tools = tool_roots
+        store, paths = inputs.baseline(tmp_path, (inputs.SCOPED_FIRST, inputs.SCOPED_SECOND))
+        for (source, reference, metadata, block), version in zip(paths, (OLD, NEW)):
+            block.language, block.manual_chop = "ada", False
+            block.gnat_version = ["selected", version]
+            block.gprbuild_version = ["default", ""]
+            block.gnatprove_version = ["default", ""]
+            with incremental.toolchain_setup.environment(block, ("gnatchop",)) as env:
+                block.extraction = {
+                    "key": inputs.RECORDED_EXTRACTION_KEY,
+                    "inputs": ec.inputs(block, env=env),
+                }
+            block.to_json_file(str(metadata))
+            store.replace_source(
+                str(source), inventory.digest(source.read_bytes()), [reference], True,
+                extraction=ec.source_provenance(),
+            )
+
+        hint = tmp_path / inputs.HINT_NAME
+        hint.write_text("New prose input.\n")
+        selected = incremental.select(store.root, [str(tmp_path)], changed_files=[str(hint)])
+        assert selected.changed == [str(hint)]
+
+        install_tool(tools[("gnat", NEW, "gnatchop")], "updated chopping tool")
+        selected = incremental.select(store.root, [str(tmp_path)], changed_files=[str(hint)])
+        affected = str(paths[1][0])
+        assert selected.changed == sorted([str(hint), affected])
+        assert selected.reasons[affected] == "chopping inputs or tool changed"
 
 
 # ---------------------------------------------------------------------------

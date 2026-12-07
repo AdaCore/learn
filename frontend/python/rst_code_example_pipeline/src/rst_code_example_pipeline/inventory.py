@@ -660,10 +660,10 @@ class Inventory:
 
         The method installs the new entry in memory. A partial update without
         current_references calls [save()](inventory.py) without pruning. Other updates call
-        [_save()](inventory.py) with cleanup deferred until all requested source and
-        summary comparisons succeed, before database commit. A conflict before the
-        callback leaves those directories untouched. This guard does not cover output
-        already changed by extraction before this method was called.
+        [_save()](inventory.py). When there are earlier records, cleanup runs after
+        all requested source and summary comparisons succeed, before database commit.
+        A conflict before the callback leaves those directories untouched. This guard
+        does not cover output already changed by extraction before this method was called.
 
         If cleanup fails, the callback restores the previous in-memory entry. With no
         previous entry but older records, it instead retains incomplete cleanup rows. If
@@ -726,12 +726,10 @@ class Inventory:
                                     {**records, **dict.fromkeys(protected)})
             except BaseException:
                 if previous is None:
-                    self.sources.pop(source, None)
-                    if old_records:
-                        self.sources[source] = {
-                            "source_hash": None, "complete": False, "records": {},
-                            "projects": {}, "retained_records": _ownership_records(old_records)}
-                        legacy_cleanup_failed = True
+                    self.sources[source] = {
+                        "source_hash": None, "complete": False, "records": {},
+                        "projects": {}, "retained_records": _ownership_records(old_records)}
+                    legacy_cleanup_failed = True
                 else:
                     self.sources[source] = previous
                 raise
@@ -741,7 +739,7 @@ class Inventory:
             self.save()
         else:
             try:
-                self._save(source, reconcile)
+                self._save(source, reconcile if old_records else None)
             except Exception:
                 if legacy_cleanup_failed:
                     self.save()

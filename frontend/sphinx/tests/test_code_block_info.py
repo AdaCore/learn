@@ -25,6 +25,7 @@ from .pipeline_support import (
     file_snapshot,
     run_command,
     run_wrapper,
+    sphinx_environment,
 )
 
 PROJECT = "Example"
@@ -216,7 +217,7 @@ class TestDirectiveSourceOccurrence(PipelineWorkspace):
 
     def test_real_html_and_epub_builds_preserve_occurrence_outputs(self):
         copy_fixture("conf.py", self.root / "conf.py")
-        environment = dict(os.environ, SRC_TEST_DIR=str(self.build))
+        environment = sphinx_environment(self.build)
 
         for builder, page_name in (("html", "lesson.html"), ("epub", "lesson.xhtml")):
             with self.subTest(builder=builder):
@@ -265,7 +266,9 @@ class TestSelectedWrapper(PipelineWorkspace):
         checked = json.loads(
             (client_path.parent / constants.BLOCK_CHECKS_FILENAME).read_text()
         )
-        self.assertTrue(checked["status_ok"])
+        self.assertTrue(checked["checks"]["RUN"]["status_ok"])
+        self.assertFalse(checked["checks"]["ACCUMULATION"]["status_ok"])
+        self.assertFalse(checked["status_ok"])
         self.assertEqual(
             (client_path.parent / "values.h").read_text(), "#define VALUE 1"
         )
@@ -275,12 +278,14 @@ class TestSelectedWrapper(PipelineWorkspace):
         repaired = run_wrapper(self.build, self.source)
 
         self.assertEqual(repaired.returncode, 0, repaired.stdout + repaired.stderr)
-        current = [
-            self.read_block(path)
-            for path in self.build.rglob(constants.BLOCK_INFO_FILENAME)
-        ]
+        current = list(self.build.rglob(constants.BLOCK_INFO_FILENAME))
         self.assertEqual(len(current), 2)
-        self.assertEqual(sum(block.run_it for block in current), 1)
+        clients = [path for path in current if self.read_block(path).run_it]
+        self.assertEqual(len(clients), 1)
+        checked = json.loads(
+            (clients[0].parent / constants.BLOCK_CHECKS_FILENAME).read_text()
+        )
+        self.assertTrue(checked["status_ok"])
 
 
 # ---------------------------------------------------------------------------

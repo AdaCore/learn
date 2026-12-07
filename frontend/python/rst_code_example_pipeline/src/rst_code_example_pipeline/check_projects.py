@@ -242,61 +242,58 @@ def get_projects(build_dir: str, projects_list_file: str | None = None,
                 skipped.append(projects_list_file)
             return {}
 
-        if extracted_projects:
-            if extracted_projects.records is not None:
-                root = Path.cwd()
-                paths: dict[str, str] = {}
-                expected_records: dict[str, dict] | None = (
-                    {} if extracted_projects.sources is not None else None)
-                for source, references in extracted_projects.records.items():
-                    for reference in references:
-                        try:
-                            path = (root / reference).resolve()
-                            normalized_source = identities.source_path(source)
-                            if not path.is_relative_to(root):
-                                raise ValueError("record escapes build directory")
-                            previous = paths.get(str(path))
-                            if previous is not None and previous != normalized_source:
-                                raise ValueError("record belongs to conflicting sources")
-                            paths[str(path)] = normalized_source
-                            if expected_records is not None:
-                                assert extracted_projects.sources is not None
-                                expected = extracted_projects.sources[normalized_source]["records"][reference]
-                                previous_expected = expected_records.get(str(path))
-                                if previous_expected is not None and previous_expected != expected:
-                                    raise ValueError("record has conflicting enriched metadata")
-                                expected_records[str(path)] = expected
-                        except (OSError, ValueError) as error:
-                            print("ERROR: Invalid selected record {}: {}".format(
-                                reference, error))
-                            if skipped is not None:
-                                skipped.append(reference)
-                if paths:
+        if extracted_projects.records is not None:
+            root = Path.cwd()
+            paths: dict[str, str] = {}
+            expected_records: dict[str, dict] | None = (
+                {} if extracted_projects.sources is not None else None)
+            for source, references in extracted_projects.records.items():
+                for reference in references:
                     try:
-                        source_inventory.adopt_legacy()
-                        if source_inventory.catalog.exists:
-                            current = source_inventory.catalog.records(
-                                [str(Path(path).relative_to(root)) for path in paths])
-                            for path, source in list(paths.items()):
-                                row = current.get(Path(path).relative_to(root).as_posix())
-                                if row is None or row["source"] != source:
-                                    print("ERROR: Selected record is not current in catalog: " + path)
-                                    if skipped is not None:
-                                        skipped.append(path)
-                                    paths.pop(path)
-                    except (OSError, ValueError, TypeError, RecursionError) as error:
-                        print("ERROR: Could not read selected catalog records: " + str(error))
+                        path = (root / reference).resolve()
+                        normalized_source = identities.source_path(source)
+                        if not path.is_relative_to(root):
+                            raise ValueError("record escapes build directory")
+                        previous = paths.get(str(path))
+                        if previous is not None and previous != normalized_source:
+                            raise ValueError("record belongs to conflicting sources")
+                        paths[str(path)] = normalized_source
+                        if expected_records is not None:
+                            assert extracted_projects.sources is not None
+                            expected = extracted_projects.sources[normalized_source]["records"][reference]
+                            previous_expected = expected_records.get(str(path))
+                            if previous_expected is not None and previous_expected != expected:
+                                raise ValueError("record has conflicting enriched metadata")
+                            expected_records[str(path)] = expected
+                    except (OSError, ValueError) as error:
+                        print("ERROR: Invalid selected record {}: {}".format(
+                            reference, error))
                         if skipped is not None:
-                            skipped.append(str(source_inventory.catalog_path))
-                        return {}
-                return get_blocks(list(paths), skipped, literal=True,
-                                  expected_sources=paths, expected_records=expected_records)
-            catalog_projects = list(extracted_projects.projects)
-            for prj in extracted_projects.projects:
-                json_files_regex_list.append(extract_projects.get_project_dir(prj) +
-                                            "/**/" + constants.BLOCK_INFO_FILENAME)
-        else:
-            print("WARNING: no projects found in file: " + projects_list_file)
+                            skipped.append(reference)
+            if paths:
+                try:
+                    source_inventory.adopt_legacy()
+                    if source_inventory.catalog.exists:
+                        current = source_inventory.catalog.records(
+                            [str(Path(path).relative_to(root)) for path in paths])
+                        for path, source in list(paths.items()):
+                            row = current.get(Path(path).relative_to(root).as_posix())
+                            if row is None or row["source"] != source:
+                                print("ERROR: Selected record is not current in catalog: " + path)
+                                if skipped is not None:
+                                    skipped.append(path)
+                                paths.pop(path)
+                except (OSError, ValueError, TypeError, RecursionError) as error:
+                    print("ERROR: Could not read selected catalog records: " + str(error))
+                    if skipped is not None:
+                        skipped.append(str(source_inventory.catalog_path))
+                    return {}
+            return get_blocks(list(paths), skipped, literal=True,
+                              expected_sources=paths, expected_records=expected_records)
+        catalog_projects = list(extracted_projects.projects)
+        for prj in extracted_projects.projects:
+            json_files_regex_list.append(extract_projects.get_project_dir(prj) +
+                                        "/**/" + constants.BLOCK_INFO_FILENAME)
     else:
         json_files_regex_list.append("./**/" + constants.BLOCK_INFO_FILENAME)
 

@@ -19,6 +19,18 @@ def copy_fixture(name, destination, group="occurrences"):
     return destination
 
 
+def sphinx_environment(build, *extra_paths):
+    """Let child processes import the checkout's extensions from fixture directories."""
+    paths = [str(path) for path in extra_paths]
+    paths.append(str(Path(__file__).resolve().parents[1]))
+    paths.extend(
+        str(Path(entry).resolve())
+        for entry in os.environ.get("PYTHONPATH", "").split(os.pathsep)
+        if entry
+    )
+    return dict(os.environ, SRC_TEST_DIR=str(build), PYTHONPATH=os.pathsep.join(paths))
+
+
 def run_command(command, timeout=PROCESS_TIMEOUT, **kwargs):
     """Bound execution and clean up the process group owned by this command."""
     process = subprocess.Popen(

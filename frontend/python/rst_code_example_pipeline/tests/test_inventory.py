@@ -13,6 +13,7 @@ import pytest
 from rst_code_example_pipeline import blocks, catalog, check_projects, checks, constants
 from rst_code_example_pipeline import extract_projects as ep, identities, inventory
 from .catalog_helpers import legacy_store, replace_result_payload
+from .catalog_test_fixtures import _published
 from .inventory_helpers import (
     BUILD_NAME,
     FIXTURES,
@@ -594,6 +595,20 @@ class TestInventoryOwnership:
 
         assert path.is_file()
 
+    def test_replacing_an_old_alias_with_its_target_preserves_the_example(self, tmp_path):
+        store, source, _, path, _ = _stored(tmp_path)
+        destination = path.parent.with_name("relocated")
+        path.parent.rename(destination)
+        path.parent.symlink_to(destination, target_is_directory=True)
+        reference = (destination / path.name).relative_to(store.root).as_posix()
+        before = {p.name: p.read_bytes() for p in destination.iterdir()}
+
+        store.replace_source(str(source), _sha(source.read_bytes()), [reference], True)
+
+        assert {p.name: p.read_bytes() for p in destination.iterdir()} == before
+        current = inventory.Inventory(store.root).sources[str(source)]["records"]
+        assert set(current) == {reference}
+
     @pytest.mark.parametrize("operation", ["record", "replace", "selected", "refresh"])
     def test_external_references_are_rejected_without_reading_or_deleting_foreign_output(
         self, tmp_path, operation
@@ -704,6 +719,33 @@ class TestInventoryOwnership:
 # ---------------------------------------------------------------------------
 
 class TestRecordedChecking:
+    @pytest.mark.parametrize("difference", [None, "fingerprint", "status"])
+    def test_reuse_takes_its_timestamp_from_matching_catalog_evidence(
+        self, tmp_path, difference
+    ):
+        store, source, reference, path, block, saved = _published(tmp_path)
+        result = checks.BlockCheck(
+            block.text_hash, block.text_hash_short, timestamp=saved["timestamp"] + 100,
+            fingerprint=saved["fingerprint"], status_ok=saved["status_ok"],
+        )
+        inventory.record_check(str(path), result, result.fingerprint)
+        if difference == "fingerprint":
+            result.fingerprint = _sha(b"different checking inputs")
+        elif difference == "status":
+            result.status_ok = not saved["status_ok"]
+
+        inventory.record_check(str(path), result, result.fingerprint, reused=True)
+
+        summary = inventory.Inventory(store.root).sources[str(source)]["records"][reference]["check"]
+        if difference is None:
+            assert summary["timestamp"] == saved["timestamp"]
+            assert summary["last_successful"] == {
+                "timestamp": saved["timestamp"], "fingerprint": saved["fingerprint"],
+            }
+        else:
+            assert summary is None
+        assert store.catalog.result(reference) == saved
+
     @pytest.mark.parametrize(
         "prior", ["none", "matching", "different", "status", "missing_identity"]
     )
@@ -910,6 +952,15 @@ class TestRecordedChecking:
         assert store.catalog.sources()[0] == canonical
         assert unowned.relative_to(store.root).as_posix() not in store.catalog.records()
 
+        legacy = legacy_store(inventory.Inventory(store.root))
+        owned = legacy.sources[str(tmp_path / LESSON_NAME)]["records"]
+        assert path.relative_to(legacy.root).as_posix() in owned
+        before = (legacy.path.read_bytes(), legacy.path.stat().st_mtime_ns)
+        inventory.record_check(str(unowned), result, None)
+
+        assert (legacy.path.read_bytes(), legacy.path.stat().st_mtime_ns) == before
+        assert not legacy.catalog.exists
+
 
 # ---------------------------------------------------------------------------
 # Checking selections with saved input evidence
@@ -967,8 +1018,9 @@ class TestEnrichedSelection:
         with pytest.raises(ValueError):
             ep.ProjectsList(projects, records, sources)
 
+    @pytest.mark.parametrize("jobs", [1, 2])
     def test_valid_enriched_empty_selection_does_not_refresh_or_write_inventory(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, capsys, jobs
     ):
         path = tmp_path / "selection.json"
         ep.ProjectsList(records={}, sources={}).to_json_file(str(path))
@@ -987,7 +1039,17 @@ class TestEnrichedSelection:
             lambda *args: pytest.fail("empty selection must not refresh inventory"),
         )
 
-        assert check_projects.check_projects(str(tmp_path), str(path)) is False
+        monkeypatch.setattr(
+            check_projects, "ProcessPoolExecutor",
+            lambda **kwargs: pytest.fail("empty selection started a worker pool"),
+        )
+        monkeypatch.setattr(
+            catalog.Catalog, "refresh_inventory_export",
+            lambda self: pytest.fail("empty selection refreshed the inventory export"),
+        )
+
+        assert check_projects.check_projects(str(tmp_path), str(path), jobs=jobs) is False
+        assert capsys.readouterr() == ("", "")
         assert path.read_bytes() == before
         assert store.path.read_bytes() == state_before
 

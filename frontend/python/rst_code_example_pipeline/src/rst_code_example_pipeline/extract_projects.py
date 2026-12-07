@@ -915,20 +915,6 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
 
         latest_project_dir = "latest"
 
-        def init_project_dir(project):
-            project_dir = get_project_dir(project)
-
-            if os.path.exists(project_dir):
-                if verbose:
-                    print("Project directory already exists: " + project_dir)
-                    print("Removing 'latest'...")
-                shutil.rmtree(project_dir + "/" + latest_project_dir,
-                              ignore_errors=True)
-
-            os.makedirs(project_dir, exist_ok=True)
-
-            return project_dir
-
         project_dir = get_project_dir(project)
         os.makedirs(project_dir, exist_ok=True)
         current_examples: dict[str, tuple[blocks.CodeBlock, bytes]] = {}
@@ -946,7 +932,10 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
             current_references.update(
                 (Path(project_dir) / public_md5 / constants.BLOCK_INFO_FILENAME).as_posix()
                 for public_md5 in current_examples)
-        init_project_dir(project)
+        if verbose:
+            print("Project directory already exists: " + project_dir)
+            print("Removing 'latest'...")
+        shutil.rmtree(Path(project_dir) / latest_project_dir, ignore_errors=True)
         current_sources: set[str] = set()
         emitted_directories: set[Path] = set()
         preserved_directories: set[Path] = set()
@@ -1018,12 +1007,11 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                          identities.source_path(str(Path(work_dir) / ref_block.rst_file)) != rst_file)):
                     preserved_directories.add(destination.resolve())
                     try:
-                        old_names = set(ref_block.effective_sources or ref_block.source_files)
-                        old_names.update(p.name for p in destination.iterdir()
-                                         if p.is_file() and p.suffix in {".gpr", ".adc"})
-                        same = identities.example_bytes(destination, ref_block, old_names) == encoded
-                    except OSError:
-                        same = False
+                        same = identities.saved_example_bytes(destination, ref_block) == encoded
+                    except OSError as error:
+                        raise ValueError(f"Cannot compare {ref_block.rst_file}:{ref_block.line_start} "
+                                         f"with {rst_file}:{block.line_start} in project {project}: "
+                                         f"{error}") from error
                     kind = "Duplicate complete example" if same else "MD5 collision"
                     raise ValueError(f"{kind} in project {project}: "
                                      f"{ref_block.rst_file}:{ref_block.line_start} and "
@@ -1041,10 +1029,7 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                                      f"{rst_file}:{block.line_start} ({block.accumulated_text_hash_short})")
                 if ref_block is not None:
                     try:
-                        old_names = set(ref_block.effective_sources or ref_block.source_files)
-                        old_names.update(p.name for p in destination.iterdir()
-                                         if p.is_file() and p.suffix in {".gpr", ".adc"})
-                        old_bytes = identities.example_bytes(destination, ref_block, old_names)
+                        old_bytes = identities.saved_example_bytes(destination, ref_block)
                     except (OSError, ValueError):
                         old_bytes = None
                     if (old_bytes is not None and old_bytes != encoded and
@@ -1125,7 +1110,7 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                 })
                 print_error(loc, message)
                 os.chdir(work_dir)
-                if publishing_directory is not None and publishing_directory.exists():
+                if publishing_directory is not None and os.path.lexists(publishing_directory):
                     if publishing_directory.is_symlink():
                         publishing_directory.unlink()
                     else:

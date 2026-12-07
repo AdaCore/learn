@@ -3,7 +3,6 @@
 from dataclasses import dataclass
 import hashlib
 import json
-import os
 from pathlib import Path
 import shutil
 import sys
@@ -11,7 +10,7 @@ import sys
 from rst_code_example_pipeline import blocks, catalog, constants, identities
 from rst_code_example_pipeline.chop import manual_chop
 
-from .pipeline_support import run_command
+from .pipeline_support import run_command, sphinx_environment
 
 FRONTEND = Path(__file__).resolve().parents[2]
 PACKAGE_TESTS = FRONTEND / "python" / "rst_code_example_pipeline" / "tests"
@@ -113,19 +112,9 @@ class RenderingHistory:
         shutil.copyfile(FIXTURES / "conf.py", self.docs / "conf.py")
         self.source = self.docs / LESSON_NAME
         self.selection = self.build / "selected.json"
-        paths = [str(STARTUP), str(FRONTEND / "sphinx")]
-        paths.extend(
-            str(Path(entry).resolve())
-            for entry in os.environ.get("PYTHONPATH", "").split(os.pathsep)
-            if entry
-        )
-        self.environment = dict(
-            os.environ,
-            SRC_TEST_DIR=str(self.build),
-            PYTHONPATH=os.pathsep.join(paths),
-            PIPELINE_TEST_PUBLIC_HASHES=json.dumps(
-                {"short": SHORT_HASH, "long": LONG_HASH}
-            ),
+        self.environment = sphinx_environment(self.build, STARTUP)
+        self.environment["PIPELINE_TEST_PUBLIC_HASHES"] = json.dumps(
+            {"short": SHORT_HASH, "long": LONG_HASH}
         )
 
     def run(self, *arguments):

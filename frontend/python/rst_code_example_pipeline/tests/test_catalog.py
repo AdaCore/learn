@@ -93,7 +93,36 @@ class TestCatalogExport:
         assert summary["timestamp"] == result["timestamp"]
         assert summary["last_successful"]["timestamp"] == previous["timestamp"]
 
-    @pytest.mark.parametrize("interface", ["api", "module_cli"])
+    def test_refresh_preserves_a_current_inventory_export(self, tmp_path):
+        state, *_ = _stored(tmp_path)
+        # A rewrite would discard this valid but noncanonical formatting.
+        original = state.path.read_bytes() + b"\n\n"
+        state.path.write_bytes(original)
+        modified = state.path.stat().st_mtime_ns
+
+        state.catalog.refresh_inventory_export()
+
+        assert state.path.read_bytes() == original
+        assert state.path.stat().st_mtime_ns == modified
+
+    @pytest.mark.parametrize(
+        "contents", [None, b"{", b"\xff"], ids=["missing", "invalid-json", "invalid-utf8"]
+    )
+    def test_refresh_restores_the_inventory_from_the_catalog(self, tmp_path, capsys, contents):
+        state, *_ = _stored(tmp_path)
+        expected = json.loads(state.path.read_bytes())
+        if contents is None:
+            state.path.unlink()
+        else:
+            state.path.write_bytes(contents)
+
+        state.catalog.refresh_inventory_export()
+
+        assert json.loads(state.path.read_bytes()) == expected
+        diagnostic = f"{state.path}: Regenerating invalid inventory JSON"
+        assert (diagnostic in capsys.readouterr().out) == (contents is not None)
+
+    @pytest.mark.parametrize("interface", ["api", "module_cli", "refresh"])
     def test_missing_catalog_export_preserves_legacy_inventory(
         self, tmp_path, interface
     ):
@@ -116,7 +145,9 @@ class TestCatalogExport:
         }
         path.write_text(json.dumps(payload))
         before = (path.read_bytes(), path.stat().st_mtime_ns)
-        if interface == "api":
+        if interface == "refresh":
+            catalog.Catalog(root).refresh_inventory_export()
+        elif interface == "api":
             with pytest.raises(catalog.CatalogError, match="(?i)catalog"):
                 catalog.Catalog(root).regenerate_exports()
         else:
@@ -1020,6 +1051,35 @@ class TestRawWarmPublication:
 # ---------------------------------------------------------------------------
 
 class TestFreshPublicationIdentity:
+    @pytest.mark.parametrize("damage", ["missing record", "wrong metadata hash"])
+    def test_inconsistent_source_record_preserves_the_published_result(self, tmp_path, damage):
+        state, source, reference, metadata, block, previous = _published(tmp_path)
+        store = state.catalog
+        token = store.token(reference)
+        assert token is not None
+        sources, _ = store.sources()
+        entry = sources[str(source)]
+        if damage == "missing record":
+            del entry["records"][reference]
+        else:
+            entry["records"][reference]["metadata_hash"] = inventory.digest(b"other metadata")
+        with store._connection(writable=True) as connection:
+            connection.execute(
+                "UPDATE sources SET payload=? WHERE source=?",
+                (json.dumps(entry), os.fsencode(source)),
+            )
+
+        exports = (state.path, metadata.with_name(constants.BLOCK_CHECKS_FILENAME))
+        before = [path.read_bytes() for path in exports]
+        result = _evidence(block, status=False, timestamp=previous["timestamp"] + 1)
+        with pytest.raises(catalog.CatalogError, match="Missing checking record in source entry"):
+            store.publish(reference, result, token, result["fingerprint"])
+
+        assert store.result(reference) == previous
+        assert store.token(reference) == token
+        assert store.sources()[0] == sources
+        assert [path.read_bytes() for path in exports] == before
+
     @pytest.mark.parametrize(
         "identity", ["legacy", "f" * 64, "F" * 128, "f" * 127, "f" * 129, "g" * 128]
     )
@@ -1076,6 +1136,34 @@ class TestFreshPublicationIdentity:
 # ---------------------------------------------------------------------------
 
 class TestFirstInitialization:
+    def test_temporary_cleanup_warning_preserves_the_initialization_error(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        store = catalog.Catalog(tmp_path)
+        pending = []
+        unlink = Path.unlink
+
+        def deny_install(source, destination):
+            assert destination == store.path
+            pending.append(Path(source))
+            raise PermissionError("catalog install denied")
+
+        def deny_pending_cleanup(path, **kwargs):
+            if path in pending:
+                raise PermissionError("temporary cleanup denied")
+            return unlink(path, **kwargs)
+
+        monkeypatch.setattr(catalog.os, "replace", deny_install)
+        monkeypatch.setattr(Path, "unlink", deny_pending_cleanup)
+        with pytest.raises(catalog.CatalogError, match="catalog install denied"):
+            store.initialize({})
+
+        leftover, = pending
+        warning = capsys.readouterr().out
+        assert f"{leftover}: Catalog temporary was not removed: temporary cleanup denied" in warning
+        assert leftover.is_file()
+        assert not store.exists
+
     @pytest.mark.parametrize("failure", ["schema", "result", "replace"])
     def test_initialization_failure_does_not_publish_partial_database_or_overwrite_legacy(
         self, tmp_path, monkeypatch, failure

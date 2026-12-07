@@ -264,7 +264,9 @@ class TestCatalogLocks:
             assert store.catalog.result(reference) == previous
         else:
             session.save(result, result.fingerprint)
-            assert store.catalog.result(reference)["timestamp"] == result.timestamp
+            saved = store.catalog.result(reference)
+            assert saved is not None
+            assert saved["timestamp"] == result.timestamp
 
         retry_count = 5 if contention == "persistent" else 2
         assert len(attempts) == retry_count + 1

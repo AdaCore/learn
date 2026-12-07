@@ -81,8 +81,13 @@ class TestContributionStorage:
         store = ec.SourceCache(tmp_path)
         fresh = store.prepare(block, lambda: own)
 
+        expected = [
+            ("z.c", "first\n\nlast\n"),
+            ("a.h", "\nsecond\n\n"),
+            ("empty.h", ""),
+        ]
+        assert [(source.basename, source.content) for source in fresh.sources] == expected
         assert not fresh.reused
-        assert fresh.sources is own
         assert fresh.key is not None
         assert len(fresh.key) == 128
         assert fresh.provenance is not None
@@ -96,11 +101,7 @@ class TestContributionStorage:
         assert warm.reused
         assert warm.key == fresh.key
         assert warm.provenance == fresh.provenance
-        assert [(source.basename, source.content) for source in warm.sources] == [
-            ("z.c", "first\n\nlast\n"),
-            ("a.h", "\nsecond\n\n"),
-            ("empty.h", ""),
-        ]
+        assert [(source.basename, source.content) for source in warm.sources] == expected
         assert warm.sources[0].content.endswith("\n")
         assert warm.sources[1].content.endswith("\n\n")
         assert warm.sources[2].content == ""
@@ -389,6 +390,31 @@ class TestContributionStorage:
             assert "Temporary extraction cache was not removed" in output
         else:
             assert pending == []
+
+    def test_unresolvable_cache_directory_preserves_cached_sources(self, tmp_path, monkeypatch):
+        store, block, previous, path = _stored(tmp_path)
+        before = (path.read_bytes(), path.stat().st_mtime_ns)
+        resolve = Path.resolve
+
+        def denied(directory, *args, **kwargs):
+            if directory == store.directory:
+                raise PermissionError("cache directory unavailable")
+            return resolve(directory, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "resolve", denied)
+
+        def expand():
+            return [Resource("z.c", ["int zero;"]), Resource("a.h", ["/* second */"])]
+
+        fresh = store.prepare(block, expand)
+        assert fresh.key is None and not fresh.reused
+        assert [(source.basename, source.content) for source in fresh.sources] == [
+            ("z.c", "int zero;"), ("a.h", "/* second */"),
+        ]
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+        path.unlink()
+        store.publish(previous)
+        assert not path.exists()
 
     @pytest.mark.parametrize("when", ["prepare", "publish"])
     def test_cache_directory_escape_does_not_read_or_write_external_state(

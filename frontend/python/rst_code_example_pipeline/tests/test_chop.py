@@ -14,6 +14,8 @@ Covers:
 - real_gnatchop: valid Ada, compiler_switches, error handler
   (requires the Ada toolchain)
 """
+import tempfile
+
 import pytest
 
 from rst_code_example_pipeline.chop import manual_chop, cheapo_gnatchop, real_gnatchop
@@ -215,6 +217,15 @@ class TestCheapoGnatchopEdgeCases:
         assert len(result) == 2
         assert result[0].basename == "a.adb"
         assert result[1].basename == "a.ads"
+
+
+def test_missing_gnatchop_in_selected_environment_removes_work_directory(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+    with pytest.raises(FileNotFoundError, match="Tool is unavailable: gnatchop"):
+        real_gnatchop(["procedure Main is begin null; end Main;"], env={"PATH": str(tmp_path)})
+
+    assert list(tmp_path.iterdir()) == []
 
 
 # ---------------------------------------------------------------------------
