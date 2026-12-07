@@ -29,7 +29,7 @@ Covers:
   and has neither a build nor a run recorded for it
 - the maximum-columns setting reaches the Ada syntax check, and the limit applied
   is the one that was asked for
-- a toolchain binary missing from PATH falls back to an unknown-version marker instead of aborting the check
+- each failed concrete version probe falls back independently without aborting
 - each of the three clean-up commands an Ada compile and run reaches is reported
   separately when it fails, the gnatprove --clean one naming the command it ran,
   and none of the failures affects the result
@@ -79,12 +79,14 @@ Covers:
 NOTE: check_block() sets the toolchain up for every block before any early return, so a
 test needs the Ada toolchain even when it stops at a no-check block or a cache hit and
 never reaches a compiler.  Every test that calls check_block() therefore carries the
-`toolchain` marker; only the Diag repr tests and the two check_code_block_json() tests
-that bail out on a missing file are free of it.
+`toolchain` marker. The Diag repr tests and checks that reject missing or malformed
+block metadata can run without the toolchain.
 """
 import ast
+import copy
 import json
 import os
+from contextlib import nullcontext
 import re
 import subprocess
 
@@ -95,6 +97,8 @@ import rst_code_example_pipeline.extract_projects as ep
 from rst_code_example_pipeline import blocks as _blocks_mod
 from rst_code_example_pipeline import checks as _checks_mod
 import rst_code_example_pipeline.toolchain_info as info
+
+BLOCK_INFO_FILENAME = "block_info.json"
 
 
 def _check_record(directory, block_record):
@@ -126,7 +130,7 @@ def _reported(block, captured) -> list[str]:
     reads as the explanation.
     """
     prefix = "at {}:{} (code block hash: {}): ".format(
-        block.rst_file, block.line_start, block.text_hash_short)
+        block.rst_file, block.line_start, block.accumulated_text_hash_short)
     return [line.split(prefix, 1)[1]
             for line in captured.out.splitlines() if prefix in line]
 
@@ -262,7 +266,7 @@ class TestDiagRepr:
 class TestCheckBlockNoCheck:
     def test_returns_false_when_no_check(self, tmp_path):
         block = _make_block(classes=["ada-nocheck"], no_check=True)
-        json_file = str(tmp_path / "block_info.json")
+        json_file = str(tmp_path / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
         result = ccb.check_block(block, json_file)
         assert result is False
@@ -280,7 +284,7 @@ class TestCheckBlockNoCheck:
         monkeypatch.setattr(S, "check_output", mock_check_output)
 
         block = _make_block(classes=["ada-nocheck"], no_check=True)
-        json_file = str(tmp_path / "block_info.json")
+        json_file = str(tmp_path / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
         ccb.check_block(block, json_file)
         # The only subprocess calls allowed are the toolchain setup calls (set_versions).
@@ -296,22 +300,23 @@ class TestCheckBlockNoCheck:
 
 @pytest.mark.toolchain
 class TestCheckBlockCacheHitOk:
-    def test_cache_hit_returns_false(self, work_dir):
-        """Prior check with status_ok=True and force_checks=False → return False."""
-        block = _make_block(buttons=["no"])
-        json_file = str(work_dir / "block_info.json")
+
+    def test_cache_hit_returns_false(self, work_dir, capsys):
+        """A completed unchanged check is reused without rewriting its record."""
+        (work_dir / "main.adb").write_text(MINIMAL_ADA_SOURCE)
+        block = _make_block(syntax_only=True, source_files=["main.adb"])
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
-        # Write a fake block_checks.json in the same directory
-        bc = _checks_mod.BlockCheck(
-            text_hash=block.text_hash,
-            text_hash_short=block.text_hash_short,
-        )
-        bc.status_ok = True
-        bc.to_json_file()  # writes block_checks.json in cwd
+        assert ccb.check_block(block, json_file) is False
 
-        result = ccb.check_block(block, json_file, force_checks=False)
-        assert result is False
+        record = _check_record(work_dir, json_file)
+        before = record.read_bytes()
+        capsys.readouterr()
+
+        assert ccb.check_block(block, json_file, verbose=True) is False
+        assert "already checked" in capsys.readouterr().out
+        assert record.read_bytes() == before
 
 
 # ---------------------------------------------------------------------------
@@ -320,40 +325,52 @@ class TestCheckBlockCacheHitOk:
 
 @pytest.mark.toolchain
 class TestCheckBlockCacheHitFail:
-    def test_cached_failure_returns_true(self, work_dir):
-        """Prior check with status_ok=False and force_checks=False → return True."""
-        block = _make_block(buttons=["no"])
-        json_file = str(work_dir / "block_info.json")
+
+    def test_cached_failure_returns_true(self, work_dir, capsys):
+        """A completed failed check is reused and still fails its caller."""
+        (work_dir / "main.adb").write_text("this is not Ada;\n")
+        block = _make_block(syntax_only=True, source_files=["main.adb"])
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
-        bc = _checks_mod.BlockCheck(
-            text_hash=block.text_hash,
-            text_hash_short=block.text_hash_short,
-        )
-        bc.status_ok = False
-        bc.to_json_file()
+        assert ccb.check_block(block, json_file) is True
 
-        result = ccb.check_block(block, json_file, force_checks=False)
-        assert result is True
+        record = _check_record(work_dir, json_file)
+        before = record.read_bytes()
+        capsys.readouterr()
 
-    def test_cached_none_status_ok_reruns(self, work_dir):
-        """status_ok=None in the cache means previous run was incomplete.
-        The code does `not ref_block_check.status_ok` which evaluates None as
-        falsy — so has_error=True and we return True. Verify this edge case."""
-        block = _make_block(buttons=["no"])
-        json_file = str(work_dir / "block_info.json")
+        assert ccb.check_block(block, json_file, verbose=True) is True
+
+        output = capsys.readouterr().out
+
+        assert "already checked" in output
+        assert "Previous check of example has failed" in output
+        assert record.read_bytes() == before
+
+    def test_cached_none_status_ok_reruns(self, work_dir, capsys):
+        """An incomplete result is replaced by an actual completed check."""
+        (work_dir / "main.adb").write_text(MINIMAL_ADA_SOURCE)
+        block = _make_block(syntax_only=True, source_files=["main.adb"])
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
-        bc = _checks_mod.BlockCheck(
-            text_hash=block.text_hash,
-            text_hash_short=block.text_hash_short,
-        )
-        bc.status_ok = None  # neither True nor False
-        bc.to_json_file()
+        assert ccb.check_block(block, json_file) is False
 
-        # `not None` is True → has_error = True
-        result = ccb.check_block(block, json_file, force_checks=False)
-        assert result is True
+        target = _check_record(work_dir, json_file)
+        incomplete = json.loads(target.read_text())
+        incomplete["status_ok"] = None
+        incomplete["timestamp"] = 1.0
+        target.write_text(json.dumps(incomplete))
+        capsys.readouterr()
+
+        assert ccb.check_block(block, json_file, verbose=True) is False
+        assert "already checked" not in capsys.readouterr().out
+
+        completed = json.loads(target.read_text())
+
+        assert completed["status_ok"] is True
+        assert completed["timestamp"] > 1.0
+        assert completed["checks"]["SYNTAX"]["status_ok"] is True
 
 
 @pytest.mark.toolchain
@@ -363,7 +380,7 @@ class TestCheckBlockCorruptCache:
         check_block(): the read failure is caught, no cached result is used,
         and a full check runs and completes normally instead."""
         block = _make_block(buttons=["no"])
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         # Let the package write the cache file, so that the corrupt one lands
@@ -410,21 +427,25 @@ class TestCheckBlockForceChecks:
             syntax_only=False,
             source_files=["main.adb"],
         )
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
-        stale = _checks_mod.BlockCheck(
-            text_hash=block.text_hash,
-            text_hash_short=block.text_hash_short,
-        )
+        assert ccb.check_block(block, json_file) is False
+
+        stale = _checks_mod.BlockCheck.from_json_file()
+
+        assert stale is not None and stale.fingerprint is not None
+
         stale.status_ok = False
         stale.to_json_file()
 
         result = ccb.check_block(block, json_file, force_checks=True)
+
         assert result is False, \
             "a recorded failure must not be returned when the checks are forced"
 
         rewritten = json.loads(_check_record(work_dir, json_file).read_text())
+
         assert rewritten["status_ok"] is True, \
             "the forced run must replace the stale record with its own result"
         assert "SYNTAX" in rewritten["checks"], \
@@ -456,7 +477,6 @@ class TestCheckBlockPreviousCheckLookupDisabled:
         outcome alone cannot tell a re-check apart from a lookup that happened
         to find nothing.
         """
-        monkeypatch.setattr(ccb, "LOOK_FOR_PREVIOUS_CHECKS", False)
 
         src = work_dir / "main.adb"
         src.write_text(MINIMAL_ADA_SOURCE)
@@ -467,22 +487,27 @@ class TestCheckBlockPreviousCheckLookupDisabled:
             syntax_only=False,
             source_files=["main.adb"],
         )
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
-        stale = _checks_mod.BlockCheck(
-            text_hash=block.text_hash,
-            text_hash_short=block.text_hash_short,
-        )
+        assert ccb.check_block(block, json_file) is False
+
+        stale = _checks_mod.BlockCheck.from_json_file()
+
+        assert stale is not None and stale.fingerprint is not None
+
         stale.status_ok = False
         stale.to_json_file()
+        monkeypatch.setattr(ccb, "LOOK_FOR_PREVIOUS_CHECKS", False)
 
         result = ccb.check_block(block, json_file, force_checks=False)
+
         assert result is False, \
             "with the lookup switched off, a recorded failure must not be " \
             "returned even though the checks were not forced"
 
         rewritten = json.loads(_check_record(work_dir, json_file).read_text())
+
         assert rewritten["status_ok"] is True, \
             "the run must replace the stale record with its own result"
         assert "SYNTAX" in rewritten["checks"], \
@@ -502,7 +527,6 @@ class TestCheckBlockPreviousCheckLookupDisabled:
         module global of that name is only the default the function was
         defined with and assigning to it afterwards changes nothing.
         """
-        monkeypatch.setattr(ccb, "LOOK_FOR_PREVIOUS_CHECKS", False)
 
         src = work_dir / "main.adb"
         src.write_text(MINIMAL_ADA_SOURCE)
@@ -513,18 +537,22 @@ class TestCheckBlockPreviousCheckLookupDisabled:
             syntax_only=False,
             source_files=["main.adb"],
         )
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
-        recorded = _checks_mod.BlockCheck(
-            text_hash=block.text_hash,
-            text_hash_short=block.text_hash_short,
-        )
+        assert ccb.check_block(block, json_file) is False
+
+        recorded = _checks_mod.BlockCheck.from_json_file()
+
+        assert recorded is not None and recorded.fingerprint is not None
+
         recorded.status_ok = True
         recorded.to_json_file()
+        monkeypatch.setattr(ccb, "LOOK_FOR_PREVIOUS_CHECKS", False)
 
         ccb.check_block(block, json_file, verbose=True, force_checks=False)
         captured = capsys.readouterr()
+
         assert "already checked" not in captured.out, \
             "with the lookup switched off, no block may be announced as " \
             "already checked: {}".format(captured.out)
@@ -545,7 +573,7 @@ class TestCheckBlockNoButtons:
         # keeps a cached result from short-circuiting all of that.
 
         block = _make_block(buttons=[], syntax_only=False, no_check=False)
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
@@ -556,7 +584,7 @@ class TestCheckBlockNoButtons:
         """The diagnostic must name the offending block and say what was
         missing, since that text is all a course author gets to act on."""
         block = _make_block(buttons=[], syntax_only=False, no_check=False)
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         ccb.check_block(block, json_file, force_checks=True)
@@ -567,7 +595,7 @@ class TestCheckBlockNoButtons:
         expected = (
             "at {}:{} (code block hash: {}): "
             "Expected at least 'no_button' indicator, got none!".format(
-                block.rst_file, block.line_start, block.text_hash_short))
+                block.rst_file, block.line_start, block.accumulated_text_hash_short))
         assert expected in captured.out
 
 
@@ -599,7 +627,7 @@ end Main;
             no_check=False,
             source_files=["main.adb"],
         )
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
@@ -618,7 +646,7 @@ end Main;
             no_check=False,
             source_files=["bad.adb"],
         )
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
@@ -643,11 +671,32 @@ class TestCheckCodeBlockJson:
         captured = capsys.readouterr()
         assert "ERROR" in captured.out
 
+    _failure = {"line": 2, "text_hash": None, "message": "source extraction failed"}
+
+    @pytest.mark.parametrize("failures", [
+        pytest.param(_failure, id="not-a-list"),
+        pytest.param(["failure"], id="not-an-entry"),
+        pytest.param([{"line": 2, "message": "missing hash field"}], id="missing-key"),
+        pytest.param([dict(_failure, line=True)], id="boolean-line"),
+        pytest.param([_failure, _failure], id="repeated-line"),
+        pytest.param([dict(_failure, line=5)], id="current-block-line"),
+        pytest.param([dict(_failure, text_hash="a" * 32)], id="short-hash"),
+        pytest.param([dict(_failure, message=None)], id="non-text-message"),
+    ])
+    def test_malformed_accumulation_failures_reject_the_block(self, tmp_path, capsys, failures):
+        record = vars(_make_block(line_start=5)).copy()
+        record["accumulation_failures"] = failures
+        path = tmp_path / BLOCK_INFO_FILENAME
+        path.write_text(json.dumps(record))
+
+        assert ccb.check_code_block_json(str(path)) is True
+        assert f"{path}: Invalid accumulation failure" in capsys.readouterr().out
+
     @pytest.mark.toolchain
     def test_valid_nocheck_block_json_returns_false(self, work_dir):
         """check_code_block_json() on a no-check block must return False."""
         block = _make_block(classes=["ada-nocheck"], no_check=True, buttons=["no"])
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
         result = ccb.check_code_block_json(json_file)
         assert result is False
@@ -671,7 +720,7 @@ class TestCheckBlockSelectedToolchainButtonValidation:
             # triggering gprclean/gprbuild (which need a real project file).
             compile_it=False,
         )
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
@@ -725,7 +774,7 @@ class TestCheckBlockRealCompile:
         block.project_filename = project_filename
         block.project_main_file = "bad.adb"
 
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         capsys.readouterr()
@@ -815,7 +864,7 @@ class TestCheckBlockCCompile:
             source_files=["main.c"],
         )
         block.project_main_file = "main.c"
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
@@ -837,7 +886,7 @@ class TestCheckBlockCCompile:
             source_files=["main.c"],
         )
         block.project_main_file = "main.c"
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
@@ -892,7 +941,7 @@ end Bad;
         block.project_filename = project_filename
         block.project_main_file = "bad.adb"
 
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
@@ -914,7 +963,7 @@ end Bad;
             source_files=["main.c"],
         )
         block.project_main_file = "main.c"
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
@@ -956,7 +1005,7 @@ end Main;
         )
         block.prove_it = True
 
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
@@ -997,7 +1046,7 @@ end Main;
         block.project_main_file = "main.adb"
         block.prove_it = True
 
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
@@ -1067,7 +1116,7 @@ class TestCheckBlockUnrecognizedLanguage:
             source_files=["main.f90"],
         )
         block.project_main_file = "main.f90"
-        json_file = str(tmp_path / "block_info.json")
+        json_file = str(tmp_path / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
@@ -1101,28 +1150,27 @@ class TestCheckBlockVerbose:
     """Tests for verbose and all_diagnostics flag paths."""
 
     def test_verbose_cache_skip(self, work_dir, capsys):
-        """With verbose=True and a cached status_ok=True, check_block must print
-        'already checked. Skipping...' (exercises the verbose cache-hit path)."""
+        """Verbose reuse announces the actual block whose result was reused."""
         block = _make_block(buttons=["no"])
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
-        bc = _checks_mod.BlockCheck(
-            text_hash=block.text_hash,
-            text_hash_short=block.text_hash_short,
-        )
-        bc.status_ok = True
-        bc.to_json_file()
+        assert ccb.check_block(block, json_file) is False
 
-        ccb.verbose = True
-        result = ccb.check_block(block, json_file, verbose=True, force_checks=False)
+        capsys.readouterr()
+
+        result = ccb.check_block(block, json_file, verbose=True)
+
         assert result is False
-        out = capsys.readouterr().out
+
         expected = (
             "Code block at {}:{} (code block hash: {}) "
             "already checked. Skipping...".format(
-                block.rst_file, block.line_start, block.text_hash_short))
-        assert expected in out
+                block.rst_file, block.line_start, block.accumulated_text_hash_short
+            )
+        )
+
+        assert expected in capsys.readouterr().out
 
     def test_all_diagnostics_flag(self, work_dir, capsys):
         """With all_diagnostics=True and verbose=True, a clean Ada compile must
@@ -1147,7 +1195,7 @@ class TestCheckBlockVerbose:
         block.project_filename = project_filename
         block.project_main_file = "main.adb"
 
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         ccb.all_diagnostics = True
@@ -1160,7 +1208,7 @@ class TestCheckBlockVerbose:
 
         out = capsys.readouterr().out
         assert "Checking code block at {}:{} (code block hash: {})".format(
-            block.rst_file, block.line_start, block.text_hash_short) in out
+            block.rst_file, block.line_start, block.accumulated_text_hash_short) in out
         assert "SUCCESS" in out
         assert not re.search(
             r"^{}:\d+:\d+: ".format(re.escape(block.rst_file)), out, re.M), \
@@ -1202,7 +1250,7 @@ class TestCheckBlockMaxColumns:
             no_check=False,
             source_files=["main.adb"],
         )
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         return ccb.check_block(block, json_file, max_columns=max_columns,
@@ -1278,7 +1326,7 @@ end Main;
         block.project_filename = project_filename
         block.project_main_file = "main.adb"
 
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
@@ -1293,7 +1341,7 @@ end Main;
         block.project_filename = project_filename
         block.project_main_file = "main.adb"
 
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         ccb.verbose = True
@@ -1317,7 +1365,7 @@ end Main;
         block.project_filename = project_filename
         block.project_main_file = "main.adb"
 
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
@@ -1339,7 +1387,7 @@ end Main;
         block.project_filename = project_filename
         block.project_main_file = "main.adb"
 
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
@@ -1377,7 +1425,7 @@ class TestCheckBlockCRunExpectFailure:
 
         block = self._make_c_run_block(classes=["c-run-expect-failure"])
         block.project_main_file = "main.c"
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         ccb.verbose = True
@@ -1394,7 +1442,7 @@ class TestCheckBlockCRunExpectFailure:
 
         block = self._make_c_run_block(classes=["c-run-expect-failure"])
         block.project_main_file = "main.c"
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
@@ -1408,7 +1456,7 @@ class TestCheckBlockCRunExpectFailure:
 
         block = self._make_c_run_block()
         block.project_main_file = "main.c"
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
@@ -1448,7 +1496,7 @@ class TestCheckBlockCExpectCompileError:
             source_files=["main.c"],
         )
         block.project_main_file = "main.c"
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
@@ -1502,7 +1550,7 @@ end Main;
         block.spark_project_filename = spark_project_filename
         block.project_main_file = "main.adb"
 
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
@@ -1516,7 +1564,7 @@ end Main;
         block.spark_project_filename = spark_project_filename
         block.project_main_file = "main.adb"
 
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
@@ -1589,7 +1637,7 @@ end Main;
         block.project_filename = project_filename
         block.project_main_file = "main.adb"
 
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
@@ -1640,7 +1688,7 @@ end Main;
         )
         block.project_main_file = "main.c"
 
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
@@ -1692,7 +1740,7 @@ end Main;
         block.spark_project_filename = spark_project_filename
         block.project_main_file = "main.adb"
 
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
@@ -1733,7 +1781,7 @@ end Main;
             compile_it=False,
             run_it=False,
         )
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
@@ -1771,7 +1819,7 @@ end Main;
             "the expect-prove-error class must not by itself ask for a " \
             "proof, or this test is not about a block that asks for none"
 
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
@@ -1802,7 +1850,7 @@ end Main;
             "the class must have taken the run away, or this block is being " \
             "built and run rather than only validated"
 
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
@@ -1831,7 +1879,7 @@ end Main;
             compile_it=False,
             run_it=False,
         )
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
@@ -1946,7 +1994,7 @@ int main(void)
             syntax_only=False,
             no_check=False,
         )
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
 
         self._checked(block, work_dir, json_file)
 
@@ -1985,7 +2033,7 @@ int main(void)
             compile_it=False,
             run_it=False,
         )
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
 
         self._checked(block, work_dir, json_file)
 
@@ -2018,7 +2066,7 @@ int main(void)
             "the class must still make the block syntax-only, or this is not " \
             "the block the material carries"
 
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         assert self._checked(block, work_dir, json_file) is False, \
             "the C block the material carries must pass the check"
 
@@ -2058,7 +2106,7 @@ int main(void)
             syntax_only=False,
             no_check=False,
         )
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
 
         self._checked(block, work_dir, json_file)
 
@@ -2090,7 +2138,7 @@ int main(void)
             "the class must ask for a proof, or the existing report is not " \
             "the one being reached"
 
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         self._checked(block, work_dir, json_file)
 
         reported = _reported(block, capsys.readouterr())
@@ -2140,7 +2188,7 @@ int main(void)
             "the button must have asked for the run the class did not, or " \
             "this is not the case under test"
 
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         self._checked(block, work_dir, json_file)
 
         reported = _reported(block, capsys.readouterr())
@@ -2191,7 +2239,7 @@ int main(void)
         assert block.no_check is True, \
             "the block must be the one the checker skips outright"
 
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         assert self._checked(block, work_dir, json_file) is False, \
             "a block declaring no check must still pass"
 
@@ -2225,7 +2273,7 @@ int main(void)
             "the block must be the one the checker stops after the syntax " \
             "check"
 
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         self._checked(block, work_dir, json_file)
 
         reported = _reported(block, capsys.readouterr())
@@ -2235,19 +2283,7 @@ int main(void)
 
     def test_a_mis_classed_block_with_a_recorded_result_is_reported(
             self, work_dir, capsys):
-        """A block whose result is already recorded is reported all the same.
-
-        The record is a cache and its key is a hash of the block's text, so
-        a class edited without the text being touched hands back the success
-        recorded for the declaration the block had before the edit -- which
-        is how a mis-classed block comes into existence in the first place.
-        The report is read off the declaration and needs nothing the record
-        holds, so it is made before the record is consulted.
-
-        The recorded result here says the block passed, so nothing but the
-        declaration can account for the report.  Only the message is
-        asserted; the status side is held separately.
-        """
+        """A valid previous declaration cannot absorb a newly invalid one."""
         block = _make_block(
             language="c",
             classes=["ada-run"],
@@ -2255,19 +2291,20 @@ int main(void)
             syntax_only=False,
             no_check=False,
         )
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
-        recorded = _checks_mod.BlockCheck(
-            text_hash=block.text_hash,
-            text_hash_short=block.text_hash_short,
-        )
-        recorded.status_ok = True
-        recorded.to_json_file()  # beside the block, under the package's name
+        clean = copy.deepcopy(block)
+        clean.classes = []
+
+        assert ccb.check_block(clean, json_file) is False
+
+        capsys.readouterr()
 
         ccb.check_block(block, json_file)
 
         reported = _reported(block, capsys.readouterr())
+
         assert WRONG_LANGUAGE_REPORT.format("ada-run") in reported, \
             "a recorded success must not absorb the report: {}".format(
                 reported)
@@ -2290,7 +2327,7 @@ int main(void)
             syntax_only=False,
             no_check=False,
         )
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
 
         self._checked(block, work_dir, json_file)
 
@@ -2329,7 +2366,7 @@ class TestCheckBlockRunClassNamingTheOtherLanguageFailsTheRun:
             syntax_only=False,
             no_check=False,
         )
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         assert ccb.check_block(block, json_file, force_checks=True) is True, \
@@ -2337,36 +2374,19 @@ class TestCheckBlockRunClassNamingTheOtherLanguageFailsTheRun:
 
     @staticmethod
     def _recording_a_success(block) -> None:
-        """Leave a record of a successful check beside the block.
+        """Save real evidence for the block before any invalid class edit."""
+        clean = copy.deepcopy(block)
+        clean.classes = [
+            name
+            for name in clean.classes
+            if ccb.constants.RUN_CLASS_LANGUAGES.get(name) in (None, clean.language)
+        ]
+        json_file = os.path.abspath(BLOCK_INFO_FILENAME)
 
-        Written through the package's own writer, so that the record is right
-        in every respect and lands under the name the check looks for without
-        that name being restated here.
-        """
-        recorded = _checks_mod.BlockCheck(
-            text_hash=block.text_hash,
-            text_hash_short=block.text_hash_short,
-        )
-        recorded.status_ok = True
-        recorded.to_json_file()
+        assert ccb.check_block(clean, json_file) is False
 
     def test_a_recorded_success_does_not_absorb_the_error(self, work_dir):
-        """A recorded success must not decide the outcome for a block whose
-        declaration has gone wrong since it was written.
-
-        This is the case a course author actually meets.  The per-block
-        directory is named after a hash of the block's text, the record
-        beside it is never compared against the declaration, and nothing
-        removes it -- so editing only the class of an example whose body was
-        not touched hands back the result of the run before the edit.  The
-        default local driver keeps that directory between runs by design, so
-        a stale record is the ordinary state there rather than an unusual
-        one.
-
-        Asserted on the returned value alone, and with no --force: a report
-        that printed and left the value at success would satisfy the message
-        test of this same case while telling a build the course checked out.
-        """
+        """Changing only a run class must invalidate the earlier success."""
         block = _make_block(
             language="c",
             classes=["ada-run"],
@@ -2374,7 +2394,7 @@ class TestCheckBlockRunClassNamingTheOtherLanguageFailsTheRun:
             syntax_only=False,
             no_check=False,
         )
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
         self._recording_a_success(block)
 
@@ -2383,7 +2403,8 @@ class TestCheckBlockRunClassNamingTheOtherLanguageFailsTheRun:
             "can no longer pass"
 
     def test_a_recorded_success_is_still_handed_back_for_a_sound_block(
-            self, work_dir):
+        self, work_dir, capsys
+    ):
         """The control for the test above.
 
         Reusing a recorded result is what the record is for, and the report
@@ -2392,19 +2413,30 @@ class TestCheckBlockRunClassNamingTheOtherLanguageFailsTheRun:
         keeps it without a compiler being reached, which is the whole point
         of the record.
         """
+        (work_dir / "main.c").write_text(
+            TestCheckBlockRunClassNamingTheOtherLanguage.C_SOURCE_THAT_ANNOUNCES_ITSELF
+        )
         block = _make_block(
             language="c",
             classes=["c-run"],
             buttons=["no"],
             syntax_only=False,
             no_check=False,
+            source_files=["main.c"],
         )
-        json_file = str(work_dir / "block_info.json")
+        block.project_main_file = "main.c"
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
         self._recording_a_success(block)
 
-        assert ccb.check_block(block, json_file) is False, \
-            "a block whose declaration is sound must keep its recorded result"
+        saved = _check_record(work_dir, json_file).read_bytes()
+        capsys.readouterr()
+
+        assert (
+            ccb.check_block(block, json_file, verbose=True) is False
+        ), "a block whose declaration is sound must keep its recorded result"
+        assert "already checked" in capsys.readouterr().out
+        assert _check_record(work_dir, json_file).read_bytes() == saved
 
     def test_a_syntax_only_block_fails_the_check_and_the_record(
             self, work_dir):
@@ -2433,7 +2465,7 @@ class TestCheckBlockRunClassNamingTheOtherLanguageFailsTheRun:
             "the block must be the one the checker stops after the syntax " \
             "check"
 
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         assert ccb.check_block(block, json_file, force_checks=True) is True, \
@@ -2490,7 +2522,7 @@ end Main;
         block.spark_project_filename = spark_project_filename
         block.project_main_file = "main.adb"
 
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         assert ccb.check_block(block, json_file, force_checks=True) is False, \
@@ -2627,7 +2659,7 @@ class TestCheckCodeBlockJsonInactive:
         deactivation WARNING and still checks it."""
         block = _make_block(classes=["ada-nocheck"], no_check=True, buttons=["no"])
         block.active = False
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_code_block_json(json_file)
@@ -2636,34 +2668,92 @@ class TestCheckCodeBlockJsonInactive:
 
 
 # ---------------------------------------------------------------------------
-# Missing-toolchain path
-# Covers the version-lookup fallback when a toolchain binary is missing from
-# PATH, in place of monkeypatching the subprocess call.
+# Concrete tool version failures
 # ---------------------------------------------------------------------------
 
-@pytest.mark.toolchain
-class TestCheckBlockMissingToolchain:
-    def test_missing_toolchain_binary_falls_back_to_unknown_version(self, tmp_path, monkeypatch):
-        """When none of the toolchain binaries can be found on PATH, the
-        version lookup must not abort the check: it silently falls back to an
-        unknown-version marker instead, and check_block() still completes and
-        returns False. The recorded check result is read back from the raw
-        written file (not through the round-trip API, which does not restore
-        the nested per-check dict) to confirm the fallback value was actually
-        recorded, rather than only asserting the absence of a crash."""
+
+class TestCheckBlockVersionProbeFailures:
+    PROBE_DETAIL = "ignored second line"
+    VERSION_BY_TOOL = {
+        "gcc": "fixture C compiler",
+        "gnat": "fixture Ada compiler",
+        "gnatprove": "fixture prover",
+        "gprbuild": "fixture builder",
+    }
+    DISPLAY_BY_TOOL = {
+        "gcc": "GCC",
+        "gnat": "GNAT",
+        "gnatprove": "GNATprove",
+        "gprbuild": "GPRbuild",
+    }
+
+    def test_absent_tools_in_selected_environment_record_unknown_versions(
+        self, tmp_path, monkeypatch, capsys
+    ):
         block = _make_block(buttons=["no"])
-        json_file = str(tmp_path / "block_info.json")
+        json_file = str(tmp_path / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
+        monkeypatch.setattr(
+            ccb.toolchain_setup, "environment",
+            lambda *args: nullcontext({"PATH": str(tmp_path)}),
+        )
+        monkeypatch.setattr(
+            ccb.S, "check_output", lambda *args, **kwargs: pytest.fail("launched a missing tool")
+        )
 
-        monkeypatch.setenv("PATH", str(tmp_path))
+        assert ccb.check_block(block, json_file, verbose=True) is False
 
-        result = ccb.check_block(block, json_file)
-        assert result is False, \
-            "A missing toolchain must not crash the check, only skip real checks"
+        lines = capsys.readouterr().out.splitlines()
+        for label in self.DISPLAY_BY_TOOL.values():
+            assert f"{label} version <unknown>" in lines
+        written = json.loads(_check_record(tmp_path, json_file).read_text())
+        assert written["checks"]["SYNTAX"]["version"] == "<unknown>"
+
+    @pytest.mark.toolchain
+    @pytest.mark.parametrize(
+        "failed", [None, "gcc", "gnat", "gnatprove", "gprbuild", "all"]
+    )
+    def test_failed_probe_does_not_change_other_tools_versions(
+        self, tmp_path, monkeypatch, capsys, failed
+    ):
+        block = _make_block(buttons=["no"])
+        json_file = str(tmp_path / BLOCK_INFO_FILENAME)
+        block.to_json_file(json_file)
+        probes = []
+        failed_tools = set(self.VERSION_BY_TOOL) if failed == "all" else {failed}
+
+        def probe(command, *args, **kwargs):
+            assert tuple(command[1:]) == ("--version",), "unexpected actual work"
+            assert os.path.isabs(command[0]), "probe must resolve configured tool"
+            assert os.path.isfile(command[0]), "configured probe target must exist"
+            name = os.path.basename(command[0])
+            probes.append(name)
+
+            if name in failed_tools:
+                raise FileNotFoundError("version probe unavailable")
+
+            return (self.VERSION_BY_TOOL[name] + "\n" + self.PROBE_DETAIL).encode()
+
+        monkeypatch.setattr(ccb.S, "check_output", probe)
+
+        result = ccb.check_block(block, json_file, verbose=True)
+
+        assert result is False
+        assert sorted(probes) == sorted(self.VERSION_BY_TOOL)
+        output = capsys.readouterr().out
+        output_lines = output.splitlines()
+
+        assert self.PROBE_DETAIL not in output
+
+        for name, version in self.VERSION_BY_TOOL.items():
+            expected = "<unknown>" if name in failed_tools else version
+            assert f"{self.DISPLAY_BY_TOOL[name]} version {expected}" in output_lines
 
         written = json.loads(_check_record(tmp_path, json_file).read_text())
-        assert written["checks"]["SYNTAX"]["version"] == "<unknown>", \
-            "The version lookup must have failed and recorded the fallback marker"
+        expected_compiler = (
+            "<unknown>" if "gcc" in failed_tools else self.VERSION_BY_TOOL["gcc"]
+        )
+        assert written["checks"]["SYNTAX"]["version"] == expected_compiler
 
 
 # ---------------------------------------------------------------------------
@@ -2674,10 +2764,10 @@ class TestCheckBlockMissingToolchain:
 # command (the real compile and run) is left untouched.
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.toolchain
 class TestCheckBlockCleanupFailures:
-    """A real Ada compile and run that both succeed, while every clean-up
-    command invoked along the way is made to fail."""
+    """A real Ada build and run succeed while selected cleanup sites fail."""
 
     def _setup_project(self, work_dir):
         """Write an Ada source file and a .gpr project file into work_dir."""
@@ -2690,39 +2780,48 @@ class TestCheckBlockCleanupFailures:
         )
         return project_filename
 
-    def test_gprclean_and_gnatprove_clean_failures_do_not_affect_result(
-            self, work_dir, monkeypatch, capsys):
-        """Each of the three clean-up commands an Ada block reaches is
-        reported when it fails, and none of the failures aborts the check or
-        changes its result.
-
-        The three are a gprclean before the build, and a gprclean and a
-        gnatprove --clean during the end-of-check clean-up.  All three are
-        made to fail here, so all three have to be reported: a real compile
-        and run that succeed still make the check pass, but they do so
-        loudly.
-
-        The counts are exact rather than bounded from below, so that dropping
-        any one of the three reddens this test.  The two gprclean sites print
-        the same text, so only their number tells that both are still there;
-        the gnatprove --clean site names the command it ran, so it is
-        asserted by that name and by being the last of the three to report.
-        """
-        import subprocess as S
-
+    @pytest.mark.parametrize(
+        "failure", ["before_build", "after_build", "prover", "all"]
+    )
+    def test_each_cleanup_failure_is_reported_without_affecting_result(
+        self, work_dir, monkeypatch, capsys, failure
+    ):
         project_filename = self._setup_project(work_dir)
+        original = ccb.S.check_output
+        cleanups = []
+        events = []
+        failed = []
+        gprclean_calls = 0
 
-        real_check_output = S.check_output
-        failed_cleanups = []
+        def observe(command, *args, **kwargs):
+            nonlocal gprclean_calls
+            name = os.path.basename(command[0])
+            site = None
 
-        def fake_check_output(cmd, *args, **kwargs):
-            if cmd[0] == "gprclean" or (cmd[0] == "gnatprove" and "--clean" in cmd):
-                failed_cleanups.append(cmd[0])
-                raise S.CalledProcessError(1, cmd, output=b"simulated cleanup failure")
-            return real_check_output(cmd, *args, **kwargs)
+            if name == "gprbuild" and "-P" in command:
+                events.append("build")
+            elif name == "main":
+                events.append("run")
 
-        monkeypatch.setattr(S, "check_output", fake_check_output)
+            if name == "gprclean":
+                gprclean_calls += 1
+                site = "before_build" if gprclean_calls == 1 else "after_build"
+            elif name == "gnatprove" and "--clean" in command:
+                site = "prover"
 
+            if site is not None:
+                cleanups.append(site)
+                events.append(site)
+
+                if failure in {site, "all"}:
+                    failed.append(site)
+                    raise ccb.S.CalledProcessError(
+                        1, command, output=f"cleanup failed at {site}".encode()
+                    )
+
+            return original(command, *args, **kwargs)
+
+        monkeypatch.setattr(ccb.S, "check_output", observe)
         block = _make_block(
             buttons=["run"],
             syntax_only=False,
@@ -2733,43 +2832,27 @@ class TestCheckBlockCleanupFailures:
         )
         block.project_filename = project_filename
         block.project_main_file = "main.adb"
-
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
-        assert result is False, \
-            "clean-up failures must not affect the outcome of a successful compile and run"
 
-        # Both clean-up commands must have been reached and must have failed,
-        # otherwise the test proves nothing about how their failure is handled.
-        assert "gprclean" in failed_cleanups
-        assert "gnatprove" in failed_cleanups
+        assert result is False
+        assert cleanups == ["before_build", "after_build", "prover"]
+        assert events == ["before_build", "build", "run", "after_build", "prover"]
+        expected_failed = cleanups if failure == "all" else [failure]
+        assert failed == expected_failed
+        output = capsys.readouterr().out
+        message = "Failed to clean-up example"
+        prover_message = message + " (gnatprove --clean)"
+        assert output.count(message) == len(expected_failed)
+        assert output.count(prover_message) == int("prover" in expected_failed)
 
-        out = capsys.readouterr().out
-        shared_message = "Failed to clean-up example"
-        gnatprove_message = shared_message + " (gnatprove --clean)"
+        for site in expected_failed:
+            assert output.count(f"cleanup failed at {site}") == 1
 
-        assert out.count(gnatprove_message) == 1, \
-            "the gnatprove --clean failure must be reported once, under a " \
-            "message that names the command that failed -- three reports " \
-            "spelled the same way would say that a clean-up failed and " \
-            "never which one: {}".format(out)
-
-        assert out.count(shared_message) - out.count(gnatprove_message) == 2, \
-            "both gprclean failures -- the one before the build and the one " \
-            "in the end-of-check clean-up -- must be reported, and the two " \
-            "print the same text, so only their number tells that neither " \
-            "has gone: {}".format(out)
-
-        assert out.rindex(shared_message) == out.index(gnatprove_message), \
-            "the gnatprove --clean report belongs to the end-of-check " \
-            "clean-up and must therefore come after both gprclean reports: " \
-            "{}".format(out)
-
-        assert out.count("simulated cleanup failure") == 3, \
-            "each report must carry the output of the command it is about, " \
-            "which is the part that says why the clean-up failed: {}".format(out)
+        if failure == "all":
+            assert output.rindex(message) == output.index(prover_message)
 
 
 @pytest.mark.toolchain
@@ -2779,18 +2862,26 @@ class TestCheckBlockCCleanupFailure:
 
     VALID_C_SOURCE = "int main(void) { return 0; }\n"
 
-    def test_rm_cleanup_failure_does_not_affect_result(self, work_dir, monkeypatch, capsys):
+    def test_rm_cleanup_failure_does_not_affect_result(
+        self, work_dir, monkeypatch, capsys
+    ):
         """An rm -f clean-up failure after a successful C compile and run is
         logged, but it does not abort the check or change its result."""
         import subprocess as S
+        import shutil
 
         src = work_dir / "main.c"
         src.write_text(self.VALID_C_SOURCE)
 
         real_check_output = S.check_output
+        reached = []
+        ambient_rm = shutil.which("rm")
+        assert ambient_rm is not None
+        expected_rm = os.path.realpath(ambient_rm)
 
         def fake_check_output(cmd, *args, **kwargs):
-            if cmd[0] == "rm":
+            if cmd[0] == expected_rm and cmd[1] == "-f":
+                reached.append(tuple(cmd))
                 raise S.CalledProcessError(1, cmd, output=b"simulated rm failure")
             return real_check_output(cmd, *args, **kwargs)
 
@@ -2806,13 +2897,14 @@ class TestCheckBlockCCleanupFailure:
             source_files=["main.c"],
         )
         block.project_main_file = "main.c"
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
         assert result is False, \
             "an rm -f clean-up failure must not affect the outcome of a successful compile and run"
 
+        assert len(reached) == 1
         assert "Failed to clean-up example" in capsys.readouterr().out
 
 
@@ -2920,29 +3012,33 @@ int main(void)
         """
         if language == "ada":
             block = self._ada_block(work_dir, [])
-            self._remove_after(monkeypatch,
-                               lambda cmd: cmd[0] == "gprbuild", "main")
+            self._remove_after(
+                monkeypatch, lambda cmd: os.path.basename(cmd[0]) == "gprbuild" and "-P" in cmd, "main"
+            )
         else:
             block = self._c_block(work_dir, [])
             self._remove_after(
                 monkeypatch,
-                lambda cmd: cmd[0] == "gcc" and "-o" in cmd, "main")
+                lambda cmd: os.path.basename(cmd[0]) == "gcc" and "-o" in cmd, "main")
 
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
+
         assert result is True, \
             "a run with no executable must be reported as a failure rather " \
             "than leave the check as an exception"
 
         out = capsys.readouterr().out
+
         assert "no executable to run" in out, \
             "the report must say what was missing, or it is indistinguishable " \
             "from the example itself failing at run time: {}".format(out)
 
         recorded = json.loads(
             _check_record(work_dir, json_file).read_text())["checks"]
+
         assert recorded["RUN"]["status_ok"] is False, \
             "the run was attempted and failed, so it must be recorded as a " \
             "failed run: {}".format(sorted(recorded))
@@ -2964,18 +3060,20 @@ int main(void)
         """
         if language == "ada":
             block = self._ada_block(work_dir, [expect_failure_class])
-            self._remove_after(monkeypatch,
-                               lambda cmd: cmd[0] == "gprbuild", "main")
+            self._remove_after(
+                monkeypatch, lambda cmd: os.path.basename(cmd[0]) == "gprbuild" and "-P" in cmd, "main"
+            )
         else:
             block = self._c_block(work_dir, [expect_failure_class])
             self._remove_after(
                 monkeypatch,
-                lambda cmd: cmd[0] == "gcc" and "-o" in cmd, "main")
+                lambda cmd: os.path.basename(cmd[0]) == "gcc" and "-o" in cmd, "main")
 
-        json_file = str(work_dir / "block_info.json")
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
         block.to_json_file(json_file)
 
         result = ccb.check_block(block, json_file, force_checks=True)
+
         assert result is True, \
             "the class expects the example to fail, not the executable to be " \
             "missing, so this must still be reported"
@@ -3831,3 +3929,149 @@ int main(void)
         assert self._log_of(block_dir, recorded["RUN"]).strip() == \
             self._RUN_OUTPUT, \
             "the program the author wrote must be the one that ran"
+
+
+# ---------------------------------------------------------------------------
+# Cache invalidation after input changes
+# ---------------------------------------------------------------------------
+
+@pytest.mark.toolchain
+class TestCacheInputInvalidation:
+    @pytest.mark.parametrize(
+        "damage",
+        [
+            "legacy",
+            "missing_fingerprint",
+            "wrong_fingerprint",
+            "missing_phase",
+            "phase_incomplete",
+            "status_string",
+            "malformed_nested",
+            "not_an_object",
+        ],
+    )
+    def test_unsafe_record_is_replaced_by_a_real_check(self, work_dir, capsys, damage):
+        (work_dir / "main.adb").write_text(MINIMAL_ADA_SOURCE)
+        block = _make_block(syntax_only=True, source_files=["main.adb"])
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
+        block.to_json_file(json_file)
+
+        assert ccb.check_block(block, json_file) is False
+
+        target = _check_record(work_dir, json_file)
+        data = json.loads(target.read_text())
+        data["timestamp"] = 1.0
+        if damage == "legacy":
+            data.pop("fingerprint")
+            data.pop("completed_checks")
+        elif damage == "missing_fingerprint":
+            data["fingerprint"] = None
+        elif damage == "wrong_fingerprint":
+            data["fingerprint"] = "different inputs"
+        elif damage == "missing_phase":
+            data["checks"].pop("SYNTAX")
+        elif damage == "phase_incomplete":
+            data["checks"]["SYNTAX"]["status_ok"] = None
+        elif damage == "status_string":
+            data["status_ok"] = "true"
+        elif damage == "malformed_nested":
+            data["checks"]["SYNTAX"] = {"unknown": "field"}
+        elif damage == "not_an_object":
+            data = ["not a saved check"]
+
+        target.write_text(json.dumps(data))
+        capsys.readouterr()
+
+        assert ccb.check_block(block, json_file, verbose=True) is False
+        assert "already checked" not in capsys.readouterr().out
+
+        rewritten = json.loads(target.read_text())
+
+        assert rewritten["timestamp"] > 1.0
+        assert rewritten["fingerprint"]
+        assert rewritten["checks"]["SYNTAX"]["status_ok"] is True
+
+    def test_repaired_source_does_not_reuse_failed_result(self, work_dir, capsys):
+        source = work_dir / "main.adb"
+        source.write_text("this is invalid Ada;\n")
+        block = _make_block(syntax_only=True, source_files=["main.adb"])
+        json_file = str(work_dir / BLOCK_INFO_FILENAME)
+        block.to_json_file(json_file)
+
+        assert ccb.check_block(block, json_file) is True
+
+        source.write_text(MINIMAL_ADA_SOURCE)
+        capsys.readouterr()
+
+        assert ccb.check_block(block, json_file, verbose=True) is False
+        assert "already checked" not in capsys.readouterr().out
+        assert (
+            json.loads(_check_record(work_dir, json_file).read_text())["status_ok"]
+            is True
+        )
+
+
+# ---------------------------------------------------------------------------
+# Recorded build process outcomes
+# ---------------------------------------------------------------------------
+
+@pytest.mark.toolchain
+@pytest.mark.parametrize(
+    "language,body,main",
+    [
+        ("ada", "procedure Main is begin Missing_Name; end Main;", "main.adb"),
+        (
+            "c",
+            "!main.c\nint Missing_Name(void);\n"
+            "int main(void) { return Missing_Name(); }",
+            "main.c",
+        ),
+    ],
+)
+def test_build_records_actual_nonzero_process_outcome(
+    work_dir, monkeypatch, language, body, main
+):
+    indented = "\n".join("   " + line for line in body.splitlines())
+    source = work_dir / "raw_build.rst"
+    source.write_text(
+        ".. code:: {} project=RawBuild main={} run_button\n\n{}\n\nExplanation.\n".format(
+            language, main, indented
+        )
+    )
+
+    assert ep.analyze_file(str(source)) is False
+
+    (record_path,) = work_dir.rglob(ccb.constants.BLOCK_INFO_FILENAME)
+    block = _blocks_mod.CodeBlock.from_json_file(str(record_path))
+
+    assert block is not None
+
+    original = ccb.S.check_output
+    failed_builds = []
+
+    def real_build_with_distinct_failure_code(command, *args, **kwargs):
+        try:
+            return original(command, *args, **kwargs)
+        except ccb.S.CalledProcessError as error:
+            is_build = (os.path.basename(command[0]) == "gprbuild" and "-P" in command) or (
+                os.path.basename(command[0]) == "gcc" and "-o" in command
+            )
+            if is_build:
+                failed_builds.append(tuple(command))
+                raise ccb.S.CalledProcessError(
+                    37, command, output=error.output
+                ) from error
+            raise
+
+    monkeypatch.setattr(ccb.S, "check_output", real_build_with_distinct_failure_code)
+
+    assert ccb.check_block(block, str(record_path), force_checks=True) is True
+    assert len(failed_builds) == 1, "one real build failure must receive the distinct outcome"
+
+    recorded = _checks_mod.BlockCheck.from_json_file(
+        str(record_path.parent / ccb.constants.BLOCK_CHECKS_FILENAME)
+    )
+
+    assert recorded is not None
+    assert recorded.checks["BUILD"].status_ok is False
+    assert recorded.checks["BUILD"].returncode == 37

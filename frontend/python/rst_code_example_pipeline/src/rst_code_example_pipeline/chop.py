@@ -4,6 +4,9 @@ import os
 import re
 import shutil
 import subprocess
+from collections.abc import Mapping
+
+from . import toolchain_setup
 import tempfile
 from typing import List, Optional
 
@@ -93,17 +96,30 @@ def cheapo_gnatchop(lines: List[str]) -> List[Resource]:
     return results
 
 
-def real_gnatchop(lines: List[str], compiler_switches: Optional[List[str]] = None) -> List[Resource]:
-    """Uses gnatchop to chop the text into files
+def real_gnatchop(lines: List[str], compiler_switches: Optional[List[str]] = None,
+                  env: Mapping[str, str] | None = None) -> List[Resource]:
+    """Split text into source files with gnatchop.
 
     Args:
-        lines (List[str]): The lines of the source file to process
+        lines (List[str]): Source text split into lines.
+        compiler_switches (List[str], optional): Switches to inspect for gnatchop;
+            only strings containing "gnat" are passed. None adds no switches.
+        env (Mapping[str, str], optional): Variables for executable lookup and the
+            subprocess, normally from [toolchain_setup.environment()](toolchain_setup.py).
+            None uses the current process environment. The caller must keep any
+            temporary command links usable during this call.
 
     Raises:
-        Exception: If an error occurs during gnatchop
+        Exception: If gnatchop exits unsuccessfully. Missing tools in a supplied
+            environment raise FileNotFoundError. Reading, writing, subprocess,
+            and temporary-directory cleanup errors can also propagate.
 
     Returns:
-        List[Resource]: Returns a list of Resources after chopping
+        List[Resource]: One [Resource](resource.py) for each filename reported by
+        gnatchop, in reported order. Each holds the output basename and the
+        file's text after stripping surrounding whitespace and splitting it
+        into lines. The list is empty if gnatchop succeeds without reporting
+        any output files; this function does not reject that result.
     """
     results: List[Resource] = []
     wd = tempfile.mkdtemp()
@@ -123,7 +139,12 @@ def real_gnatchop(lines: List[str], compiler_switches: Optional[List[str]] = Non
                 if "gnat" in sw:
                     cmd.append(sw)
             cmd.append(gnatchop_file)
-        output = subprocess.check_output(cmd, cwd=wd)
+        if env is not None:
+            executable = toolchain_setup.executable("gnatchop", env)
+            if executable is None:
+                raise FileNotFoundError("Tool is unavailable: gnatchop")
+            cmd[0] = executable
+        output = subprocess.check_output(cmd, cwd=wd, env=env)
         files = [os.path.join(wd, f.decode("utf-8").strip()) for f in output.splitlines()
                  if not f.startswith(b'splitting ')]
         os.remove(gnatchop_file)

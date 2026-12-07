@@ -1,24 +1,31 @@
 #! /usr/bin/env python3
 
-"""
-Check code blocks that were previously extracted from the ReST sources, one
-block_info.json record at a time. What runs for a code block is decided by
-what the code block itself declares. A code block declaring 'ada-nocheck' or
-'c-nocheck' is skipped entirely, before anything runs, and so is one that
-already carries a recorded result, unless --force is given. Every other code
-block is syntax-checked unless it declares 'nosyntax-check', and one
-declaring 'ada-syntax-only' stops there; the syntax check invokes a compiler
-for Ada and for C only, so a record naming any other language passes it
-having parsed nothing. A code block that asks to be compiled or to be run is
-built (gprbuild for Ada, gcc for C), and the resulting program is run, with
-its exit status checked, only after a build that succeeded. A code block
-that asks to be proved is proved with gnatprove independently of the build,
-so a proof needs no build and does not trigger one. A code block may also
-declare that its compilation, its run or its proof is expected to fail; the
-failure is then the passing outcome, and its absence is reported. A run
-class names a language and applies only to a code block written in that
-language; one naming the other language is reported and fails the check. The
-outcome is recorded next to the code block as block_checks.json.
+"""Check extracted code examples, one block_info.json record at a time.
+
+The check_block() function runs syntax checking, compilation, execution, and
+Ada proof checking according to the block's declarations. An ada-nocheck or
+c-nocheck declaration skips the example without opening a check session or
+running tools.
+
+Otherwise, a CheckSession object captures the current catalog record before
+tool probes and loads earlier results from that catalog, or from standalone
+result JSON when no catalog exists. check_block() reuses an outcome only when
+its extracted inputs and recorded checking details remain compatible. The
+check-code and check-block commands both accept --force to bypass reuse. A
+reused failure still makes these commands fail.
+
+check_block() writes diagnostic logs for phases that create them. CheckSession
+saves the full result and descriptive summary together in the catalog, then
+exports JSON for existing tools. A stale session fails instead of replacing a
+newer record's result. Standalone checks save result JSON beside the metadata.
+Summaries describe outcomes and do not decide whether a result can be reused.
+
+For a block that is not skipped, check_block() holds a persistent local lock
+for the resolved metadata directory across result lookup, tool execution,
+cleanup, and publication. It uses a temporary subprocess tool environment
+without changing shared tool links or process variables. The lock coordinates
+checking of this directory, not source extraction. Interrupted checking does
+not guarantee that external tools have stopped or changed files were restored.
 """
 
 # The text above is what argparse prints as this command's help
@@ -29,14 +36,19 @@ outcome is recorded next to the code block as block_checks.json.
 
 import argparse
 import os
+from pathlib import Path
 import subprocess as S
 from os import path as P
 import glob
 import re
 
 from . import blocks
+from . import cache
+from . import inventory
 from . import checks
+from . import catalog
 from . import constants
+from . import execution
 from . import fmt_utils
 from . import toolchain_setup
 
@@ -68,96 +80,203 @@ def check_block(block: blocks.CodeBlock,
                 verbose: bool = verbose,
                 all_diagnostics: bool = all_diagnostics,
                 max_columns: int = max_columns,
-                force_checks: bool = force_checks) -> bool:
-    """Runs the checks a single code block asks for
+                force_checks: bool = force_checks,
+                reuse_previous: bool | None = None, *,
+                defer_inventory_for: Path | None = None) -> bool:
+    """Run the checks declared by one extracted code block and report errors.
 
-    A code block declares what is to be done with it, through its buttons
-    and its ``:class:`` values, and this function turns that declaration
-    into checks. The order below is part of the contract rather than an
-    accident of the code, because the later checks depend on the earlier
-    ones having run.
+    The [block description](blocks.py) determines which checks to run. If the
+    block has a no-check declaration, this function returns without invoking
+    tools or saving a result, even when ``force_checks`` is True. Otherwise,
+    the function locks the resolved metadata directory with
+    [execution.check_record()](execution.py), obtains a temporary subprocess
+    environment from [toolchain_setup.environment()](toolchain_setup.py) and
+    delegates checking to [_check_block()](check_code_block.py).
 
-    Two returns come before any check at all, and they are part of that
-    order too. A code block declaring ``ada-nocheck`` or ``c-nocheck``
-    returns first, with nothing done to it and nothing recorded. A code
-    block that already carries a recorded result returns next, handing back
-    that result, unless ``force_checks`` asks for the checks to be re-run.
+    Saved source accumulation errors are reported before tool setup. The
+    requested checks still run with the available sources and keep their
+    individual outcomes. The overall result remains a failure and is checked
+    fresh on each invocation so diagnostics are reported again. A no-check
+    block with this error reports it without running tools or saving a result.
 
-    A **syntax check** comes first among the checks themselves, over every
-    source file of the code block, and it runs for every code block that
-    got past those two returns -- including one that asks for nothing else
-    at all -- unless the code block declares ``nosyntax-check``. It invokes
-    a compiler for ``ada`` and for ``c`` only, so a code block whose record
-    names any other language reaches the end of it having parsed nothing.
+    Before capturing the current catalog record with
+    [inventory.CheckSession](inventory.py), the helper reports run classes
+    naming another language. It carries these errors into the returned flag
+    even when it reuses a result or returns after syntax-only checking. When a
+    catalog exists, the session also compares the supplied block's serialized
+    fields with its current metadata before tool probes. The helper then
+    collects tool versions and an input digest. [cache.can_reuse()](cache.py)
+    decides whether a loaded result can supply the outcome. A compatible saved
+    failure makes this function return True. No result, unknown saved times,
+    incompatible or incomplete results, or an unavailable input digest cause
+    fresh checks. Catalog errors propagate rather than falling back to JSON;
+    handled errors while loading standalone JSON instead permit fresh checks.
 
-    A code block declared **syntax-only** returns right after that check,
-    so it never reaches the build. It is still cleaned up and its result
-    still recorded; what it skips is every check below.
-
-    A **build** follows for a code block that asks to be compiled, which
-    includes every code block that asks to be run, since asking for a run
-    implies asking for a compile.
-
-    The **run** is nested inside that build step, not placed beside it: a
-    code block cannot be run without having been built, and a build that
-    did not succeed suppresses the run. That holds for a build that failed
-    and was reported, and equally for one that failed the way the code
-    block said it would -- an expected compile error is still a program
-    that was not produced.
-
-    A **proof** is a sibling of the build rather than part of it. A code
-    block that asks only to be proved is therefore never built, and one
-    that asks for both gets both, independently of each other.
-
-    A check of the code block's **own declarations** runs last, after
-    everything that could satisfy them. It has to: what it reports is a
-    compile error, a proof error or a run failure that the code block
-    declared it expected and that then did not happen, and that is only
-    knowable once the checks above have had their turn.
-
-    The same check also reports a **run class that names the other
-    language** -- ``ada-run`` on a C code block, say. Unlike the reports
-    beside it, this one is knowable from the declaration alone; it is
-    reported here because it too is a declaration that was not honored, not
-    because it had to wait. A run class naming the other language has no
-    effect at all, so a code block asking for a run that way would otherwise
-    be neither built nor run and still recorded as a success.
+    Fresh checks start with syntax checking unless ``nosyntax-check`` is
+    declared. For Ada and C, this function invokes a compiler. For other
+    languages, it records that phase without invoking a compiler. If
+    ``ada-syntax-only`` is declared, this function returns after this step. A
+    requested build follows even if syntax checking failed, but execution
+    requires a successful build with no preceding syntax error. A build that
+    fails as expected also prevents execution. Proof checking is independent of
+    the build. Finally, the helper checks for unmet expected failures and
+    missing required buttons. That final declaration phase also includes any
+    wrong-language errors already reported before the session was opened.
 
     Args:
-        block (blocks.CodeBlock): The code block to check.
-        json_file (str): The block info file the code block was read from.
-            Only its directory is used, as the place the extracted sources
-            and the generated project were written to.
-        verbose (bool): Reports each command as it runs, plus toolchain
-            versions and paths.
-        all_diagnostics (bool): Reports the diagnostics collected over the
-            whole check, in addition to those reported per failing check.
-        max_columns (int): Maximum source line length the syntax check
-            enforces for Ada; zero leaves the length unchecked.
-        force_checks (bool): Re-runs the checks for a code block that
-            already carries a result from an earlier run, which is
-            otherwise reused.
+        block (blocks.CodeBlock): The example's declarations and extracted source
+            filenames.
+        json_file (str): Path to its ``block_info.json`` file. Its directory must
+            contain the extracted files. The complete path also identifies the
+            metadata bound to the [CheckSession](inventory.py).
+        verbose (bool): Print commands, tool versions and paths, and progress.
+        all_diagnostics (bool): Print the collected compiler diagnostics at the end
+            of a fresh check that continues beyond syntax-only checking, in addition
+            to reports made for individual failures.
+        max_columns (int): Ada syntax-check line-length limit; zero disables the
+            limit. C syntax checking does not use this option.
+        force_checks (bool): Run fresh checks instead of reusing a saved result.
+            No-check declarations still skip the example.
+        reuse_previous (bool, optional): Permit loading a previous result when True.
+            False skips loading even when force_checks is False. None uses this
+            module's LOOK_FOR_PREVIOUS_CHECKS setting. force_checks still prevents
+            reuse when loading is permitted. Fresh results are saved regardless of
+            this option.
+        defer_inventory_for (Path, optional): The resolved build root whose
+            inventory JSON the caller will refresh after parallel checks.
+            None keeps immediate inventory exports.
 
     Returns:
-        bool: True if any check failed. Note the polarity: this is an error
-        flag, not a success flag, and the callers OR it across code blocks.
+        bool: True when a check, declaration, or source accumulation fails,
+        including a reused failure. False when the block passes or is
+        skipped without an error. This is an error flag, which
+        callers combine across examples.
 
     Note:
-        The outcome is written next to the code block as
-        ``block_checks.json``, and a later run reuses it instead of
-        checking again. Only the overall status survives that round trip:
-        the per-check entries recorded here are written to the file but are
-        dropped when it is read back, so nothing acts on them. They are a
-        record for whoever reads the file, not an interface: a reader
-        wanting an example's log files finds them by globbing the code
-        block's directory, not by reading their names from here.
+        For a no-check block, the function returns before preparing tools or
+        changing cwd. Otherwise, it resolves json_file from the caller's directory
+        and restores that directory in a finally clause, including on a reused
+        result, syntax-only return, or exception. Its environment is passed to tool
+        probes, input identification, and commands without changing the parent
+        process's environment or shared selected-tool links. Temporary command links
+        exist only during the context managed by toolchain_setup.environment().
+        The occurrence lock remains held across result lookup, commands, generated-file
+        cleanup, and publication. Waiting has no overall deadline. Locking, environment
+        preparation, tool invocation, temporary-link cleanup, and cwd restoration errors
+        can propagate. The lock does not coordinate extraction with checking or
+        terminate external tools after abrupt process death.
+
+        The function submits fresh or reused [BlockCheck](checks.py) results to
+        [CheckSession.save()](inventory.py). With a catalog, the full result
+        and descriptive summary are committed together. The result JSON is
+        exported when it changes. A reused result keeps its exact saved payload
+        and original times.
+
+        At construction, the session captures the source document recorded for
+        this metadata path, that source's catalog generation, the digest of its
+        metadata bytes, and the [extraction-record fingerprint](inventory.py),
+        which identifies saved block declarations and extracted-file digests.
+        The generation is a revision number for the source's saved extraction
+        entry. The catalog increments it when the entry changes beyond its
+        checking summaries. Deleting and recreating the entry also gives it a
+        later generation. Before committing a result, the catalog requires
+        these four captured values to match the current record and the actual
+        metadata bytes to match the recorded digest. For reuse, the session
+        also requires the in-memory result's serialized fields and types to
+        remain unchanged since loading, and the catalog requires its stored raw
+        result to remain unchanged between that load and publication.
+
+        These conflicts and catalog errors propagate. An export error can occur
+        after the result and summary have been committed. Compiler output and
+        logs can already have changed before any publication failure. For
+        no-check blocks, the function saves neither a result nor a summary.
+
+        Without a catalog, standalone result and legacy summary writes are
+        separate. Errors starting required tools or writing output also
+        propagate.
+
+        The source-checkout [checking
+        explanation](../../ARCHITECTURE.md#running-the-requested-checks)
+        describes the phases and their relationship to saved results.
     """
+    for failure in block.accumulation_failures or ():
+        fmt_utils.error(f"at {block.rst_file}:{block.line_start}",
+                        f"Source accumulation failed at {block.rst_file}:{failure['line']} "
+                        f"during extraction. {failure['message']}")
+    if block.no_check:
+        if verbose:
+            print("Skipping code block at {}:{} (code block hash: {})".format(
+                block.rst_file, block.line_start, block.accumulated_text_hash_short))
+        return bool(block.accumulation_failures)
+    json_file = os.path.abspath(json_file)
+    caller_directory = os.getcwd()
+    commands = []
+    if block.language in ("ada", "c"):
+        commands.append("gcc")
+    if block.language == "ada":
+        commands.append("gnat")
+        if block.project_filename is not None:
+            commands.extend(("gprclean", "gnatprove"))
+        if block.compile_it:
+            commands.append("gprbuild")
+        if block.prove_it:
+            commands.append("gnatprove")
+    try:
+        with execution.check_record(json_file), toolchain_setup.environment(block, tuple(commands)) as env:
+            return _check_block(
+                block, json_file, verbose, all_diagnostics, max_columns,
+                force_checks, env,
+                LOOK_FOR_PREVIOUS_CHECKS if reuse_previous is None else reuse_previous,
+                defer_inventory_for=defer_inventory_for)
+    finally:
+        os.chdir(caller_directory)
+
+
+def _check_block(block: blocks.CodeBlock,
+                json_file: str,
+                verbose: bool,
+                all_diagnostics: bool,
+                max_columns: int,
+                force_checks: bool,
+                env: dict[str, str],
+                reuse_previous: bool, *,
+                defer_inventory_for: Path | None = None) -> bool:
+    """Run one block's checks inside the environment prepared by check_block().
+
+    The public [check_block()](check_code_block.py) holds the occurrence lock
+    and supplies block, the absolute json_file path, reporting options,
+    max_columns, and force_checks as documented there. env maps
+    environment-variable names to values for tool lookup and subprocesses.
+    [toolchain_setup.environment()](toolchain_setup.py) supplies it; the caller
+    must keep its temporary command links usable for the entire call.
+    reuse_previous enables saved-result loading, independently of force_checks,
+    which still prevents reuse.
+
+    The helper changes cwd to the metadata directory, loads and saves results
+    through [CheckSession](inventory.py), which compares supplied declarations
+    with current metadata when a catalog exists. The helper returns True for
+    checking or declaration errors, including reused failures, and False
+    otherwise. It does not handle the public API's no-check shortcut, restore
+    cwd, release the occurrence lock, or close the environment context. Those
+    steps are the caller's responsibility. The helper handles certain command
+    failures by recording checking outcomes, reporting an error, or treating a
+    version as unknown. Unhandled exceptions, including errors starting tools,
+    writing files, or publishing results, propagate.
+    """
+
+    json_file = os.path.abspath(json_file)
 
     def run(*run_args):
         if verbose:
             print("Running \"{}\"".format(" ".join(run_args)))
         try:
-            output = S.check_output(run_args, stderr=S.STDOUT).decode("utf-8")
+            command = run_args[0]
+            if not P.dirname(command):
+                resolved = toolchain_setup.executable(command, env)
+                if resolved is None:
+                    raise FileNotFoundError("Tool is unavailable: " + command)
+                run_args = (resolved, *run_args[1:])
+            output = S.check_output(run_args, stderr=S.STDOUT, env=env).decode("utf-8")
             all_output.extend(output.splitlines())
         except S.CalledProcessError as e:
             all_output.extend(e.output.decode("utf-8").splitlines())
@@ -166,22 +285,13 @@ def check_block(block: blocks.CodeBlock,
         return output
 
     def set_versions():
-        gcc_version = None
-        gnat_version = None
-        gnat_prove_version = None
-        gprbuild_version = None
-        try:
-            gcc_version = run("gcc", "--version").partition('\n')[0]
-            gnat_version = run("gnat", "--version").partition('\n')[0]
-            gnat_prove_version = run("gnatprove", "--version").partition('\n')[0]
-            gprbuild_version = run("gprbuild", "--version").partition('\n')[0]
-        except Exception:
-            gcc_version = "<unknown>" if gcc_version is None else gcc_version
-            gnat_version = "<unknown>" if gnat_version is None else gnat_version
-            gnat_prove_version = "<unknown>" if gnat_prove_version is None else gnat_prove_version
-            gprbuild_version = "<unknown>" if gprbuild_version is None else gprbuild_version
-
-        return gcc_version, gnat_version, gnat_prove_version, gprbuild_version
+        versions = []
+        for tool in ("gcc", "gnat", "gnatprove", "gprbuild"):
+            try:
+                versions.append(run(tool, "--version").partition('\n')[0])
+            except (OSError, S.CalledProcessError):
+                versions.append("<unknown>")
+        return versions
 
     def extract_diagnostics(lines):
         diags = []
@@ -198,7 +308,7 @@ def check_block(block: blocks.CodeBlock,
 
     has_error = False
     loc = "at {}:{} (code block hash: {})".format(
-        block.rst_file, block.line_start, block.text_hash_short)
+        block.rst_file, block.line_start, block.accumulated_text_hash_short)
 
     all_output = []
 
@@ -244,31 +354,16 @@ def check_block(block: blocks.CodeBlock,
                 print_error(loc, "Failed to clean-up example")
                 print(e.output)
 
-    toolchain_setup.set_toolchain(block)
-
     project_block_dir = os.path.dirname(json_file)
     os.chdir(project_block_dir)
-
-    if block.no_check:
-        if verbose:
-            print("Skipping code block {}".format(loc))
-        return has_error
 
     # A run class names a language, and is honored only for a code block
     # written in it.  Reported rather than passed over: the code block would
     # otherwise be built by nothing and still recorded as a success, which is
     # the one outcome this checker exists to prevent.
     #
-    # Read from the declaration before the recorded result below is consulted,
-    # because that record is keyed on a hash of the code block's text alone.
-    # Editing only the class leaves the text, and so the key, unchanged, so a
-    # mis-declared code block would otherwise reuse the success recorded for
-    # the declaration it had before the edit.
-    #
-    # Reporting here and carrying the failure to each return separately,
-    # rather than setting has_error now: has_error also decides whether the
-    # code block is run at all, and a code block whose run button asks for
-    # the run its class did not is still to be built and run.
+    # Carry this declaration error through each return without suppressing a
+    # separate valid request to build and run the same code block.
     wrong_language_classes = [
         code_class for code_class in block.classes
         if constants.RUN_CLASS_LANGUAGES.get(code_class) not in (
@@ -279,15 +374,27 @@ def check_block(block: blocks.CodeBlock,
                     "Wrong language selected for run class '{}'".format(
                         code_class))
 
-    if LOOK_FOR_PREVIOUS_CHECKS:
+    check_session = inventory.CheckSession(json_file, expected_block=block,
+                                           defer_inventory_for=defer_inventory_for)
+    gcc_version, gnat_version, gnat_prove_version, gprbuild_version = set_versions()
+    fingerprint = cache.input_fingerprint(block, max_columns, {
+        "gcc": gcc_version, "gnat": gnat_version,
+        "gnatprove": gnat_prove_version, "gprbuild": gprbuild_version,
+    }, env=env)
+
+    accumulation_error = bool(block.accumulation_failures)
+    if reuse_previous and not accumulation_error:
         ref_block_check = None
 
         try:
-            ref_block_check = checks.BlockCheck.from_json_file()
+            ref_block_check = check_session.load()
+        except catalog.CatalogError:
+            raise
         except Exception:
             pass
 
-        if ref_block_check is not None and not force_checks:
+        if (ref_block_check is not None and not force_checks and
+                cache.can_reuse(ref_block_check, fingerprint, block)):
             has_error = not ref_block_check.status_ok
             if verbose:
                 print("Code block {} already checked. Skipping...".format(loc))
@@ -297,32 +404,35 @@ def check_block(block: blocks.CodeBlock,
                 print_error(
                     loc, "Previous check of example has failed"
                 )
+            check_session.save(ref_block_check, fingerprint, reused=True)
             return has_error or bool(wrong_language_classes)
 
     if verbose:
         print(fmt_utils.header("Checking code block {}".format(loc)))
 
-    gcc_version, gnat_version, gnat_prove_version, gprbuild_version = set_versions()
-
     if verbose:
-        import shutil
-
         print("GCC version {}".format(gcc_version))
         print("GNAT version {}".format(gnat_version))
         print("GNATprove version {}".format(gnat_prove_version))
         print("GPRbuild version {}".format(gprbuild_version))
 
-        print("GCC: {}".format(shutil.which("gcc")))
-        print("GNAT: {}".format(shutil.which("gnat")))
-        print("GNATprove: {}".format(shutil.which("gnatprove")))
-        print("GPRbuild: {}".format(shutil.which("gprbuild")))
+        print("GCC: {}".format(toolchain_setup.executable("gcc", env)))
+        print("GNAT: {}".format(toolchain_setup.executable("gnat", env)))
+        print("GNATprove: {}".format(toolchain_setup.executable("gnatprove", env)))
+        print("GPRbuild: {}".format(toolchain_setup.executable("gprbuild", env)))
 
         print("Specified GNAT version {}".format(block.gnat_version))
         print("Specified GNATprove version {}".format(block.gnatprove_version))
         print("Specified GPRbuild version {}".format(block.gprbuild_version))
 
-    block_check = checks.BlockCheck(text_hash=block.text_hash, text_hash_short=block.text_hash_short)
+    block_check = checks.BlockCheck(text_hash=block.text_hash,
+                                   text_hash_short=block.text_hash_short,
+                                   accumulated_text_hash=block.accumulated_text_hash,
+                                   accumulated_text_hash_short=block.accumulated_text_hash_short,
+                                   fingerprint=fingerprint)
     block_check.status_ok = True
+    if accumulation_error:
+        block_check.add_check("ACCUMULATION", checks.CodeCheck(status_ok=False))
 
     # Syntax check
     if constants.CLASS_NOSYNTAX_CHECK not in block.classes:
@@ -362,9 +472,9 @@ def check_block(block: blocks.CodeBlock,
                         block.project_main_file)
         # Reported above; carried into the result here, because this
         # return comes before the declaration checks that would carry it.
-        has_error = has_error or bool(wrong_language_classes)
+        has_error = has_error or accumulation_error or bool(wrong_language_classes)
         block_check.status_ok = not has_error
-        block_check.to_json_file()
+        check_session.save(block_check, fingerprint)
         return has_error
 
     compile_error = False
@@ -373,6 +483,7 @@ def check_block(block: blocks.CodeBlock,
 
     if block.compile_it:
         check_error = False
+        build_returncode = 0
 
         if block.language == "ada":
             cmdline = None
@@ -390,6 +501,7 @@ def check_block(block: blocks.CodeBlock,
                 out = run(*cmdline)
 
             except S.CalledProcessError as e:
+                build_returncode = e.returncode
                 if constants.CLASS_ADA_EXPECT_COMPILE_ERROR in block.classes:
                     compile_error = True
                 else:
@@ -405,7 +517,8 @@ def check_block(block: blocks.CodeBlock,
             code_check = checks.CodeCheck(version=gnat_version,
                                           status_ok=(not check_error),
                                           logfile="build.log",
-                                          cmdline=str(cmdline))
+                                          cmdline=str(cmdline),
+                                          returncode=build_returncode)
 
             block_check.add_check("BUILD", code_check)
 
@@ -428,6 +541,7 @@ def check_block(block: blocks.CodeBlock,
                     cmdline = ["gcc", "-c"] + sources
                 out = run(*cmdline)
             except S.CalledProcessError as e:
+                build_returncode = e.returncode
                 if constants.CLASS_C_EXPECT_COMPILE_ERROR in block.classes:
                     compile_error = True
                 else:
@@ -441,7 +555,8 @@ def check_block(block: blocks.CodeBlock,
             code_check = checks.CodeCheck(version=gcc_version,
                                           status_ok=(not check_error),
                                           logfile="build.log",
-                                          cmdline=str(cmdline))
+                                          cmdline=str(cmdline),
+                                          returncode=build_returncode)
 
             block_check.add_check("BUILD", code_check)
 
@@ -553,7 +668,10 @@ def check_block(block: blocks.CodeBlock,
             line = ["gnatprove", "-P", block.spark_project_filename,
                     "--checks-as-errors=on", "--level=0",
                     "--function-sandboxing=off", "--output=oneline"]
-            if block.gnatprove_version[1].startswith("12"):
+            measured_version = re.search(r"\b([1-9]\d*)\.\d+", gnat_prove_version)
+            legacy_prover = (measured_version.group(1) == "12" if measured_version is not None
+                             else toolchain_setup.version(block, "gnatprove").startswith("12"))
+            if legacy_prover:
                 line = ["gnatprove", "-P", block.spark_project_filename,
                         "--checks-as-errors", "--level=0",
                         "--no-axiom-guard", "--output=oneline"]
@@ -654,9 +772,7 @@ def check_block(block: blocks.CodeBlock,
 
     block_check.add_check("BUTTONS", code_check)
 
-    if check_error:
-        has_error = True
-
+    has_error = has_error or check_error or accumulation_error
     if not has_error and verbose:
         fmt_utils.simple_success("SUCCESS")
 
@@ -668,30 +784,51 @@ def check_block(block: blocks.CodeBlock,
         print_diags()
 
     block_check.status_ok = not has_error
-    block_check.to_json_file()
-
-    toolchain_setup.reset_toolchain()
+    check_session.save(block_check, fingerprint)
 
     return has_error
 
 
 def check_code_block_json(json_file: str) -> bool:
+    """Load one block record, check it, and return whether the attempt failed.
 
-    b = blocks.CodeBlock.from_json_file(json_file)
+    Args:
+        json_file (str): Path to the block-info file; a relative path uses
+            the caller's working directory. Its directory holds the sources
+            and generated project files.
 
-    if b is None:
-        print("ERROR: Could not load block info from {}".format(json_file))
+    The function calls [check_block()](check_code_block.py) with this module's
+    verbose, all_diagnostics, max_columns, and force_checks settings. A loaded
+    inactive block is checked with a warning. It returns the checking error
+    flag, or True after reporting missing metadata or OSError, ValueError, or
+    TypeError during loading, checking, result publication, or export. Other errors
+    propagate.
+
+    A finally clause restores the caller's working directory; a failure there
+    propagates. The called check_block() manages its temporary tool environment.
+    Handled errors from environment preparation or cleanup are reported as checking
+    failures. The catalog commits the result and summary together, but JSON
+    exports, compiler output, and log writes are separate. A reported failure can
+    occur after the catalog has committed a result. Standalone result and legacy
+    summary writes are also separate.
+    """
+
+    caller_directory = os.getcwd()
+    b = None
+    try:
+        b = blocks.CodeBlock.from_json_file(json_file)
+        if b is None:
+            print("ERROR: Could not load block info from {}".format(json_file))
+            return True
+        if not b.active:
+            print("WARNING: Block is deactivated. Checking it nevertheless...")
+        return check_block(b, json_file, verbose,
+                           all_diagnostics, max_columns, force_checks)
+    except (OSError, ValueError, TypeError) as error:
+        fmt_utils.error(json_file, str(error))
         return True
-
-    if not b.active:
-        print("WARNING: Block is deactivated. Checking it nevertheless...")
-
-    has_error = check_block(b, json_file, verbose,
-                            all_diagnostics, max_columns,
-                            force_checks)
-
-    return has_error
-
+    finally:
+        os.chdir(caller_directory)
 
 if __name__ == "__main__":  # pragma: no cover
     # prog is the name this command is installed under. Without it,

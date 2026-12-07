@@ -1,0 +1,3 @@
+!main.c
+/* café */
+int main(void) { return @STATUS@; }

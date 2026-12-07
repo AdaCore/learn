@@ -1,0 +1,110 @@
+[
+    {
+        "name": "empty",
+        "records": {},
+        "expected": {}
+    },
+    {
+        "name": "one-occurrence",
+        "records": {
+            "projects/Example/one/block_info.json": {
+                "block": {
+                    "project": "Example"
+                },
+                "fingerprint": "11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111"
+            }
+        },
+        "expected": {
+            "Example": "736fa3b8020a76374fb685f4c8ca15e36b29675ef68ebd044e2a8f00d90d0899327160ee574036ae09f1cae04ec6dc63e989ba2f402317eda5e6bef4f7d1889a"
+        }
+    },
+    {
+        "name": "same-occurrence-changed-content",
+        "records": {
+            "projects/Example/one/block_info.json": {
+                "block": {
+                    "project": "Example"
+                },
+                "fingerprint": "22222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222"
+            }
+        },
+        "expected": {
+            "Example": "96d44b093dd5ee1230dab7064ec48c831d2d6df893a33d0f0d4dc5e15bd6904a9f32f64453ea0f1e35c257768e499e6f8bf93c7d7d2292d0be8ca83ff04390ce"
+        }
+    },
+    {
+        "name": "repeated-content",
+        "records": {
+            "projects/Example/one/block_info.json": {
+                "block": {
+                    "project": "Example"
+                },
+                "fingerprint": "11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111"
+            },
+            "projects/Example/two/block_info.json": {
+                "block": {
+                    "project": "Example"
+                },
+                "fingerprint": "11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111"
+            }
+        },
+        "expected": {
+            "Example": "0c7e75726bb6fa96458cf22a12a46af8005777bba8b3e4e6e2d4c189bb44d50a12484beeb105951ccf31b6588801fe87fe867099e7ba5fcd62a5e3815348cf92"
+        }
+    },
+    {
+        "name": "reversed-input-order",
+        "records": {
+            "projects/Example/two/block_info.json": {
+                "block": {
+                    "project": "Example"
+                },
+                "fingerprint": "11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111"
+            },
+            "projects/Example/one/block_info.json": {
+                "block": {
+                    "project": "Example"
+                },
+                "fingerprint": "11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111"
+            }
+        },
+        "expected": {
+            "Example": "0c7e75726bb6fa96458cf22a12a46af8005777bba8b3e4e6e2d4c189bb44d50a12484beeb105951ccf31b6588801fe87fe867099e7ba5fcd62a5e3815348cf92"
+        }
+    },
+    {
+        "name": "legacy-path-fallback",
+        "records": {
+            "projects/Example/legacy/block_info.json": {
+                "block": {
+                    "project": "Example"
+                },
+                "fingerprint": "11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111"
+            }
+        },
+        "expected": {
+            "Example": "4f35912b1c6a5bf7887888179f349575d3961abd2e083c0e316e53a2fedcce9b08a801ed43c25f418a947835cd5616f8be734d600ef5540a19b98b92a04d45ee"
+        }
+    },
+    {
+        "name": "separate-projects",
+        "records": {
+            "projects/Other/two/block_info.json": {
+                "block": {
+                    "project": "Other"
+                },
+                "fingerprint": "22222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222"
+            },
+            "projects/Example/one/block_info.json": {
+                "block": {
+                    "project": "Example"
+                },
+                "fingerprint": "11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111"
+            }
+        },
+        "expected": {
+            "Example": "736fa3b8020a76374fb685f4c8ca15e36b29675ef68ebd044e2a8f00d90d0899327160ee574036ae09f1cae04ec6dc63e989ba2f402317eda5e6bef4f7d1889a",
+            "Other": "09c18ffc2fce5773f4f9cdc38f8f44ec2d05653fccb2b7cbc573d0b3ecc5674649b8a39d5f4c356d6a14a6ea2777c318e2db63a76e6e18590cf148a839f3d9ee"
+        }
+    }
+]

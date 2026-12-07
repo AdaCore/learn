@@ -1,0 +1,10 @@
+{
+    "fontFamily": "DejaVu Sans, sans-serif",
+    "flowchart": {
+        "useMaxWidth": false,
+        "nodeSpacing": 24,
+        "rankSpacing": 24,
+        "padding": 9,
+        "diagramPadding": 9
+    }
+}

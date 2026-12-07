@@ -70,6 +70,8 @@ jobs:
       run: |
         pip install -r requirements_frozen.txt
         pip install -e python/rst_code_example_pipeline
+    - name: Verify example references in a compiled PDF
+      run: make test_pdf_example_references
     - name: Run Webpack production
       run: make cleanall webpack-production
     - name: Run SPHINX content tests

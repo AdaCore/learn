@@ -27,14 +27,10 @@ Covers:
   skipped rather than crashing the whole analysis
 - Global state (verbose, code_block_at, current_config) reset before each test
 
-NOTE: a no-check block does not spare analyze_file() the toolchain.  The chop step runs
-before the no-check test, and every block reaching it goes through the toolchain setup,
-which writes into the toolchain installation tree.  Every analyze_file() test that
-reaches the block loop therefore carries the `toolchain` marker; the only unmarked
-analyze_file() tests are the two that return before that loop (a block without a
-project, and a file whose blocks are all inactive).  The get_project_dir(),
-write_project_file(), ProjectsList and Diag tests never call analyze_file() at all and
-need no marker.
+No-check Ada examples still need gnatchop to split their source units before
+their checks can be skipped. The extraction cases that reach Ada splitting
+therefore carry the `toolchain` marker. Tool preparation uses temporary command
+links and leaves shared toolchain aliases alone.
 """
 import json
 import os
@@ -686,18 +682,31 @@ Explanatory paragraph.
         rst_file = self._write_rst(work_dir, rst_content)
         ep.analyze_file(rst_file)  # first call: creates the block's info JSON
 
-        block_jsons = list(work_dir.rglob("*.json"))
-        assert len(block_jsons) == 1, \
-            f"Expected exactly 1 block record after the first call; found {len(block_jsons)}"
-        block_jsons[0].unlink()
+        unrelated_json = work_dir / "unrelated.json"
+        unrelated_contents = '{"unrelated": true}\n'
+        unrelated_json.write_text(unrelated_contents)
+        block_jsons = list(work_dir.rglob(_constants.BLOCK_INFO_FILENAME))
+        assert len(block_jsons) == 1
+        record_path = block_jsons[0]
+        record_path.unlink()
+        stale_marker = record_path.parent / "stale-output.txt"
+        stale_marker.write_text("Remove with the stale directory.\n")
+        assert not record_path.exists()
+        assert stale_marker.is_file()
+        capsys.readouterr()
 
-        capsys.readouterr()  # discard first-call output
-        result = ep.analyze_file(rst_file)  # second call: block dir is stale
+        result = ep.analyze_file(rst_file)
+
         assert result is False
-
-        out = capsys.readouterr().out
-        assert "no JSON info file" in out, \
-            "Expected the stale-directory message when the info JSON is missing"
+        assert record_path.is_file()
+        assert not stale_marker.exists()
+        assert unrelated_json.read_text() == unrelated_contents
+        restored = _blocks_mod.CodeBlock.from_json_file(str(record_path))
+        assert restored is not None
+        assert restored.rst_file == rst_file
+        assert restored.source_files == ["main.adb"]
+        assert restored.no_check is True
+        assert "no JSON info file" in capsys.readouterr().out
 
     # A block directory left over from an earlier run in which the record's
     # name is taken by a directory rather than a file.  An interrupted copy
@@ -1030,19 +1039,10 @@ Another paragraph.
     @pytest.mark.toolchain
     def test_chopper_returning_no_source_files_is_reported(
             self, work_dir, monkeypatch, capsys):
-        """A block whose source text chops to nothing must be reported.
-
-        Two distinct messages are printed, one from the immediate failure site
-        and one from the surrounding handler that moves on to the next block,
-        and the block itself is still logged so the remaining blocks get their
-        turn.
-
-        The overall result the same run must report is covered by the
-        companion ``xfail`` test below; the two are kept apart so that losing
-        these messages fails the suite on its own."""
+        """Report both the failed chop and continuation without publishing it."""
         monkeypatch.setattr(ep, "real_gnatchop", lambda *a, **kw: [])
-
         rst_file = self._write_rst(work_dir, self.EMPTY_CHOP_RST)
+
         ep.analyze_file(rst_file)
 
         out = capsys.readouterr().out
@@ -1050,38 +1050,21 @@ Another paragraph.
             "Expected the immediate failure message when chopping yields nothing"
         assert "Error while updating code for the block, continuing with next one!" in out, \
             "Expected the surrounding handler to report that it moves on"
-        assert list(work_dir.rglob("*.json")), \
-            "Expected the failing block to still be logged before moving on"
+        assert "No active exception to reraise" not in out
+        assert "Traceback" not in out
+        assert not list(work_dir.rglob(_constants.BLOCK_INFO_FILENAME)), \
+            "a failed expansion must not publish an extracted block record"
 
     @pytest.mark.toolchain
-    @pytest.mark.xfail(
-        strict=True,
-        reason="the error flag raised when a block cannot be chopped is set on "
-               "a nested function's local, so analyze_file() still reports success",
-    )
     def test_chopper_returning_no_source_files_fails_the_run(
             self, work_dir, monkeypatch):
-        """A block whose source text chops to nothing must fail the analysis.
-
-        Chopping producing no source files at all means the block's code was
-        never written out, so the run cannot be called successful. The block
-        itself is still logged and skipped so the remaining blocks get their
-        turn, and the companion test above covers the diagnostics printed
-        along the way; the overall result, though, must report an error.
-
-        Tracking note — this currently fails. The failure site assigns the
-        analysis-error flag inside a nested helper function, which makes it a
-        fresh local of that helper instead of updating the flag
-        ``analyze_file()`` eventually returns, so the run reports success and
-        the caller's exit code stays zero. The same site also re-raises with no
-        exception in flight, which turns the real diagnostic into Python's
-        ``No active exception to reraise`` message. A fix would declare the
-        flag ``nonlocal`` (and raise a real exception carrying the reason);
-        this test then passes and the ``xfail`` marker must be removed."""
+        """A block that produces no source files must fail the analysis."""
         monkeypatch.setattr(ep, "real_gnatchop", lambda *a, **kw: [])
-
         rst_file = self._write_rst(work_dir, self.EMPTY_CHOP_RST)
-        assert ep.analyze_file(rst_file) is True, \
+
+        failed = ep.analyze_file(rst_file)
+
+        assert failed is True, \
             "a per-block chopping failure must surface as an overall error"
 
 
@@ -1252,7 +1235,7 @@ Explanatory paragraph.
 
         block_dir = self._block_dir(work_dir, "TestCompile")
         info = self._block_info(block_dir)
-        assert block_dir.name == info["text_hash_short"], \
+        assert block_dir.name == info["accumulated_text_hash_short"], \
             "the block directory must be named after the block's short hash"
         # The chopped source is what the compiler will see, so it must be the
         # author's code, unchanged and un-reindented.
@@ -1405,36 +1388,22 @@ end Main;"""
         malformed example, and the run must name the problem.
 
         The overall result the same run must report is covered by the
-        companion ``xfail`` test below; the two are kept apart so that losing
+        companion return-value test below; the two are kept apart so that losing
         this message fails the suite on its own."""
         rst_file = self._write_rst(work_dir, self._C_PROVE_RST)
+
         ep.analyze_file(rst_file)
+
         assert "Wrong language selected for prove button" in capsys.readouterr().out, \
             "Expected the wrong-language message for a prove button on a C block"
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="the per-block error flag is never merged into analyze_file()'s "
-               "return value, so a prove button on a non-Ada block reports success",
-    )
     def test_analyze_file_c_prove_button_fails_the_run(self, work_dir):
-        """A prove button on a C block must fail the analysis.
-
-        Proving is Ada-only, so a C block asking for a prove button is a
-        malformed example: the message is printed — the companion test above
-        covers that — and the run must report an error so the caller's exit
-        code reflects it.
-
-        Tracking note — this currently fails, and so does the sibling
-        ``xfail`` test covering a block that carries no button indicator at
-        all: both paths set the same per-block error flag, which is written
-        but never read. Nothing merges it into the value ``analyze_file()``
-        returns, so the run reports success and a broken example passes
-        unnoticed. One fix — folding the per-block flag into the overall
-        analysis result — closes both; when it lands, both tests pass and
-        both ``xfail`` markers must be removed."""
+        """A prove button on C must fail the analysis."""
         rst_file = self._write_rst(work_dir, self._C_PROVE_RST)
-        assert ep.analyze_file(rst_file) is True, \
+
+        failed = ep.analyze_file(rst_file)
+
+        assert failed is True, \
             "a prove button on a non-Ada block must surface as an overall error"
 
     def test_analyze_file_no_buttons_block_is_reported(self, work_dir, capsys):
@@ -1446,35 +1415,20 @@ end Main;"""
         run must name the problem.
 
         The overall result the same run must report is covered by the
-        companion ``xfail`` test below; the two are kept apart so that losing
+        companion return-value test below; the two are kept apart so that losing
         this message fails the suite on its own."""
         rst_file = self._write_rst(work_dir, self._NO_BUTTONS_RST)
+
         ep.analyze_file(rst_file)
+
         assert "Expected at least" in capsys.readouterr().out, \
             "Expected the missing-indicator message for a block with no buttons"
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="the per-block error flag is never merged into analyze_file()'s "
-               "return value, so a block carrying no button indicator reports success",
-    )
     def test_analyze_file_no_buttons_block_fails_the_run(self, work_dir):
-        """A compile/run-eligible block with no button indicator must fail the
-        analysis.
-
-        Every such block is expected to declare at least a no_button
-        indicator, so a block declaring none is a malformed example: the
-        message is printed — the companion test above covers that — and the
-        run must report an error so the caller's exit code reflects it.
-
-        Tracking note — this currently fails, for the same reason as the
-        sibling ``xfail`` test covering a prove button on a C block. Both
-        paths set the same per-block error flag, which is written but never
-        read: nothing merges it into the value ``analyze_file()`` returns, so
-        the run reports success and a broken example passes unnoticed. One
-        fix — folding the per-block flag into the overall analysis result —
-        closes both; when it lands, both tests pass and both ``xfail``
-        markers must be removed."""
+        """A compile/run-eligible block must declare a button indicator."""
         rst_file = self._write_rst(work_dir, self._NO_BUTTONS_RST)
-        assert ep.analyze_file(rst_file) is True, \
+
+        failed = ep.analyze_file(rst_file)
+
+        assert failed is True, \
             "a block with no button indicator must surface as an overall error"

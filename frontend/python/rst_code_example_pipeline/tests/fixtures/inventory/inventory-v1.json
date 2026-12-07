@@ -1,0 +1,45 @@
+{
+    "schema": 1,
+    "sources": {
+        "__SOURCE__": {
+            "source_hash": "11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111",
+            "complete": true,
+            "records": {
+                "projects/Example/fixture/block_info.json": {
+                    "metadata_hash": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+                    "text_hash": "d7e4298f06a41d315f1f6b00c885bd7474e845d2dd37b6965d219a4d16376cf509b81690063db4c074fd2e1f09239839494967aea0222d79dff2bf5a9fca7a81",
+                    "block": {
+                        "rst_file": "__SOURCE__",
+                        "line_start": 4,
+                        "line_end": 10,
+                        "text": "!main.c\nint main(void) { return 0; }\n",
+                        "language": "c",
+                        "project": "Example",
+                        "main_file": "main.c",
+                        "gnat_version": [],
+                        "gnatprove_version": [],
+                        "gprbuild_version": [],
+                        "compiler_switches": [],
+                        "classes": [],
+                        "manual_chop": true,
+                        "buttons": [
+                            "run"
+                        ],
+                        "accumulated_text_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "accumulated_text_hash_short": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    },
+                    "files": {
+                        "main.c": "cc9601ed9dcf365002c4c86d4b5953b38d3f53f2861a89291d5aeca975e5b62eba91ad97611f6bd882cfd0ce72c880c81b5437300a89985e344f8364fb6e26c6",
+                        "example.gpr": "caf106d8ba85e08b686f609d7f062e24bafe14c2e4784ac82144ab564b4f0c041cc04e841798efe5dbbf0f71f5d530c432c166d1c0d7409b835474623cf3a784",
+                        "gnat.adc": "d60dcb4a7dc308f3cf8d7e343f80153d0d561f8c44e993a90998ea903dba3edd7223e03b109b12539cce3555af5d1a61b2fa10d23c0a5d232d80735b1d1142fa"
+                    },
+                    "fingerprint": "e1cc20197d08cb04029a5fb64ab7b3f198c58c0f846aec113360ee7e2d24a122825bdf300ecf4d54de6712d4cf3c8fe0b9bb437391d34e2037917126ebd96254",
+                    "check": null
+                }
+            },
+            "projects": {
+                "Example": "0f952e35826f4d0406bbacb481b0bace03f084e0251d2b51a8b4bfb46a403bb70b706bd5f04f5d6b3a4fcb75321a74b08fb59013aa1771cd4611c07e12c0dead"
+            }
+        }
+    }
+}

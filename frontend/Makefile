@@ -6,7 +6,9 @@ SPHINXCONF         = sphinx
 BUILDDIR           = dist
 SRC_TEST_DIR       = $(BUILDDIR)/test_output
 TEST_LAMBDA       ?= 0
-TEST_LOCAL_DRIVER  = PYTHONPATH="$$PYTHONPATH:sphinx" python3 tests/compile_blocks.py --keep_files -B $(SRC_TEST_DIR)
+CODE_EXAMPLE_CHECK_JOBS ?= 4
+TEST_LOCAL_DRIVER  = PYTHONPATH="$$PYTHONPATH:sphinx" python3 tests/compile_blocks.py \
+                     --keep_files -B $(SRC_TEST_DIR) --jobs $(CODE_EXAMPLE_CHECK_JOBS)
 TEST_OPTIONS      ?=
 TEST_LAMBDA_DRIVER = PYTHONPATH="$$PYTHONPATH:sphinx" python3 tests/execute_rst_code_blocks.py --halt-on-failure
 
@@ -40,6 +42,7 @@ endif
 
 TEST_CONTENT    = tests/rst
 TEST_BUILDDIR   = tests/html
+TEST_EXAMPLE_DIR = $(abspath $(TEST_BUILDDIR)/examples)
 
 HIDDEN_BOOKS 	?= $(CONTENT_DIR)/hidden.txt
 HIDDEN_CONTENTS	?= $(CONTENT_DIR)/hidden_contents.txt
@@ -191,6 +194,8 @@ test_content: test_content_courses                                             #
 		&& zip -9 -r $(COMPLETE_SITE_BOOK)_code.zip . \
 			-x "*extracted_projects*.json" \
 			-x "*block_checks*.json" \
+			-x ".rst_pipeline/*" \
+			-x "*/.rst_pipeline/*" \
 			-x "*/gnatprove/*" \
 			-x "*.log" -x "*/latest*"
 	@mkdir -p $(BUILDDIR)/zip
@@ -211,12 +216,24 @@ test_engine: webpack-production                                                #
 	"$(BUILDDIR)" $(SPHINXOPTS) $(O) -v -c "$(SPHINXCONF)"
 	@echo ""
 
+PARSER_PIPELINE_SRC := python/rst_code_example_pipeline/src/rst_code_example_pipeline
+
 test_parser:                                                                   ## Test the parser.
-	@coverage run --source=widget,footnote_checks,rst_code_example_pipeline.chop,rst_code_example_pipeline.resource -m unittest discover --start-directory sphinx
-	@coverage report --fail-under=90 -m
+	@coverage run --source=sphinx,$(PARSER_PIPELINE_SRC) \
+		-m unittest discover --start-directory sphinx
+	@coverage report --fail-under=90 --precision=2 -m sphinx/widget/*.py sphinx/footnote_checks.py \
+		$(PARSER_PIPELINE_SRC)/chop.py $(PARSER_PIPELINE_SRC)/resource.py
+
+# Parser discovery skips tests/pdf because it has no __init__.py. The books
+# workflow runs this module explicitly with the PDF tools installed.
+test_pdf_example_references:                                                   ## Verify saved example references in a compiled PDF (epub VM).
+	@cd sphinx && python -m unittest -v tests.pdf.test_pdf_example_references
 
 test_rst_pipeline:                                                             ## Test the rst_code_example_pipeline package (epub VM).
 	@cd python/rst_code_example_pipeline && pytest
+
+test_compile_blocks:                                                          ## Test the example-checking wrapper with real tools.
+	@python -m pytest tests/test_compile_blocks.py
 
 test_rst_pipeline_smoke:                                                       ## Toolchain-free smoke test; does NOT validate the package.
 	@cd python/rst_code_example_pipeline && pytest -m "not toolchain" --no-cov
@@ -282,7 +299,9 @@ site-sandbox: cleanall test_content webpack-sandbox sphinx-sandbox all_books com
 	@echo Building $@
 
 site-testing: cleantest                                                        ## Build a testing version of the learn website.
-	FRONTEND_TESTING=true SRC_TEST_DIR=$(MKFILE_DIR)tests/src_test_data \
+	extract-code --build-dir "$(TEST_EXAMPLE_DIR)" "$(TEST_CONTENT)/code_block_info.rst"
+	check-code --build-dir "$(TEST_EXAMPLE_DIR)"
+	FRONTEND_TESTING=true SRC_TEST_DIR="$(TEST_EXAMPLE_DIR)" \
         $(SPHINXBUILD) -M html $(TEST_CONTENT) \
         "$(TEST_BUILDDIR)" $(SPHINXOPTS) $(O) -v -c "$(SPHINXCONF)"
 
@@ -429,5 +448,5 @@ cleantest:                                                                     #
 	$(SPHINXBUILD) -M $@ $(CONTENT_DIR) \
 	"$(BUILDDIR)" $(SPHINXOPTS) $(O) -v -c "$(SPHINXCONF)"
 
-.PHONY: Makefile help test_content test_engine \
+.PHONY: Makefile help test_content test_engine test_pdf_example_references \
 	pdf_books epub_books $(BOOKS)

@@ -28,7 +28,8 @@ with `gprclean`, and prove with `gnatprove`.
 To build and run the source-code examples from a course, just run
 `extract-code` followed by `check-code`. For example, to test
 the source-code examples from the
-[Introduction to Ada course](../../../content/courses/intro-to-ada), run:
+[Introduction to Ada course](../../../content/courses/intro-to-ada), run
+the commands from the `frontend/` directory.
 
 ```sh
 extract-code                                                  \
@@ -41,8 +42,23 @@ check-code                                                    \
 
 When `extract-code` runs, it creates a JSON file called `block_info.json`
 for each code block (source-code example) that is extracted from the ReST files.
-`check-code` looks for all `block_info.json` files in the build directory
-and checks the source-code example described in each of those JSON files.
+Without a selection file, `check-code` checks the current active examples
+in the build directory. After editing a document, run extraction again
+before checking its examples.
+
+
+### Parallel checking
+
+Use `--jobs` (or `-j`) to check independent examples in parallel. The
+worker count must be a positive integer and defaults to `1`. The
+following command checks the extracted examples with up to four workers.
+
+```sh
+check-code --jobs 4 --build-dir test_output
+```
+
+A worker's output may appear after its check finishes. For details, see
+[parallel checking](ARCHITECTURE.md#checking-independent-examples-in-parallel).
 
 
 ## Exit status
@@ -53,16 +69,16 @@ All three entry points report the outcome of a run through their exit status:
   check, and `0` otherwise. A code block that could not be read or checked
   also counts as a failure.
 
-- `extract-code` exits `1` when it cannot run at all — for example, a code
-  block has no project name, or neither `--build-dir` nor
-  `--extracted_projects` was given — and `0` otherwise.
+- `extract-code` exits `1` if extraction fails, including when a block has
+  no project name or neither `--build-dir` nor `--extracted_projects`
+  was given. It exits `0` on success.
 
 An invalid command line is rejected before any work is done, with exit
 status `2`.
 
-Some malformed code blocks are reported only through an `ERROR` line in the
-output, while `extract-code` itself still exits `0`. Check the output, not
-only the exit code, to catch these.
+A failed extraction may still leave extracted files and a partial
+selection. Fix the reported errors and rerun extraction before checking
+the intended set of examples.
 
 
 ## Verbose mode
@@ -132,16 +148,62 @@ check-code                                                    \
 ```
 
 
+### Incremental extraction
+
+Keep the same build directory to update examples from changed documents.
+The following examples use a source directory called `chapters`. With
+`--changed-files`, put the source directory before the option and list the
+changed paths inside that directory.
+
+```sh
+extract-code --extracted_projects test_output/extracted_projects.json \
+  chapters --changed-files chapters/intro.rst
+check-code --extracted_projects test_output/extracted_projects.json
+```
+
+In a Git working tree, `--since-commit` finds changed paths by comparing
+the specified commit with the current working tree.
+
+```sh
+extract-code --extracted_projects test_output/extracted_projects.json \
+  chapters --since-commit HEAD~1
+check-code --extracted_projects test_output/extracted_projects.json
+```
+
+Use one of these two options per extraction. Both can also refresh
+documents whose saved output is missing or unusable. Checking the
+selection skips unchanged examples that extraction left in place.
+See the [incremental extraction][incremental] section for details.
+
+
+### Recovering missing JSON exports
+
+If `.rst_pipeline/inventory.json` or an example's `block_checks.json` is
+missing or out of date, the following command regenerates the exports from
+a valid catalog.
+
+```sh
+python3 -m rst_code_example_pipeline.catalog --build-dir test_output --export
+```
+
+The command exports saved data without running the checks again. See
+[catalog recovery](ARCHITECTURE.md#recovering-catalog-storage-and-exports)
+for details.
+
+
 ## Checking single code blocks
 
 When extracting the source-code examples from the ReST files, a JSON file
 called `block_info.json` is created for each code block. It's possible to check
 a single code block by using `check-block` and indicating this JSON file.
-For example:
+The examples below use the `Greet` project from the course. The wildcard
+finds its `block_info.json` when there is one extracted example. If several
+paths match, pass the exact path of the example you want to check.
 
 ```sh
+greet_dir=test_output/projects/Courses/Intro_To_Ada/Imperative_Language/Greet
 check-block \
-  test_output/projects/Courses/Intro_To_Ada/Imperative_Language/Greet/cba89a34b87c9dfa71533d982d05e6ab/block_info.json
+  "$greet_dir"/*/block_info.json
 ```
 
 
@@ -150,10 +212,16 @@ check-block \
 To force checking of a specific code block, use the `--force` switch:
 
 ```sh
+greet_dir=test_output/projects/Courses/Intro_To_Ada/Imperative_Language/Greet
 check-block                                                   \
   --force                                                     \
-  test_output/projects/Courses/Intro_To_Ada/Imperative_Language/Greet/cba89a34b87c9dfa71533d982d05e6ab/block_info.json
+  "$greet_dir"/*/block_info.json
 ```
+
+
+To split the source files again, use `--force-extraction` with
+`extract-code`. Use `--force` when checking if you also want to rerun the
+checks. See [reusing source extraction][source-reuse].
 
 
 ## Testing single code block
@@ -188,9 +256,10 @@ check-code                                                    \
 For example, using `check-block`:
 
 ```sh
+greet_dir=test_output/projects/Courses/Intro_To_Ada/Imperative_Language/Greet
 check-block                                                   \
   --max-columns 80                                            \
-  test_output/projects/Courses/Intro_To_Ada/Imperative_Language/Greet/cba89a34b87c9dfa71533d982d05e6ab/block_info.json
+  "$greet_dir"/*/block_info.json
 ```
 
 
@@ -224,3 +293,74 @@ To pass coverage options explicitly:
 ```sh
 pytest --cov=rst_code_example_pipeline --cov-report=term-missing tests/
 ```
+
+#### Running the package's unit tests
+
+The package also has its own pytest-based unit test suite.  Run the whole
+suite with `make test_rst_pipeline`, from the `frontend/` directory:
+
+```sh
+# Full suite -- the validation run, and the only one
+make test_rst_pipeline
+```
+
+This needs an Ada toolchain *installation*, not merely a compiler on `PATH`.
+The package exists to extract, build and run source-code examples, so the
+tests covering that work invoke the toolchain for real -- and some of them
+create and remove symlinks under the installation tree configured in the
+package's `src/rst_code_example_pipeline/data/toolchain.ini` (`/opt/ada` and
+below).  A distribution-packaged GNAT on `PATH`, without that tree, is not
+enough: the suite goes red.  This is the only run that validates the
+module (the `rst_code_example_pipeline` package).  The epub VM has such an
+installation; so does the `pytest` job in
+`.github/workflows/rst-code-example-pipeline-ci.yml`, which provisions one
+and then runs this same target on a GitHub runner.
+
+For developers working on a machine without an Ada toolchain, a second
+target runs just the subset of tests that need no toolchain:
+
+```sh
+# Toolchain-free subset -- does not validate the module
+make test_rst_pipeline_smoke
+```
+
+**This smoke run does not validate the module.**  It compiles nothing, so it
+proves nothing about the module's actual job.  Its reach is narrower than
+"every test that does not need a toolchain" may suggest: it executes roughly
+half of the module's lines and leaves `check_code_block.py`, the file that
+drives the toolchain, almost entirely unexecuted.  Ordinary Python inside
+the toolchain-facing files -- diagnostic parsing, message formatting,
+writing the JSON check report -- is deselected wholesale along with the
+tests that cover it, so breaking any of that still leaves the smoke run
+green.  A green smoke run must never be mistaken for a passing suite.
+Coverage is switched off for it, because a coverage figure measured from a
+subset would invite the same misreading.
+
+So before considering a change tested, run the full suite where a toolchain
+installation exists: on the epub VM, or on a machine provisioned the way the
+CI runner is.  `.github/workflows/install_toolchain.sh` is the specification
+for that provisioning -- it reads every path and version from the package's
+`toolchain.ini` and unpacks the GNAT FSF builds into that tree.  It is
+written for the CI runner (it expects `GITHUB_WORKSPACE`, needs `crudini`,
+and exports the `bin` directories through `GITHUB_PATH`), so read it rather
+than run it unchanged on a workstation.
+
+Both targets are thin wrappers around `pytest`.  `make` itself runs from
+`frontend/`, where the `Makefile` lives -- there is no `Makefile` in the
+package directory.  It is the recipes that `cd` into
+`frontend/python/rst_code_example_pipeline`; `pytest` runs there.  Without
+the Makefile, run the equivalent commands from that directory:
+
+```sh
+# Full suite -- the validation run, and the only one
+pytest
+
+# Smoke subset -- does not validate the module
+pytest -m "not toolchain" --no-cov
+```
+
+See the "Development" section of the package README for installation and
+usage details.
+
+[incremental]: ARCHITECTURE.md#selecting-documents-for-incremental-extraction
+[source-reuse]: ARCHITECTURE.md#reusing-source-extraction

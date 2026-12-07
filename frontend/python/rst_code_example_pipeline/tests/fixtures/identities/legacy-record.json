@@ -1,0 +1,34 @@
+{
+    "rst_file": "lesson.rst",
+    "line_start": 4,
+    "line_end": 10,
+    "text": "!main.c\nint main(void)\n{\n    return 0;\n}\n",
+    "language": "c",
+    "project": "Example",
+    "main_file": "main.c",
+    "gnat_version": [],
+    "gnatprove_version": [],
+    "gprbuild_version": [],
+    "compiler_switches": [
+        "-gnata"
+    ],
+    "classes": [],
+    "manual_chop": true,
+    "buttons": [
+        "run"
+    ],
+    "active": true,
+    "no_check": false,
+    "syntax_only": false,
+    "run_it": true,
+    "compile_it": true,
+    "prove_it": false,
+    "source_files": [
+        "main.c"
+    ],
+    "project_filename": "main.gpr",
+    "spark_project_filename": null,
+    "project_main_file": "main.c",
+    "text_hash": "58957feac433270db03105bf75cb2c8a14fac7f94471515a61232a38ec9ccd8041372f89a1149f298765e68a8bcd29dbd6082f2c4b45225d8d3ceb45e87e79ce",
+    "text_hash_short": "fb9a3923a4cef8bd29ff160831ae29eb"
+}

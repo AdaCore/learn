@@ -59,7 +59,7 @@ _DECLARED_SETTINGS = {
         (check_projects,
          ("verbose", "all_diagnostics", "max_columns", "force_checks")),
         (extract_projects,
-         ("verbose", "code_block_at", "current_config")),
+         ("verbose", "code_block_at", "force_extraction", "current_config")),
     )
 }
 

@@ -38,6 +38,8 @@ def _write_block_record(block, directory) -> str:
     own copy of the name.
     """
     directory.mkdir(parents=True, exist_ok=True)
+    block.accumulated_text_hash_short = "a" * 32
+    block.accumulated_text_hash = "a" * 128
     original_cwd = os.getcwd()
     os.chdir(str(directory))
     try:
@@ -253,13 +255,20 @@ class TestGetProjectsWithPrjList:
         cp.get_projects(str(tmp_path), projects_list_file=prj_list_file)
         assert os.getcwd() == str(tmp_path)
 
-    def test_missing_prj_list_file_prints_warning(self, tmp_path, capsys):
-        """When projects_list_file does not exist, from_json_file returns None
-        and get_projects must print a WARNING."""
+    def test_missing_prj_list_file_is_reported_as_an_error(self, tmp_path, capsys):
+        """A supplied missing selection cannot certify an empty clean run."""
         missing_file = str(tmp_path / "no_such_projects.json")
-        cp.get_projects(str(tmp_path), projects_list_file=missing_file)
+        skipped = []
+
+        found = cp.get_projects(
+            str(tmp_path), projects_list_file=missing_file, skipped=skipped
+        )
         captured = capsys.readouterr()
-        assert "WARNING" in captured.out
+
+        assert found == {}
+        assert "ERROR" in captured.out
+        assert missing_file in captured.out
+        assert skipped == [missing_file]
 
 
 # ---------------------------------------------------------------------------

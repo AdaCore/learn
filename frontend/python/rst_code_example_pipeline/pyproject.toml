@@ -13,7 +13,7 @@ check-code   = "rst_code_example_pipeline.cli.check:main"
 check-block  = "rst_code_example_pipeline.cli.check_block:main"
 
 [project.optional-dependencies]
-test = ["pytest", "pytest-cov"]
+test = ["pytest", "pytest-cov>=7"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -31,9 +31,11 @@ markers = [
 [tool.coverage.run]
 source = ["rst_code_example_pipeline"]
 branch = true
+patch = ["subprocess"]
 
 [tool.coverage.report]
 show_missing = true
+precision = 2
 fail_under = 99
 exclude_lines = [
     # Standard pragma for uncoverable lines

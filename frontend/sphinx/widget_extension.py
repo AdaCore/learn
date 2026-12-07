@@ -165,7 +165,7 @@ class WidgetCodeDirective(Directive):
                     block_info[info_type]['project'])
                 output_info += '\n'
                 output_info += ("MD5: " +
-                    block_info[info_type]['text_hash_short'])
+                    block_info[info_type]['accumulated_text_hash_short'])
                 # output_info += '\n'
                 # output_info += str(block_info[info_type])
 
@@ -248,13 +248,10 @@ class WidgetCodeDirective(Directive):
             if self.options:
                 widget.parseOpts(self.options)
 
-            # Hash of source-code
-            #
-            # str_content: adapting content into format used in
-            #              compile_blocks.py
+            # Use text_hash to locate the saved example. Its public reference,
+            # accumulated_text_hash_short, comes from the complete example.
             str_content = ('\n'.join(self.content) + "\n").encode("utf-8")
             text_hash = hashlib.sha512(str_content).hexdigest()
-            text_hash_short = hashlib.md5(str_content).hexdigest()
 
             # chop contents into files
             widget.parseContent(self.content)
@@ -274,7 +271,8 @@ class WidgetCodeDirective(Directive):
                     code_block_info = CodeBlockInfo(project_name=widget.name,
                                                     filename=self.content.items[0][0],
                                                     line_number=self.content.items[0][1] - 1,
-                                                    text_hash_short=text_hash_short)
+                                                    accumulated_text_hash_short=None,
+                                                    text_hash=text_hash)
                     widget.parseCodeBlockInfo(self.get_code_block_info(code_block_info))
 
                 # insert widget into the template
@@ -286,7 +284,8 @@ class WidgetCodeDirective(Directive):
                 code_block_info = CodeBlockInfo(project_name=widget.name,
                                                 filename=self.content.items[0][0],
                                                 line_number=self.content.items[0][1] - 1,
-                                                text_hash_short=text_hash_short)
+                                                accumulated_text_hash_short=None,
+                                                text_hash=text_hash)
                 if (self.state.state_machine.document.settings.env.app.tags.eval_condition('builder_latex')):
                     nodes_latex = self.create_static_node(widget, code_block_info, 'latex')
                 if (self.state.state_machine.document.settings.env.app.tags.eval_condition('builder_epub')):

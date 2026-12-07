@@ -1,0 +1,28 @@
+{
+    "text_hash": "fixture-text-digest",
+    "text_hash_short": "fixture-short-digest",
+    "accumulated_text_hash": "fixture-complete-input-digest",
+    "accumulated_text_hash_short": "fixture-complete-short-digest",
+    "timestamp": 1000.0,
+    "status_ok": true,
+    "fingerprint": "fixture-effective-inputs",
+    "completed_checks": ["BUILD", "SYNTAX"],
+    "checks": {
+        "BUILD": {
+            "timestamp": 1002.0,
+            "version": "fixture-builder-2",
+            "status_ok": true,
+            "logfile": "build.log",
+            "cmdline": "builder example.gpr",
+            "returncode": 23
+        },
+        "SYNTAX": {
+            "timestamp": 1001.0,
+            "version": "fixture-compiler-1",
+            "status_ok": true,
+            "logfile": "syntax.log",
+            "cmdline": "compiler -fsyntax-only example.adb",
+            "returncode": 0
+        }
+    }
+}

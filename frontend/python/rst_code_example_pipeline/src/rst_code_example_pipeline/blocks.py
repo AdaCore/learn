@@ -4,11 +4,19 @@ import os
 import re
 import hashlib
 import json
-from typing import Any
+from typing import Any, TypedDict
 
 from . import colors as C
 from . import constants
 from . import toolchain_info
+
+class AccumulationFailure(TypedDict):
+    """Record where and why an earlier block failed during extraction."""
+
+    line: int
+    text_hash: str | None
+    message: str
+
 
 class Block(object):
     @staticmethod
@@ -200,6 +208,10 @@ class Block(object):
         return blocks
 
     def to_json_file(self, json_filename: str | None = None) -> None:
+        """Write block fields as JSON to json_filename, or block_info.json.
+
+        Opening and serialization errors propagate to the caller.
+        """
         block_info = vars(self)
 
         if json_filename is None:
@@ -208,30 +220,54 @@ class Block(object):
             json.dump(block_info, f, indent=4)
 
 class CodeBlock(Block):
-    """A single code block extracted from a ReST file
+    """Describe one parsed code example and its extracted files.
 
-    Note:
-        ``text_hash`` and ``text_hash_short`` are derived from the block's
-        text whenever the constructor is not handed them. What this package
-        asks of them is exactly three things:
+    The [extract_projects.analyze_file() function](extract_projects.py) fills
+    the source and project filenames. The [check_code_block.check_block()
+    function](check_code_block.py) reads the requested operations and
+    expectations.
 
-        * **determinism** -- the same text hashes the same way in every run,
-          or a block's directory moves and the result cached in it is never
-          found again;
-        * **distinctness** -- two different texts do not collide, or one
-          block's extracted project overwrites another's and one of the two
-          silently stops being checked;
-        * **hexadecimal shape** -- the short hash is used verbatim as a
-          directory name, so it must hold nothing a path would have to
-          escape.
+    `text_hash` and `text_hash_short` describe this block's own text. The
+    constructor retains supplied values. For omitted values, it hashes
+    `str(text).encode("utf-8")` and stores 128 lowercase hexadecimal characters
+    in `text_hash` and 32 in `text_hash_short`.
 
-        What this package does **not** ask of them is any particular digest.
-        Neither hash is compared against a value computed anywhere else in
-        the package, so SHA-512 and MD5 are a choice made here, not a
-        promise made to a caller. Tests belong on the three properties above
-        and never on a literal digest: pinning one turns a correct change of
-        algorithm into a test failure, which is the opposite of what such a
-        test is for.
+    The accumulated hashes describe the complete example, including sources
+    from earlier blocks. On a newly parsed block, they remain None until
+    extraction prepares its files and configuration.
+    [example_bytes()](identities.py) defines the input shared by both hashes.
+    A renderer reads the saved `accumulated_text_hash_short` to locate the
+    downloadable example directory.
+
+    Attributes:
+        accumulated_text_hash (str, optional): Hash of the complete named
+            files, generated configuration, and requested settings. Extraction
+            uses it to verify the complete example. None means the value has
+            yet to be supplied or calculated.
+
+        accumulated_text_hash_short (str, optional): Hash of the same complete
+            inputs, used as the public reference within a project. It remains
+            None until supplied or calculated by extraction. `text_hash_short`
+            continues to describe only this block's text.
+
+        effective_sources (dict[str, str], optional): Names of all source files
+            accumulated through this block, mapped to digests of their byte
+            contents. Extraction records this using
+            [identities.source_snapshot()](identities.py). In contrast,
+            source_files lists only the files introduced by this block.
+
+        extraction (dict, optional): Input information recorded by
+            [SourceCache.prepare()](extraction_cache.py) and saved during
+            extraction. It contains a key and inputs mapping when those inputs
+            could be identified; None means that information is unavailable.
+            This field is excluded from the checking-input fingerprint. A known
+            key does not guarantee that a cache record was written.
+
+    The optional source and extraction fields default to None. For result reuse,
+    [cache.input_fingerprint()](cache.py) describes the checking inputs and
+    [cache.can_reuse()](cache.py) compares that identity and validates saved
+    phase records. `accumulated_text_hash_short` supplies the reader's reference
+    within a project.
     """
 
     @staticmethod
@@ -302,6 +338,8 @@ class CodeBlock(Block):
 
         return None
 
+    accumulation_failures: list[AccumulationFailure] | None = None
+
     def __init__(self,
                  rst_file: str,
                  line_start: int,
@@ -328,7 +366,44 @@ class CodeBlock(Block):
                  spark_project_filename: str | None = None,
                  project_main_file: str | None = None,
                  text_hash: str | None = None,
-                 text_hash_short: str | None = None) -> None:
+                 text_hash_short: str | None = None,
+                 effective_sources: dict[str, str] | None = None,
+                 extraction: dict[str, Any] | None = None,
+                 accumulated_text_hash: str | None = None,
+                 accumulated_text_hash_short: str | None = None,
+                 accumulation_failures: list[AccumulationFailure] | None = None) -> None:
+        """Create a block from parsed declarations or a previously saved record.
+
+        Supplied optional flags and all four digests are retained. When absent,
+        run, compile, proof, no-check, and syntax-only flags are derived from
+        declarations; active defaults to True. Missing local digests are computed
+        from text; missing accumulated digests remain None. This constructor
+        does not read or accumulate source files.
+
+        Args:
+            accumulation_failures (list, optional): Preceding extraction
+                failures in this document and project, in document order. Each
+                entry has the failed block's line, text_hash or None, and
+                diagnostic message under the keys line, text_hash, and message.
+            accumulated_text_hash (str, optional): Saved hash used to verify
+                the complete example. None leaves the value unavailable until
+                extraction prepares the complete inputs.
+            accumulated_text_hash_short (str, optional): Saved complete-example
+                reference. A value of None leaves the reference unavailable
+                until extraction calculates it.
+            effective_sources (dict[str, str], optional): Recorded names and
+                byte digests of the accumulated sources. None means no source
+                snapshot has been recorded. source_files instead names only
+                the files introduced by this block.
+            extraction (dict[str, Any], optional): Information identifying this
+                block's source-splitting inputs. Expected entries are key,
+                which identifies a cached record, and inputs, which describes
+                the text, options, tools, and implementation used. The value
+                may be None for older records or when the source-splitting
+                inputs could not be identified. The supplied value is retained
+                without validation and is excluded
+                from checking-result reuse decisions.
+        """
         self.rst_file = rst_file
         self.line_start = line_start
         self.line_end = line_end
@@ -387,6 +462,28 @@ class CodeBlock(Block):
         self.project_filename = project_filename
         self.spark_project_filename = spark_project_filename
         self.project_main_file = project_main_file
+        self.effective_sources = effective_sources
+        self.extraction = extraction
+        self.accumulated_text_hash: str | None = accumulated_text_hash
+        self.accumulated_text_hash_short: str | None = accumulated_text_hash_short
+        if accumulation_failures is not None:
+            if not isinstance(accumulation_failures, list):
+                raise ValueError("Invalid accumulation failures")
+            previous_line = -1
+            for failure in accumulation_failures:
+                if (not isinstance(failure, dict) or
+                        failure.keys() != {"line", "text_hash", "message"}):
+                    raise ValueError("Invalid accumulation failure entry")
+                line = failure["line"]
+                failed_text_hash = failure["text_hash"]
+                if (type(line) is not int or not previous_line < line < line_start or
+                        (failed_text_hash is not None and
+                         (not isinstance(failed_text_hash, str) or
+                          re.fullmatch(r"[0-9a-f]{128}", failed_text_hash) is None)) or
+                        not isinstance(failure["message"], str)):
+                    raise ValueError("Invalid accumulation failure entry")
+                previous_line = line
+            self.accumulation_failures = accumulation_failures
 
         # Hash of source-code
         str_text = str(self.text).encode("utf-8")
