@@ -9,4 +9,3 @@ env
 .yarn
 *.bkp
 *.log
-!frontend/tests/src_test_data/**/*.log

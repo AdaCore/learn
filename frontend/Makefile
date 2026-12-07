@@ -42,6 +42,7 @@ endif
 
 TEST_CONTENT    = tests/rst
 TEST_BUILDDIR   = tests/html
+TEST_EXAMPLE_DIR = $(abspath $(TEST_BUILDDIR)/examples)
 
 HIDDEN_BOOKS 	?= $(CONTENT_DIR)/hidden.txt
 HIDDEN_CONTENTS	?= $(CONTENT_DIR)/hidden_contents.txt
@@ -298,7 +299,9 @@ site-sandbox: cleanall test_content webpack-sandbox sphinx-sandbox all_books com
 	@echo Building $@
 
 site-testing: cleantest                                                        ## Build a testing version of the learn website.
-	FRONTEND_TESTING=true SRC_TEST_DIR=$(MKFILE_DIR)tests/src_test_data \
+	extract-code --build-dir "$(TEST_EXAMPLE_DIR)" "$(TEST_CONTENT)/code_block_info.rst"
+	check-code --build-dir "$(TEST_EXAMPLE_DIR)"
+	FRONTEND_TESTING=true SRC_TEST_DIR="$(TEST_EXAMPLE_DIR)" \
         $(SPHINXBUILD) -M html $(TEST_CONTENT) \
         "$(TEST_BUILDDIR)" $(SPHINXOPTS) $(O) -v -c "$(SPHINXCONF)"
 
