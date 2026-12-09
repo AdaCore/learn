@@ -1,8 +1,9 @@
 """Select, restore, or archive saved results for the e-book workflow.
 
-Quick builds prefer successful results from their own source branch, then
-main, then another branch. The checking command still validates each saved
-result against the current example inputs. Pushes to main never restore state.
+Quick builds prefer results from their own branch. A pull request can also
+reuse a push to its target branch if that commit is in the PR head's history.
+Pushes to the base repository's main branch provide the fallback for everyone
+and always start clean. The checker validates each result against current inputs.
 """
 
 import argparse
@@ -14,6 +15,7 @@ import platform
 import sys
 import tarfile
 import tempfile
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -54,37 +56,72 @@ def api(path: str) -> dict:
         return json.load(response)
 
 
+def parent_commit_is_ancestor(repository: str, parent_sha: str, head_sha: str) -> bool:
+    """Check the parent push against the PR head, before GitHub's test merge."""
+    try:
+        comparison = api(f"/repos/{repository}/compare/{parent_sha}...{head_sha}?per_page=1")
+        return comparison["status"] in ("ahead", "identical")
+    except (OSError, ValueError, KeyError) as error:
+        print(f"::warning::Cannot verify parent commit {parent_sha}; skipping its artifact: {error}")
+        return False
+
+
 def find_artifact(name: str) -> dict | None:
-    """Find the newest successful artifact in the preferred branch order."""
+    """Find the newest eligible success on the source branch, PR base, or main."""
     repository = os.environ["GITHUB_REPOSITORY"]
-    candidates = []
+    repository_id = os.environ["GITHUB_REPOSITORY_ID"]
+    main_branch = (repository_id, "main")
+    ref = os.environ["GITHUB_REF"]
+    source_branch = None
+    if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
+        source_branch = (os.environ["LEARN_PR_HEAD_REPOSITORY_ID"], os.environ["GITHUB_HEAD_REF"])
+    elif ref.startswith("refs/heads/"):
+        source_branch = (repository_id, ref.removeprefix("refs/heads/"))
+    parent_name = os.environ.get("GITHUB_BASE_REF")
+    pr_head_sha = os.environ.get("LEARN_PR_HEAD_SHA")
+
+    # Insertion order gives branch preference; timestamps order each branch.
+    by_branch = {}
+    if source_branch:
+        by_branch[source_branch] = []
+    if parent_name and pr_head_sha and parent_name != "main":
+        by_branch.setdefault((repository_id, parent_name), [])
+    by_branch.setdefault(main_branch, [])
+
     page = 1
     while True:
         query = urlencode({"name": name, "per_page": 100, "page": page})
         batch = api(f"/repos/{repository}/actions/artifacts?{query}")["artifacts"]
-        candidates.extend(item for item in batch if not item["expired"]
-                          and str(item["workflow_run"]["id"]) != os.environ["GITHUB_RUN_ID"])
+        for item in batch:
+            run = item.get("workflow_run")
+            if item["expired"] or not run or str(run["id"]) == os.environ["GITHUB_RUN_ID"]:
+                continue
+            branch = (str(run["head_repository_id"]), run["head_branch"])
+            if branch in by_branch:
+                by_branch[branch].append(item)
         if len(batch) < 100:
             break
         page += 1
 
-    def priority(item: dict) -> int:
-        run = item["workflow_run"]
-        source = str(run["head_repository_id"]), run["head_branch"]
-        if source == (os.environ["LEARN_HEAD_REPOSITORY_ID"],
-                      os.environ["LEARN_HEAD_BRANCH"]):
-            return 0
-        if source == (os.environ["GITHUB_REPOSITORY_ID"], "main"):
-            return 1
-        return 2
-
-    candidates.sort(key=lambda item: item["created_at"], reverse=True)
-    candidates.sort(key=priority)
-    for item in candidates:
-        run_id = item["workflow_run"]["id"]
-        run = api(f"/repos/{repository}/actions/runs/{run_id}")
-        if (run["status"] == "completed" and run["conclusion"] == "success"
-                and run["path"] == WORKFLOW):
+    for branch, candidates in by_branch.items():
+        for item in sorted(candidates, key=lambda item: item["created_at"], reverse=True):
+            run_id = item["workflow_run"]["id"]
+            try:
+                run = api(f"/repos/{repository}/actions/runs/{run_id}")
+            except HTTPError as error:
+                if error.code == 404:
+                    # The run can disappear after its artifact was listed.
+                    continue
+                raise
+            if (run["status"] != "completed" or run["conclusion"] != "success"
+                    or run["path"] != WORKFLOW):
+                continue
+            if branch != source_branch:
+                if run["event"] != "push":
+                    continue
+                if branch != main_branch and not parent_commit_is_ancestor(
+                        repository, run["head_sha"], pr_head_sha):
+                    continue
             return item
     return None
 

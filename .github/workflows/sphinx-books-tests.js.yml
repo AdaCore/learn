@@ -84,8 +84,8 @@ jobs:
       id: example-results
       env:
         GH_TOKEN: ${{ github.token }}
-        LEARN_HEAD_REPOSITORY_ID: ${{ github.event.pull_request.head.repo.id || github.repository_id }}
-        LEARN_HEAD_BRANCH: ${{ github.head_ref || github.ref_name }}
+        LEARN_PR_HEAD_REPOSITORY_ID: ${{ github.event.pull_request.head.repo.id }}
+        LEARN_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: python3 ../.github/scripts/ebook_code_check_artifacts.py select
     - name: Download saved code-example results
       id: download-example-results
@@ -128,10 +128,13 @@ jobs:
         retention-days: 1
         compression-level: 9
     - name: Package code-example results for subsequent builds
+      # A tag and a branch can share a name in workflow-run metadata.
+      if: github.ref_type != 'tag'
       run: >-
         python3 ../.github/scripts/ebook_code_check_artifacts.py pack
         --archive "$RUNNER_TEMP/example-results.tar"
     - name: Archive code-example results
+      if: github.ref_type != 'tag'
       uses: actions/upload-artifact@v7
       with:
         name: ${{ steps.example-results.outputs.artifact_name }}
