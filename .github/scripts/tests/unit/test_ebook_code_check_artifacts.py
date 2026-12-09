@@ -17,6 +17,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest import mock
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -55,15 +56,17 @@ class ResultTests(unittest.TestCase):
             "GITHUB_RUN_ID": "9999",
             "GITHUB_EVENT_NAME": "push",
             "GITHUB_REF": "refs/heads/topic",
-            "LEARN_HEAD_REPOSITORY_ID": "11",
-            "LEARN_HEAD_BRANCH": "topic",
+            "GITHUB_BASE_REF": "",
+            "GITHUB_HEAD_REF": "",
+            "LEARN_PR_HEAD_REPOSITORY_ID": "",
+            "LEARN_PR_HEAD_SHA": "",
             "GITHUB_OUTPUT": str(self.root / "outputs"),
         }
         self.environment = mock.patch.dict(os.environ, self.env)
         self.environment.start()
         self.addCleanup(self.environment.stop)
 
-    def fake_api(self, pages, outcomes=None):
+    def fake_api(self, pages, outcomes=None, comparisons=None):
         outcomes = outcomes or {}
 
         def request(path):
@@ -72,11 +75,23 @@ class ResultTests(unittest.TestCase):
                 self.assertEqual(query["name"], ["compatible"])
                 self.assertEqual(query["per_page"], ["100"])
                 return {"artifacts": pages[int(query["page"][0]) - 1]}
+            if "/compare/" in path:
+                commits = urlsplit(path).path.rsplit("/", 1)[-1]
+                self.assertIn(commits, comparisons or {})
+                status = comparisons[commits]
+                if isinstance(status, OSError):
+                    raise status
+                return {"status": status}
             run_id = int(path.rsplit("/", 1)[-1])
-            return outcomes.get(run_id, {
+            run = {
                 "status": "completed", "conclusion": "success",
-                "path": results.WORKFLOW,
-            })
+                "path": results.WORKFLOW, "event": "push",
+            }
+            outcome = outcomes.get(run_id, {})
+            if isinstance(outcome, HTTPError):
+                raise outcome
+            run.update(outcome)
+            return run
 
         return mock.patch.object(results, "api", side_effect=request)
 
@@ -106,8 +121,9 @@ class ResultTests(unittest.TestCase):
 
     def test_fork_branch_name_collision_does_not_count_as_own_branch(self):
         own = artifact(1, repository=22)
-        os.environ["LEARN_HEAD_REPOSITORY_ID"] = "22"
-        with self.fake_api([[artifact(2, repository=11, created="2026-11-03"), own]]):
+        self.stacked_pr()
+        with self.fake_api([[artifact(2, repository=11, created="2026-11-03"), own]],
+                           {1001: {"event": "pull_request"}}):
             self.assertEqual(results.find_artifact("compatible"), own)
 
     def test_only_repository_main_has_main_preference(self):
@@ -121,10 +137,68 @@ class ResultTests(unittest.TestCase):
         with self.fake_api([[artifact(2, "other", created="2026-11-03"), main]]):
             self.assertEqual(results.find_artifact("compatible"), main)
 
-    def test_newest_other_branch_is_last_resort(self):
-        newer = artifact(2, "other-two", created="2026-11-03")
-        with self.fake_api([[artifact(1, "other-one"), newer]]):
-            self.assertEqual(results.find_artifact("compatible"), newer)
+    def test_unrelated_branches_and_forks_leave_a_push_without_saved_results(self):
+        with self.fake_api([[artifact(1, "other"), artifact(2, "topic", repository=22),
+                             artifact(3, "main", repository=22)]]) as api:
+            self.select()
+        self.assertEqual(self.output(), {"artifact_name": "compatible"})
+        self.assertEqual(api.call_count, 1)
+
+    def stacked_pr(self):
+        os.environ.update(GITHUB_EVENT_NAME="pull_request", GITHUB_REF="refs/pull/17/merge",
+                          GITHUB_SHA="test-merge", GITHUB_BASE_REF="parent",
+                          GITHUB_HEAD_REF="topic", LEARN_PR_HEAD_SHA="pr-head",
+                          LEARN_PR_HEAD_REPOSITORY_ID="22")
+
+    def test_stacked_pr_prefers_its_own_run_to_a_newer_parent_push(self):
+        self.stacked_pr()
+        own = artifact(1, repository=22)
+        with self.fake_api([[artifact(2, "parent", created="2026-11-04"), own]],
+                           {1001: {"event": "pull_request"}}):
+            self.assertEqual(results.find_artifact("compatible"), own)
+
+    def test_parent_push_on_pr_history_precedes_main(self):
+        self.stacked_pr()
+        older_parent = artifact(1, "parent")
+        newer_parent = artifact(2, "parent", created="2026-11-04")
+        main = artifact(3, "main", created="2026-11-05")
+        outcomes = {1001: {"head_sha": "older"}, 1002: {"head_sha": "newer"}}
+        for older_status in ("ahead", "identical"):
+            for newer_status in ("behind", "diverged"):
+                with self.subTest(older=older_status, newer=newer_status), self.fake_api(
+                    [[newer_parent, main, older_parent]], outcomes,
+                    {"older...pr-head": older_status, "newer...pr-head": newer_status}
+                ):
+                    self.assertEqual(results.find_artifact("compatible"), older_parent)
+
+    def test_unverifiable_parent_commit_falls_back_to_main(self):
+        self.stacked_pr()
+        main = artifact(2, "main")
+        with self.fake_api([[artifact(1, "parent"), main]], {1001: {"head_sha": "gone"}},
+                           {"gone...pr-head": OSError("commit unavailable")}):
+            self.select()
+        self.assertEqual(self.output()["artifact_id"], "2")
+
+    def test_deleted_parent_run_falls_back_to_main(self):
+        self.stacked_pr()
+        main = artifact(2, "main")
+        missing = HTTPError("https://api.github.com/", 404, "Run deleted", {}, None)
+        with self.fake_api([[artifact(1, "parent"), main]], {1001: missing}):
+            self.assertEqual(results.find_artifact("compatible"), main)
+
+    def test_fallback_accepts_only_base_repository_pushes(self):
+        self.stacked_pr()
+        items = [artifact(1, "parent", repository=22), artifact(2, "main", repository=22),
+                 artifact(3, "parent"), artifact(4, "main")]
+        outcomes = {1003: {"event": "pull_request"}, 1004: {"event": "pull_request"}}
+        with self.fake_api([items], outcomes):
+            self.assertIsNone(results.find_artifact("compatible"))
+
+    def test_tag_named_like_a_branch_uses_main(self):
+        os.environ["GITHUB_REF"] = "refs/tags/topic"
+        main = artifact(2, "main")
+        with self.fake_api([[artifact(1), main]]):
+            self.assertEqual(results.find_artifact("compatible"), main)
 
     def test_expired_current_failed_incomplete_and_other_workflow_are_skipped(self):
         items = [artifact(i, created=f"2026-11-{20-i:02d}") for i in range(1, 7)]
@@ -169,12 +243,13 @@ class ResultTests(unittest.TestCase):
         self.assertEqual(self.output(), {"artifact_name": "compatible"})
 
     def test_pull_request_targeting_main_can_restore(self):
-        os.environ.update(GITHUB_EVENT_NAME="pull_request",
-                          GITHUB_REF="refs/pull/17/merge", GITHUB_BASE_REF="main")
+        self.stacked_pr()
+        os.environ["GITHUB_BASE_REF"] = "main"
         for branch in ("topic", "main"):
             with self.subTest(source_branch=branch):
-                os.environ["LEARN_HEAD_BRANCH"] = branch
-                with self.fake_api([[artifact(1, branch=branch)]]):
+                os.environ["GITHUB_HEAD_REF"] = branch
+                with self.fake_api([[artifact(1, branch=branch, repository=22)]],
+                                   {1001: {"event": "pull_request"}}):
                     self.select()
                 self.assertEqual(self.output(), {"artifact_name": "compatible",
                                                  "artifact_id": "1", "run_id": "1001"})
