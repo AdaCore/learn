@@ -849,6 +849,30 @@ class TestCheckBlockCCompile:
     VALID_C_SOURCE = "int main(void) { return 0; }\n"
     INVALID_C_SOURCE = "this is not C at all !@#$\n"
 
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_link_order_is_independent_of_directory_order(self, work_dir, monkeypatch, reverse):
+        names = ["first.c", "last.c", "main.c"]
+        for name, value in zip(names, (1, 2)):
+            (work_dir / name).write_text(
+                "extern int value;\n"
+                "__attribute__((constructor)) static void set(void) { value = "
+                + str(value) + "; }\n")
+        (work_dir / "main.c").write_text(
+            "#include <stdio.h>\nint value;\n"
+            'int main(void) { printf("%d", value); return 0; }\n')
+        original = ccb.glob.glob
+        monkeypatch.setattr(ccb.glob, "glob", lambda pattern:
+                            sorted(names, reverse=reverse) if pattern == "*.c" else original(pattern))
+        block = _make_block(language="c", buttons=["run"], source_files=names)
+        block.project_main_file = "main.c"
+        metadata = str(work_dir / BLOCK_INFO_FILENAME)
+        block.to_json_file(metadata)
+
+        assert ccb.check_block(block, metadata, force_checks=True) is False
+        assert (work_dir / "run.log").read_text() == "2"
+        build = json.loads(_check_record(work_dir, metadata).read_text())["checks"]["BUILD"]
+        assert ast.literal_eval(build["cmdline"])[-3:] == names
+
     def test_c_compile_success(self, work_dir):
         """A valid C file with compile_it=True and buttons=['compile'] must return False."""
         src = work_dir / "main.c"
