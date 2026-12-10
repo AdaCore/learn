@@ -3583,6 +3583,16 @@ directory. It includes:
 - The contents of the block's named source and project files, plus regular
   files in the current directory ending in `.adb`, `.ads`, `.c`, `.h`, `.gpr`,
   or `.adc`. This also covers accumulated sources from earlier blocks.
+- For C, GCC preprocesses each translation unit in the checking environment.
+  The fingerprint includes the resulting text and diagnostics, including
+  changes caused by new or modified headers on the include path. A selected
+  precompiled header requires a fresh check. C links using `LIBRARY_PATH`
+  also run again because a linker script can refer to other files.
+- For Ada, both extraction with `gnatchop` and checking read configuration
+  pragmas named by an absolute `-gnatec` switch. A relative filename or an
+  unknown compiler switch requires fresh work. A build or proof using an
+  external `GPR_CONFIG` runs again because that project can introduce more
+  compiler inputs.
 - The syntax check's `max_columns` setting.
 - The resolved executable path and version string of each relevant tool.
   Ada checks require identities for `gcc` and `gnat`; Ada builds and proofs
