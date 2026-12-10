@@ -288,7 +288,7 @@ def _check_block(block: blocks.CodeBlock,
         versions = []
         for tool in ("gcc", "gnat", "gnatprove", "gprbuild"):
             try:
-                versions.append(run(tool, "--version").partition('\n')[0])
+                versions.append(run(tool, "--version").rstrip())
             except (OSError, S.CalledProcessError):
                 versions.append("<unknown>")
         return versions
@@ -376,10 +376,12 @@ def _check_block(block: blocks.CodeBlock,
 
     check_session = inventory.CheckSession(json_file, expected_block=block,
                                            defer_inventory_for=defer_inventory_for)
-    gcc_version, gnat_version, gnat_prove_version, gprbuild_version = set_versions()
+    banners = set_versions()
+    gcc_version, gnat_version, gnat_prove_version, gprbuild_version = (
+        banner.partition("\n")[0] for banner in banners)
     fingerprint = cache.input_fingerprint(block, max_columns, {
         "gcc": gcc_version, "gnat": gnat_version,
-        "gnatprove": gnat_prove_version, "gprbuild": gprbuild_version,
+        "gnatprove": banners[2], "gprbuild": gprbuild_version,
     }, env=env)
 
     accumulation_error = bool(block.accumulation_failures)
