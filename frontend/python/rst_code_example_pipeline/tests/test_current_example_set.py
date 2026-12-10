@@ -252,6 +252,19 @@ def test_move_after_targeted_extraction_retained_only_ownership(tmp_path):
     assert by_value(build)[10][1].rst_file == str(new)
 
 
+def test_cleanup_after_targeted_extraction_removes_retired_generated_files(tmp_path):
+    build, source = tmp_path / "build", tmp_path / "lesson.rst"
+    move = lesson((10,), "Move")
+    source.write_text(move + lesson((20,), "Other"))
+    previous = successful(source, build)[10][0]
+    source.write_text(move + lesson((21,), "Other"))
+    successful(source, build, line=selected_line(source, 21))
+    source.write_text(lesson((21,), "Other"))
+    successful(source, build)
+    assert not previous.parent.exists()
+    assert not (previous.parent.parent / "latest").exists()
+
+
 def test_move_from_legacy_public_records_without_inventory(tmp_path):
     build = tmp_path / "build"
     old, new = tmp_path / "records.rst", tmp_path / "arrays.rst"
@@ -265,6 +278,50 @@ def test_move_from_legacy_public_records_without_inventory(tmp_path):
     result = run("extract-code", "--build-dir", build, new, old, cwd=tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
     assert by_value(build)[10][1].rst_file == str(new)
+
+
+def test_dotted_project_has_its_own_latest_directory(tmp_path):
+    build, source = tmp_path / "build", tmp_path / "chapter.rst"
+    child = lesson((20,), "Parent.Child")
+    source.write_text(lesson((10,), "Parent") + child)
+    successful(source, build)
+    source.write_text(child)
+    successful(source, build)
+    assert not (build / "projects/Parent/latest").exists()
+    assert (build / "projects/Parent/Child/latest/main.c").is_file()
+
+
+def test_latest_cleanup_uses_files_recorded_by_the_catalog(tmp_path):
+    build = tmp_path / "build"
+    source = tmp_path / "lesson.rst"
+    source.write_text(lesson((10,), "Old"))
+    old = successful(source, build)[10][0]
+    latest = old.parent.parent / "latest"
+    (latest / "main.c").write_text("private replacement")
+    metadata = json.loads(old.read_text())
+    metadata["effective_sources"] = identities.source_snapshot(latest, ["main.c"])
+    old.write_text(json.dumps(metadata))
+
+    source.write_text(lesson((20,), "New"))
+    successful(source, build)
+    assert (latest / "main.c").read_text() == "private replacement"
+
+
+@pytest.mark.parametrize("foreign_file", [False, True])
+def test_retired_latest_requires_exact_generated_contents(tmp_path, foreign_file):
+    build = tmp_path / "build"
+    source = tmp_path / "lesson.rst"
+    source.write_text(lesson((10,), "Old"))
+    old = successful(source, build)[10][0]
+    latest = old.parent.parent / "latest"
+    assert latest.is_dir()
+    if foreign_file:
+        (latest / "notes").write_text("private")
+    source.write_text(lesson((20,), "New"))
+    successful(source, build)
+    assert latest.exists() == foreign_file
+    if foreign_file:
+        assert (latest / "notes").read_text() == "private"
 
 
 @pytest.mark.toolchain
