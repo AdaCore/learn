@@ -241,6 +241,9 @@ def validate_sources(sources: Any) -> dict[str, Any]:
                 (entry["complete"] and bool(entry.get("retained_records"))) or
                 bool(set(entry["records"]) & set(entry.get("retained_records", {})))):
             raise ValueError("Invalid source inventory entry: " + str(source))
+        warnings = entry.get("parser_warnings", [])
+        if not isinstance(warnings, list) or not all(isinstance(message, str) for message in warnings):
+            raise ValueError("Invalid parser warnings: " + source)
         for reference, record in entry.get("retained_records", {}).items():
             _validate_owned_record(source, reference, record)
         for reference, record in entry["records"].items():
@@ -624,7 +627,8 @@ class Inventory:
                        partial: bool = False,
                        extraction: dict[str, Any] | None = None,
                        current_references: set[str] | None = None,
-                       preserved: set[str] | None = None) -> None:
+                       preserved: set[str] | None = None,
+                       parser_warnings: list[str] | None = None) -> None:
         """Capture one source's output, reconcile older paths, and save its entry.
 
         Args:
@@ -734,6 +738,8 @@ class Inventory:
                  reference in protected})
             if retained_records:
                 entry["retained_records"] = retained_records
+        if parser_warnings:
+            entry["parser_warnings"] = parser_warnings
         if extraction is not None:
             entry["extraction"] = extraction
         legacy_cleanup_failed = False

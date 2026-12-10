@@ -131,7 +131,8 @@ def source_provenance() -> dict[str, Any]:
 
 def inputs(block: blocks.CodeBlock,
            tool_identity: dict[str, str] | None = None,
-           env: Mapping[str, str] | None = None) -> dict[str, Any] | None:
+           env: Mapping[str, str] | None = None, *,
+           provenance: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """Return the input information used to identify one block's splitting work.
 
     Args:
@@ -147,6 +148,8 @@ def inputs(block: blocks.CodeBlock,
         env (Mapping[str, str], optional): Environment used for an executable probe
             when tool_identity supplies none. None uses the current process
             environment. This function neither creates nor closes that environment.
+        provenance (dict, optional): Source provenance already measured in this
+            selection. All its blocks share the extractor revision and configuration.
 
     Returns:
         dict[str, Any], optional: A JSON-compatible mapping containing format
@@ -191,8 +194,8 @@ def inputs(block: blocks.CodeBlock,
                                       compiler_inputs.configuration_pragmas(block.compiler_switches)),
             "gnat_selection": block.gnat_version if not block.manual_chop else None,
             "tool": tool,
-            "revision": revision(),
-            "configuration": configuration(),
+            "revision": revision() if provenance is None else provenance["revision"],
+            "configuration": configuration() if provenance is None else provenance["configuration"],
         }
         return json.loads(json.dumps(identity, sort_keys=True))
     except (OSError, TypeError, ValueError):

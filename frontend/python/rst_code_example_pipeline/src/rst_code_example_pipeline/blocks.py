@@ -20,7 +20,7 @@ class AccumulationFailure(TypedDict):
 
 class Block(object):
     @staticmethod
-    def get_blocks_from_rst(rst_file: str, input_text: str) -> list[Block]:
+    def get_blocks_from_rst(rst_file: str, input_text: str, *, warning=print) -> list[Block]:
         lang_re = re.compile(r"\s*.. code::\s*(\w+)?\s*")
         project_re = re.compile(r"\s*.. code::.*project=(\S+)?")
         main_re = re.compile(r"\s*.. code::.*main=(\S+)?")
@@ -195,7 +195,7 @@ class Block(object):
                     start_config_block(i, line, indent)
 
         if cb_start != -1:
-            print("{}: code block (start: {}, project: {}) doesn't have explanatory section!".format(
+            warning("{}: code block (start: {}, project: {}) doesn't have explanatory section!".format(
                     C.col("WARNING", C.Colors.YELLOW), cb_start, project))
             process_block(last_line_number + 1, "END", 0)
 
