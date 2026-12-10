@@ -212,6 +212,17 @@ def validate_result(value: Any) -> dict[str, Any]:
             (not isinstance(value["completed_checks"], list) or
              any(not isinstance(name, str) for name in value["completed_checks"]))):
         raise CatalogError("Invalid catalog checking evidence")
+    diagnostics = value.get("diagnostics")
+    if diagnostics is not None:
+        if not isinstance(diagnostics, list):
+            raise CatalogError("Invalid saved diagnostics")
+        for event in diagnostics:
+            if (not isinstance(event, dict) or not isinstance(event.get("message"), str)
+                    or event.get("kind") not in ("error", "output", "diagnostic", "all-diagnostics")):
+                raise CatalogError("Invalid saved diagnostic")
+            if event["kind"] in ("diagnostic", "all-diagnostics") and (
+                    type(event.get("line")) is not int or type(event.get("column")) is not int):
+                raise CatalogError("Invalid saved diagnostic location")
     for name, phase in value.get("checks", {}).items():
         if (not isinstance(name, str) or not isinstance(phase, dict) or
                 phase.get("timestamp") is not None and not _time(phase["timestamp"]) or
@@ -224,7 +235,7 @@ def validate_result(value: Any) -> dict[str, Any]:
     if set(value) - {"text_hash", "text_hash_short",
                      "accumulated_text_hash", "accumulated_text_hash_short",
                      "timestamp", "status_ok", "fingerprint",
-                     "checks", "completed_checks"}:
+                     "checks", "completed_checks", "diagnostics"}:
         raise CatalogError("Unknown catalog checking evidence fields")
     return value
 

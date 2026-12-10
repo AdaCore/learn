@@ -74,6 +74,10 @@ class BlockCheck(object):
     results](../../ARCHITECTURE.md#saved-results).
     """
 
+    # Old standalone exports omit this field. Keep that representation when
+    # loading and serializing them, until a fresh check records its events.
+    diagnostics: list[dict] | None = None
+
     @staticmethod
     def from_json_file(json_filename: str | None = None) -> BlockCheck | None:
         """Load a saved result and restore its phase records as CodeCheck objects.
@@ -128,7 +132,8 @@ class BlockCheck(object):
                  fingerprint: str | None = None,
                  completed_checks: list[str] | None = None,
                  accumulated_text_hash: str | None = None,
-                 accumulated_text_hash_short: str | None = None) -> None:
+                 accumulated_text_hash_short: str | None = None,
+                 diagnostics: list[dict] | None = None) -> None:
         """Create an overall result and restore any supplied phase dictionaries.
 
         Args:
@@ -155,6 +160,8 @@ class BlockCheck(object):
             fingerprint (str, optional): Input digest computed by
                 [cache.input_fingerprint()](cache.py), or None when unknown
                 or absent from an older record.
+            diagnostics (list, optional): Ordered checker messages and compiler
+                locations. A fresh check records an empty list when it has none.
             completed_checks (list[str], optional): Saved sorted list of phase
                 names, or None when absent. The reuse check compares it with
                 ``checks`` to detect missing phase entries.
@@ -166,6 +173,8 @@ class BlockCheck(object):
         self.accumulated_text_hash_short: str | None = accumulated_text_hash_short
         self.timestamp: float = timestamp if timestamp is not None else time.time()
         self.status_ok: bool | None = status_ok
+        if diagnostics is not None:
+            self.diagnostics = diagnostics
         self.fingerprint = fingerprint
         self.completed_checks = completed_checks
         self.checks: dict[str, CodeCheck] = {

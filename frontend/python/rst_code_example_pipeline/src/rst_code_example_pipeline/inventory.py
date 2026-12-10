@@ -1163,7 +1163,10 @@ class CheckSession:
             path = self.path.parent / constants.BLOCK_CHECKS_FILENAME
             if not path.is_file():
                 return None
-            value = json.loads(path.read_text())
+            try:
+                value = catalog.validate_result(json.loads(path.read_text()))
+            except catalog.CatalogError:
+                return None
             if not catalog.reusable_times(value):
                 return None
             return checks.BlockCheck(**value)
