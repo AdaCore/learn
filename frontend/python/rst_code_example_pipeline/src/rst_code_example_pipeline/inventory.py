@@ -797,6 +797,21 @@ class Inventory:
                                   f"Cleanup kept the example directory: {path.name} "
                                   "does not match the previous inventory entry")
 
+    def release_record(self, source: str, reference: str) -> None:
+        """Retire a former owner's validated record before another source claims it.
+
+        The extractor holds the build lock and has checked the current text of
+        both in-scope documents. Mark this source incomplete until its regular
+        extraction has reconciled the rest of its records.
+        """
+        entry = self.sources[source]
+        owned = entry["records"] if reference in entry["records"] else entry["retained_records"]
+        old = owned.pop(reference)
+        entry["projects"] = project_fingerprints(entry["records"])
+        entry["complete"] = False
+        self._save(source, lambda: self._prune_records(
+            source, {reference: old}, entry["records"]))
+
     def remove_source(self, source: str) -> None:
         """Remove one source's matching output and its catalog entry.
 
