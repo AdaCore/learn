@@ -3589,6 +3589,15 @@ directory. It includes:
   also require `gprbuild`, and proofs require `gnatprove`. C checks require
   `gcc`. Their roles and version selection are explained under
   [toolchain setup](#toolchain-setup).
+- For SPARK proof, the complete GNATprove version report and the filesystem
+  identities, sizes, modes and modification/change times of the installed
+  proof driver, its private tools, libraries, include files and SPARK data.
+  These identities are local to the current Linux boot. Replacing a tool,
+  updating the installation or starting another runner requires a fresh proof.
+  An installation without the recognized translator layout requires a fresh
+  proof. Before every fresh proof the checker cleans the project's proof
+  products with `gnatprove -P <proof-project> --clean`. A cleanup failure
+  stops that proof and prevents reuse of the failed attempt.
 - The contents of [cache.py](src/rst_code_example_pipeline/cache.py),
   [check_code_block.py](src/rst_code_example_pipeline/check_code_block.py),
   [checks.py](src/rst_code_example_pipeline/checks.py), and the shared names in
