@@ -221,3 +221,144 @@ def test_reused_result_repairs_a_missing_inventory_summary(tmp_path, damage):
     assert not check(build, selection)
     assert store.catalog.result(reference) == result
     assert inventory.Inventory(build).sources[str(source)]["records"][reference]["check"] == previous
+
+
+@pytest.mark.toolchain
+def test_parallel_run_replays_siblings_while_restoring_a_missing_log(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("LIBRARY_PATH", raising=False)
+    source, build = tmp_path / "lesson.rst", tmp_path / "build"
+    source.write_text(syntax("Alpha", "!main.c\nint value = missing;") +
+                      section(simple_program(), project="Beta") +
+                      section(simple_program(), project="Gamma", classes="c-nocheck", button="no_button"))
+    selection = extract(source, build)
+    assert check(build, selection)
+    capsys.readouterr()
+    paths = {block.project: path for path, block in records(build)}
+    failed = paths["Alpha"].with_name(constants.BLOCK_CHECKS_FILENAME)
+    before = failed.read_bytes()
+    log = paths["Beta"].with_name("run.log")
+    log.unlink()
+    submitted = []
+    submit = check_projects.ProcessPoolExecutor.submit
+
+    def track_submission(pool, worker, block, path, options):
+        submitted.append(block.project)
+        return submit(pool, worker, block, path, options)
+
+    monkeypatch.setattr(check_projects.ProcessPoolExecutor, "submit", track_submission)
+    monkeypatch.setattr(check_projects, "verbose", True)
+    assert check(build, selection, jobs=2)
+    assert submitted == ["Beta"]
+    output = capsys.readouterr().out
+    assert output.count("already checked") == 1
+    assert "Failed to syntax check example" in output
+    assert "Skipping code block at " in output
+    assert output.index("already checked") < output.index("Checking project Beta") < output.index("Skipping code block")
+    assert log.is_file()
+    assert failed.read_bytes() == before
+    assert chapter_results(catalog.Catalog(build), source)[2]
+
+
+@pytest.mark.toolchain
+@pytest.mark.parametrize("damage", ["missing-gcc", "failed-version", "unresolved-include"])
+def test_unidentifiable_compiler_inputs_cannot_replay_a_previous_success(tmp_path, monkeypatch, damage):
+    source, build = tmp_path / "lesson.rst", tmp_path / "build"
+    header = tmp_path / "external.h"
+    header.write_text("int a;\n")
+    monkeypatch.setenv("CPATH", str(tmp_path))
+    source.write_text(syntax("Example", "!main.c\n#include <external.h>"))
+    selection = extract(source, build)
+    assert not check(build, selection)
+    assert chapter_results(catalog.Catalog(build), source)[2]
+    actual = check_projects.check_block
+    calls = []
+
+    def counted(block, path):
+        calls.append(block.project)
+        return actual(block, path)
+
+    monkeypatch.setattr(check_projects, "check_block", counted)
+    if damage == "missing-gcc":
+        resolve = chapter_checks.toolchain_setup.executable
+        monkeypatch.setattr(chapter_checks.toolchain_setup, "executable",
+                            lambda name, env: None if name == "gcc" else resolve(name, env))
+    elif damage == "failed-version":
+        probe = chapter_checks.subprocess.check_output
+
+        def failed_version(command, **options):
+            if command[-1] == "--version" and "gcc" in command[0]:
+                raise OSError("version unavailable")
+            return probe(command, **options)
+
+        monkeypatch.setattr(chapter_checks.subprocess, "check_output", failed_version)
+    else:
+        header.unlink()
+    assert check(build, selection) == (damage != "failed-version")
+    assert calls == ["Example"]
+    assert chapter_results(catalog.Catalog(build), source)[2] is None
+
+
+@pytest.mark.toolchain
+def test_concurrent_invalidation_prevents_reporting_a_complete_chapter(tmp_path, monkeypatch, capsys):
+    source, build = tmp_path / "lesson.rst", tmp_path / "build"
+    source.write_text(syntax("Example"))
+    selection = extract(source, build)
+    assert not check(build, selection)
+    real_snapshot = catalog.Catalog.chapter_results
+    observations = []
+
+    def invalidate_before_replay(store, name):
+        if observations:
+            state = inventory.Inventory(build)
+            state.sources[name]["complete"] = False
+            state.save()
+        observations.append(name)
+        return real_snapshot(store, name)
+
+    monkeypatch.setattr(catalog.Catalog, "chapter_results", invalidate_before_replay)
+    assert check(build, selection)
+    assert observations == [str(source), str(source)]
+    assert "Chapter changed during checking" in capsys.readouterr().out
+    assert not check(build, selection)  # Incomplete extraction uses ordinary checks.
+
+
+def test_empty_catalog_free_build_can_request_chapter_reuse(tmp_path):
+    assert not check(tmp_path)
+    assert not catalog.Catalog(tmp_path).exists
+
+
+@pytest.mark.toolchain
+@pytest.mark.parametrize("damage", ["legacy", "bad-events", "bad-position", "retired"])
+def test_chapter_checks_treat_legacy_and_invalid_catalog_evidence_differently(tmp_path, damage, capsys):
+    import sqlite3
+    from .catalog_helpers import replace_result_payload
+
+    source, build = tmp_path / "lesson.rst", tmp_path / "build"
+    source.write_text(syntax("Example"))
+    selection = extract(source, build)
+    assert not check(build, selection)
+    state = catalog.Catalog(build)
+    _, members, receipt = chapter_results(state, source)
+    assert receipt
+    reference, (_, result) = next(iter(members.items()))
+    if damage == "legacy":
+        del result["diagnostics"]
+        replace_result_payload(state, reference, result)
+        assert not check(build, selection)
+        restored = state.result(reference)
+        assert restored is not None and restored["diagnostics"] == []
+        assert restored["timestamp"] > result["timestamp"]
+    else:
+        if damage == "retired":
+            with sqlite3.connect(state.path) as connection:
+                connection.execute("UPDATE results SET generation=generation+1")
+            expected = "retired record"
+        else:
+            result["diagnostics"] = ("invalid" if damage == "bad-events" else
+                                     [{"kind": "diagnostic", "message": "error", "line": 1}])
+            replace_result_payload(state, reference, result)
+            expected = "Invalid saved diagnostic"
+        with pytest.raises(catalog.CatalogError, match=expected):
+            state.chapter_results(str(source))
+        assert check(build, selection)
+        assert expected in capsys.readouterr().out
