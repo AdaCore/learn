@@ -528,7 +528,7 @@ def _check_block(block: blocks.CodeBlock,
         elif block.language == "c":
             cmdline = None
             try:
-                sources = glob.glob('*.c')
+                sources = sorted(glob.glob('*.c'))
                 if block.project_main_file is not None:
                     cmdline = ["gcc", "-o",
                                P.splitext(block.project_main_file)[0]] + sources
