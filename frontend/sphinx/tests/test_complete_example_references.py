@@ -35,6 +35,7 @@ class TestCompleteExampleReferences(CompleteExampleWorkspace):
                 "-o",
                 "test_content_courses",
                 "test_content",
+                "published_rst_files=" + str(self.source),
                 "SRC_TEST_DIR=" + str(self.build),
                 "BUILDDIR=" + str(self.root / "archive"),
                 "COMPLETE_SITE_BOOK=IdentityExample",
