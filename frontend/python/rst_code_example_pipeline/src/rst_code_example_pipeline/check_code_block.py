@@ -75,6 +75,21 @@ class Diag(object):
         return "{}:{}:{}: {}".format(self.file, self.line, self.col, self.msg)
 
 
+def required_commands(block: blocks.CodeBlock) -> tuple[str, ...]:
+    commands = []
+    if block.language in ("ada", "c"):
+        commands.append("gcc")
+    if block.language == "ada":
+        commands.append("gnat")
+        if block.project_filename is not None:
+            commands.extend(("gprclean", "gnatprove"))
+        if block.compile_it:
+            commands.append("gprbuild")
+        if block.prove_it:
+            commands.append("gnatprove")
+    return tuple(commands)
+
+
 def report_diagnostic(event: dict, block: blocks.CodeBlock, all_diagnostics: bool) -> None:
     """Render a fresh or saved diagnostic at the current occurrence's location."""
     kind = event["kind"]
@@ -218,19 +233,8 @@ def check_block(block: blocks.CodeBlock,
         return bool(block.accumulation_failures)
     json_file = os.path.abspath(json_file)
     caller_directory = os.getcwd()
-    commands = []
-    if block.language in ("ada", "c"):
-        commands.append("gcc")
-    if block.language == "ada":
-        commands.append("gnat")
-        if block.project_filename is not None:
-            commands.extend(("gprclean", "gnatprove"))
-        if block.compile_it:
-            commands.append("gprbuild")
-        if block.prove_it:
-            commands.append("gnatprove")
     try:
-        with execution.check_record(json_file), toolchain_setup.environment(block, tuple(commands)) as env:
+        with execution.check_record(json_file), toolchain_setup.environment(block, required_commands(block)) as env:
             return _check_block(
                 block, json_file, verbose, all_diagnostics, max_columns,
                 force_checks, env,
