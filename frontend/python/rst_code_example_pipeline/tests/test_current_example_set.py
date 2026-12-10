@@ -15,6 +15,7 @@ import pytest
 
 from rst_code_example_pipeline import blocks, identities
 from rst_code_example_pipeline.inventory import Inventory
+from .inventory_helpers import sha
 from .identity_helpers import (
     all_bytes,
     check_command,
@@ -353,6 +354,57 @@ def test_latest_cleanup_uses_files_recorded_by_the_catalog(tmp_path):
     source.write_text(lesson((20,), "New"))
     successful(source, build)
     assert (latest / "main.c").read_text() == "private replacement"
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["matches", "changed"])
+def test_cleanup_after_legacy_import_requires_verified_generated_bytes(tmp_path, edited):
+    source, build = tmp_path / "chapter.rst", tmp_path / "build"
+    source.write_text(lesson((10,), "Old"))
+    old = successful(source, build)[10][0]
+    latest = old.parent.parent / "latest/main.c"
+    original = latest.read_bytes()
+    # Import the public metadata and the files actually present in a legacy build.
+    for name in ("catalog.sqlite3", "inventory.json"):
+        (build / ".rst_pipeline" / name).unlink()
+    contents = b"different bytes" if edited else original
+    (old.parent / "main.c").write_bytes(contents)
+    store = Inventory(build)
+    store.save()
+    record = store.sources[str(source)]["records"][old.relative_to(build).as_posix()]
+    assert record["block"]["effective_sources"]["main.c"] == sha(original)
+    assert record["files"]["main.c"] == sha(contents)
+    source.write_text(lesson((20,), "New"))
+    successful(source, build)
+    assert not old.parent.exists()
+    if edited:
+        assert latest.read_bytes() == original
+    else:
+        assert not latest.parent.exists()
+
+
+@pytest.mark.parametrize("entry_kind", ["directory", "symlink"])
+def test_retired_project_preserves_nonregular_entries_in_latest(tmp_path, entry_kind):
+    source, build = tmp_path / "chapter.rst", tmp_path / "build"
+    source.write_text(lesson((10,), "Old"))
+    old = successful(source, build)[10][0]
+    latest = old.parent.parent / "latest"
+    generated = latest / "main.c"
+    replacement = tmp_path / "replacement.c"
+    if entry_kind == "symlink":
+        replacement.write_bytes(generated.read_bytes())
+        generated.unlink()
+        generated.symlink_to(replacement)
+    else:
+        (latest / "notes").mkdir()
+        (latest / "notes/private.txt").write_text("keep")
+
+    source.write_text(lesson((20,), "New"))
+    successful(source, build)
+    assert not old.parent.exists()
+    if entry_kind == "symlink":
+        assert generated.is_symlink() and generated.resolve() == replacement
+    else:
+        assert (latest / "notes/private.txt").read_text() == "keep"
 
 
 @pytest.mark.parametrize("foreign_file", [False, True])
