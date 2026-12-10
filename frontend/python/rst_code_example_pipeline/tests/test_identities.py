@@ -918,12 +918,12 @@ class TestSelectedRecords:
             assert discovered == {}
             assert checked.returncode == 0, checked.stdout + checked.stderr
             assert WARM_CHECK_MESSAGE not in checked.stdout
-            assert "Previous check of example has failed" not in checked.stdout
+            assert "Running of example failed" not in checked.stdout
         else:
             assert [found for _, found in discovered[PROJECT_NAME]] == [str(record)]
             assert checked.returncode == 1, checked.stdout + checked.stderr
             assert checked.stdout.count(WARM_CHECK_MESSAGE) == 1
-            assert "Previous check of example has failed" in checked.stdout
+            assert "Running of example failed" in checked.stdout
 
         assert _all_bytes(record.parent) == evidence
 
