@@ -1036,7 +1036,7 @@ class TestRetainedOwnershipLifetime:
             ]
 
             assert set(retained) == {"block"}
-            assert set(retained["block"]) == {
+            fields = {
                 "rst_file",
                 "project",
                 "line_start",
@@ -1044,6 +1044,12 @@ class TestRetainedOwnershipLifetime:
                 "accumulated_text_hash",
                 "accumulated_text_hash_short",
             }
+            if not legacy:
+                fields.add("effective_sources")
+                assert retained["block"]["effective_sources"] == {
+                    SOURCE_NAME: hashlib.sha512((obsolete.parent / SOURCE_NAME).read_bytes()).hexdigest()
+                }
+            assert set(retained["block"]) == fields
             assert _bytes(obsolete.parent) == original_bytes
 
         source.write_text(

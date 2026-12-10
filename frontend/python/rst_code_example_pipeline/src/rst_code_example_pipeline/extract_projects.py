@@ -687,7 +687,34 @@ def _refresh_unselected(project_dir: Path,
     return verified
 
 
-def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None) -> bool:
+def _release_moved_example(root: Path, owner: str, reference: str, project: str,
+                           directory: Path, cache: extraction_cache.SourceCache) -> bool:
+    """Release a catalog-owned example only when its in-scope source dropped it."""
+    store = inventory.Inventory(root, source_names=[owner])
+    if not store.catalog.exists:
+        # Import public records from older builds before transferring ownership.
+        store.save()
+    entry = store.sources.get(owner)
+    if entry is None or (reference not in entry["records"] and
+                         reference not in entry.get("retained_records", {})):
+        return False
+    data = Path(owner).read_bytes()
+    if inventory.digest(data) == entry["source_hash"] and entry["complete"]:
+        return False
+    text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    candidates = [(i, block) for i, block in enumerate(blocks.Block.get_blocks_from_rst(owner, text))
+                  if isinstance(block, blocks.CodeBlock) and block.language in ("ada", "c")
+                  and block.project == project]
+    if candidates:
+        current, errors = _current_examples(candidates, directory, cache)
+        if errors or Path(reference).parent.name in current:
+            return False
+    store.release_record(owner, reference)
+    return not (root / reference).parent.exists()
+
+
+def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None,
+                 *, refreshing_sources: frozenset[str] = frozenset()) -> bool:
     """Extract one document's code examples below the current working directory.
 
     The function holds [execution.extract_build()](execution.py) while loading
@@ -807,7 +834,7 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
     with execution.extract_build(caller_directory):
         source_inventory = inventory.Inventory(caller_directory, source_names=[rst_file])
         try:
-            return _analyze_file(rst_file, extracted_projects_list_file, source_inventory)
+            return _analyze_file(rst_file, extracted_projects_list_file, source_inventory, refreshing_sources)
         except (Exception, SystemExit):
             try:
                 source_inventory.invalidate_source(rst_file)
@@ -819,7 +846,7 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
 
 
 def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
-                  source_inventory: inventory.Inventory) -> bool:
+                  source_inventory: inventory.Inventory, refreshing_sources: frozenset[str]) -> bool:
     """Extract one document using the current directory as the build root.
 
     This implementation is called by [analyze_file()](extract_projects.py). It reads
@@ -996,6 +1023,13 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                          if reference in owned_records and "files" in owned_records[reference]
                          else (source_inventory.catalog.records(references=[reference]).get(reference)
                                if not destination.is_symlink() else None))
+                if (ref_block is not None and not destination.is_symlink()
+                        and ref_block.rst_file != rst_file and ref_block.rst_file in refreshing_sources
+                        and (saved is None or saved["source"] == ref_block.rst_file)
+                        and ref_block.project == project
+                        and _release_moved_example(Path(work_dir), ref_block.rst_file, reference, project,
+                                                   directory, source_cache)):
+                    ref_block = saved = None
                 if (ref_block is None and saved is not None and saved["source"] != rst_file):
                     preserved_directories.add(destination.resolve())
                     old = saved["record"]["block"]
@@ -1295,9 +1329,10 @@ if __name__ == "__main__":  # pragma: no cover
             fmt_utils.error(source, str(error))
             test_error = True
 
+    refreshing_sources = frozenset(identities.source_path(f) for f in args.rst_files) if not code_block_at else frozenset()
     for f in args.rst_files:
         try:
-            analysis_error = analyze_file(f, extracted_projects)
+            analysis_error = analyze_file(f, extracted_projects, refreshing_sources=refreshing_sources)
         except (OSError, ValueError, TypeError) as error:
             fmt_utils.error(f, str(error))
             analysis_error = True
