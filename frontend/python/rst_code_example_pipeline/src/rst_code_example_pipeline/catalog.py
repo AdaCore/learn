@@ -240,6 +240,17 @@ def validate_result(value: Any) -> dict[str, Any]:
     return value
 
 
+def _check_summary(result: dict, previous: dict | None) -> dict:
+    """Describe the latest outcome while retaining the last actual success."""
+    timestamp = result.get("timestamp")
+    fingerprint = result.get("fingerprint")
+    successful = previous.get("last_successful") if previous else None
+    if result.get("status_ok"):
+        successful = {"timestamp": timestamp, "fingerprint": fingerprint}
+    return {"timestamp": timestamp, "fingerprint": fingerprint,
+            "status_ok": result.get("status_ok"), "last_successful": successful}
+
+
 def reusable_times(value: dict[str, Any]) -> bool:
     """Return whether actual overall and recorded phase timestamps are available.
 
@@ -585,6 +596,67 @@ class Catalog:
                     row["metadata_hash"] != row["current_metadata"]):
                 raise CatalogError("Catalog evidence belongs to a retired record")
             return validate_result(json.loads(row["payload"]))
+
+    def _chapter_results(self, connection, source):
+        """Read one extraction generation and all its current, durable results."""
+        key = _key(source)
+        row = connection.execute(
+            "SELECT generation, payload FROM sources WHERE source=?", (key,)).fetchone()
+        if row is None or not json.loads(row["payload"])["complete"]:
+            return None
+        generation = row["generation"]
+        members = {}
+        evidence = hashlib.sha512(str(generation).encode())
+        for member in connection.execute(
+                "SELECT r.reference, r.metadata_hash, e.generation, e.metadata_hash AS checked_metadata,"
+                " e.payload,json_extract(r.payload,'$.check') AS summary"
+                " FROM records r LEFT JOIN results e ON e.reference=r.reference"
+                " WHERE r.source=? AND json_extract(r.payload,'$.block.active')=1 ORDER BY r.reference", (key,)):
+            raw = member["payload"]
+            if raw is not None and (member["generation"] != generation or
+                                    member["checked_metadata"] != member["metadata_hash"]):
+                raise CatalogError("Catalog evidence belongs to a retired record")
+            reference = _name(member["reference"])
+            result = validate_result(json.loads(raw)) if raw is not None else None
+            # Re-extraction can retain a block's result but clear its descriptive
+            # summary. Let ordinary result publication restore that summary.
+            summary = json.loads(member["summary"]) if member["summary"] else None
+            summarized = result is not None and summary == _check_summary(result, summary)
+            members[reference] = (member["metadata_hash"], result if summarized else None)
+            evidence.update(_json([reference, member["metadata_hash"], raw, summarized]).encode())
+        return evidence.hexdigest(), members
+
+    def chapter_results(self, source):
+        """Read a consistent snapshot and its last fully checked input signature."""
+        with self._connection() as connection:
+            connection.execute("BEGIN")
+            snapshot = self._chapter_results(connection, source)
+            if snapshot is None:
+                return None
+            receipt = None
+            if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='checked_sources'").fetchone():
+                receipt = connection.execute(
+                    "SELECT inputs FROM checked_sources WHERE source=? AND evidence=?",
+                    (_key(source), snapshot[0])).fetchone()
+            return snapshot[0], snapshot[1], receipt[0] if receipt else None
+
+    def set_chapter_complete(self, source: str, evidence: str, inputs: str | None) -> None:
+        """Save completion only for the exact results verified by the checker."""
+        with self._writer(), self._connection(writable=True) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            snapshot = self._chapter_results(connection, source)
+            if snapshot is None or snapshot[0] != evidence:
+                raise ConflictError("Chapter changed during checking: " + source)
+            # Additive storage also works with previously created version-one catalogs.
+            connection.execute("CREATE TABLE IF NOT EXISTS checked_sources("
+                               "source BLOB PRIMARY KEY REFERENCES sources(source) ON DELETE CASCADE,"
+                               "evidence TEXT NOT NULL,inputs TEXT NOT NULL)")
+            if inputs is None:
+                connection.execute("DELETE FROM checked_sources WHERE source=?", (_key(source),))
+            else:
+                connection.execute("INSERT OR REPLACE INTO checked_sources VALUES(?,?,?)",
+                                   (_key(source), evidence, inputs))
+            connection.execute("COMMIT")
 
     def query_results(self, status_ok: bool | None = None, phase: str | None = None,
                       version: str | None = None, before: float | None = None) -> list[dict[str, Any]]:
@@ -1044,11 +1116,7 @@ class Catalog:
                     if selected is None:
                         selected = record
                     previous = record.get("check")
-                    successful = previous.get("last_successful") if previous is not None else None
-                    if result["status_ok"]:
-                        successful = {"timestamp": result["timestamp"], "fingerprint": current_fingerprint}
-                    summary = {"timestamp": result["timestamp"], "fingerprint": current_fingerprint,
-                               "status_ok": result["status_ok"], "last_successful": successful}
+                    summary = _check_summary(result, previous)
                     if previous != summary:
                         summary_changed = True
                         record["check"] = summary
