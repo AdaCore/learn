@@ -338,9 +338,11 @@ document from the beginning so earlier blocks can supply files to later
 blocks in the same project.
 
 When all documents are unchanged and their saved output passes validation,
-`extract-code` writes an empty `records` mapping to the selection file
+`extract-code` ordinarily writes an empty `records` mapping to the selection file
 named by `--extracted_projects`. `check-code` with that file checks zero
-examples. When `--extracted_projects` is omitted from the checking command,
+examples. With `--check-unchanged`, extraction includes the current records
+from retained documents in scope, so checking can validate their inputs.
+When `--extracted_projects` is omitted from the checking command,
 it can select all current examples, including those from unchanged
 documents. See
 [Selecting records for checking](#selecting-records-for-checking).

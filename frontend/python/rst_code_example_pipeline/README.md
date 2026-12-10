@@ -47,6 +47,12 @@ in the build directory. After editing a document, run extraction again
 before checking its examples.
 
 
+When an incremental extraction writes a selection for a subsequent check,
+add `--check-unchanged` to include examples from unchanged documents in
+the requested scope. The checker can then validate their current inputs.
+This works with both `--changed-files` and `--since-commit`. Omit the option
+when the selection should contain only records emitted by this extraction.
+
 ### Parallel checking
 
 Use `--jobs` (or `-j`) to check independent examples in parallel. The
@@ -172,7 +178,8 @@ check-code --extracted_projects test_output/extracted_projects.json
 
 Use one of these two options per extraction. Both can also refresh
 documents whose saved output is missing or unusable. Checking the
-selection skips unchanged examples that extraction left in place.
+selection skips unchanged examples that extraction left in place by default.
+Pass `--check-unchanged` to extraction to include their records for checking.
 See the [incremental extraction][incremental] section for details.
 
 
