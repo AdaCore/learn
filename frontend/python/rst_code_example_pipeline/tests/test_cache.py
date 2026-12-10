@@ -355,6 +355,7 @@ def test_unserializable_declaration_disables_reuse(inputs):
     "dependency",
     [
         "cache.py",
+        "compiler_inputs.py",
         "check_code_block.py",
         "chapter_checks.py",
         "checks.py",
