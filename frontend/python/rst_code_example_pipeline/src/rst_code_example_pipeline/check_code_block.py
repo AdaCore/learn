@@ -376,6 +376,16 @@ def _check_block(block: blocks.CodeBlock,
 
     check_session = inventory.CheckSession(json_file, expected_block=block,
                                            defer_inventory_for=defer_inventory_for)
+    accumulation_error = bool(block.accumulation_failures)
+    ref_block_check = None
+    if reuse_previous and not accumulation_error:
+        try:
+            ref_block_check = check_session.load()
+        except catalog.CatalogError:
+            raise
+        except Exception:
+            pass
+
     banners = set_versions()
     gcc_version, gnat_version, gnat_prove_version, gprbuild_version = (
         banner.partition("\n")[0] for banner in banners)
@@ -384,30 +394,19 @@ def _check_block(block: blocks.CodeBlock,
         "gnatprove": banners[2], "gprbuild": gprbuild_version,
     }, env=env)
 
-    accumulation_error = bool(block.accumulation_failures)
-    if reuse_previous and not accumulation_error:
-        ref_block_check = None
-
-        try:
-            ref_block_check = check_session.load()
-        except catalog.CatalogError:
-            raise
-        except Exception:
-            pass
-
-        if (ref_block_check is not None and not force_checks and
-                cache.can_reuse(ref_block_check, fingerprint, block)):
-            has_error = not ref_block_check.status_ok
-            if verbose:
-                print("Code block {} already checked. Skipping...".format(loc))
-            if __name__ == '__main__':  # pragma: no cover
-                print("WARNING: Code block {} already checked: use '--force' to re-run the check. Skipping...".format(loc))
-            if has_error:
-                print_error(
-                    loc, "Previous check of example has failed"
-                )
-            check_session.save(ref_block_check, fingerprint, reused=True)
-            return has_error or bool(wrong_language_classes)
+    if (ref_block_check is not None and not force_checks and
+            cache.can_reuse(ref_block_check, fingerprint, block)):
+        has_error = not ref_block_check.status_ok
+        if verbose:
+            print("Code block {} already checked. Skipping...".format(loc))
+        if __name__ == '__main__':  # pragma: no cover
+            print("WARNING: Code block {} already checked: use '--force' to re-run the check. Skipping...".format(loc))
+        if has_error:
+            print_error(
+                loc, "Previous check of example has failed"
+            )
+        check_session.save(ref_block_check, fingerprint, reused=True)
+        return has_error or bool(wrong_language_classes)
 
     if verbose:
         print(fmt_utils.header("Checking code block {}".format(loc)))
