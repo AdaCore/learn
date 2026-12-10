@@ -604,6 +604,8 @@ class TestIncrementalInstalledHistory:
         [
             "revision",
             "both_modes",
+            "check_unchanged_full",
+            "check_unchanged_without_selection",
             "targeted",
             "empty_hint",
             "missing_scope",
@@ -622,7 +624,13 @@ class TestIncrementalInstalledHistory:
         inputs.extract_cli(source, build, selection)
         inputs.commit(repo)
         scope, options = source, ["--since-commit", "HEAD"]
-        if failure == "revision":
+        handoff = ["--extracted_projects", selection]
+        if failure == "check_unchanged_full":
+            options = ["--check-unchanged"]
+        elif failure == "check_unchanged_without_selection":
+            handoff = []
+            options.append("--check-unchanged")
+        elif failure == "revision":
             options = ["--since-commit", inputs.UNKNOWN_REVISION]
         elif failure == "both_modes":
             options += ["--changed-files", str(source)]
@@ -644,8 +652,7 @@ class TestIncrementalInstalledHistory:
             "extract-code",
             "--build-dir",
             build,
-            "--extracted_projects",
-            selection,
+            *handoff,
             scope,
             *options,
             cwd=repo
@@ -696,6 +703,38 @@ class TestIncrementalInstalledHistory:
         inputs.assert_evidence_unchanged(before)
 
         assert set(inputs.evidence(build)) - set(before) == {current}
+
+    @pytest.mark.parametrize("mode", ["changed", "since"])
+    def test_check_unchanged_selects_in_scope_records_without_extracting_them(
+        self, tmp_path, mode
+    ):
+        repo, build = tmp_path / inputs.REPOSITORY_NAME, tmp_path / inputs.BUILD_NAME
+        inputs.repository(repo)
+        source = repo / inputs.LESSON_NAME
+        outside = repo / "outside.rst"
+        hint = repo / "hint.rst"
+        hint.write_text("Prose only.")
+        source.write_text(inputs.program(result=1))
+        outside.write_text(inputs.program(project="Outside"))
+        inputs.extract_cli(source, build, build / "seed.json")
+        inputs.extract_cli(outside, build, build / "outside.json")
+        inputs.extract_cli(hint, build, build / "hint.json")
+        inputs.commit(repo)
+        args = ([hint, "--changed-files", hint] if mode == "changed" else
+                ["--since-commit", "HEAD"])
+        selection = build / "selected.json"
+        result, counts = inputs.instrumented_extract(
+            source, build, selection, *args, "--check-unchanged", cwd=repo)
+        assert result.returncode == 0, result.stdout + result.stderr
+        current = ep.ProjectsList.from_json_file(str(selection))
+        assert current is not None
+        original = ep.ProjectsList.from_json_file(str(build / "seed.json"))
+        assert original is not None
+        assert current.records[str(source)] == original.records[str(source)]
+        assert str(outside) not in current.records
+        expected_counts = dict(inputs.UNCHANGED_COUNTS, parse=int(mode == "changed"))
+        assert counts == expected_counts
+        assert run("check-code", "--extracted_projects", selection, cwd=repo).returncode == 1
 
     def test_same_occurrence_and_accumulated_context_match_fresh_actual_checking(
         self, tmp_path

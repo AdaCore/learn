@@ -10,7 +10,8 @@ directories as source scope. Put scope before --changed-files and its path
 list, or use --since-commit to compare a Git commit with the current working
 tree. Present sources discovered in scope are also refreshed when their saved
 baseline is missing, incomplete, or incompatible, even if no change hint names
-them.
+them. The checker also receives retained examples in scope so it can
+recheck them when compiler inputs change.
 
 Each run keeps its selection in a private temporary directory until checking finishes. If extraction
 creates that file, the wrapper checks only the records listed in it.
@@ -95,6 +96,8 @@ if __name__ == "__main__":
             cmd_extract_projects.extend(["--max-columns", str(args.max_columns)])
         if args.force_extraction:
             cmd_extract_projects.append("--force-extraction")
+        if incremental_mode:
+            cmd_extract_projects.append("--check-unchanged")
         cmd_extract_projects.extend(args.rst_files)
         if args.changed_files is not None:
             cmd_extract_projects.extend(["--changed-files", *args.changed_files])

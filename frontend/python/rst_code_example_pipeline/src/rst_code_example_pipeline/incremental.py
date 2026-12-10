@@ -39,12 +39,13 @@ class Selection:
     source paths requiring extraction from the beginning, and removed with
     sorted absent source paths requiring output cleanup. reasons maps each
     selected path to a diagnostic explanation. Compatible unchanged sources
-    are omitted. Constructing this object does not validate the lists or
+    and their record paths are listed in retained_records. Constructing this object does not validate the lists or
     perform extraction, cleanup, or persistence.
     """
     changed: list[str]
     removed: list[str]
     reasons: dict[str, str]
+    retained_records: dict[str, list[str]]
 
 
 @dataclass
@@ -306,6 +307,7 @@ def select(build_dir: str | Path, paths: list[str],
     tools: dict[tuple[str, ...], dict[str, str] | None] = {}
     changed: list[str] = []
     removed: list[str] = []
+    retained_records: dict[str, list[str]] = {}
     reasons: dict[str, str] = {}
     for path in sorted(candidates):
         source = str(path)
@@ -329,4 +331,6 @@ def select(build_dir: str | Path, paths: list[str],
         if reason is not None:
             changed.append(source)
             reasons[source] = reason
-    return Selection(changed, removed, reasons)
+        else:
+            retained_records[source] = list(store.sources[source]["records"])
+    return Selection(changed, removed, reasons, retained_records)

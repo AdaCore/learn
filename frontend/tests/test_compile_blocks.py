@@ -114,6 +114,8 @@ class TestWrapperArguments:
         assert extract[:3] == ["extract-code", "--build-dir", str(build)]
         assert extract[-3:] == [str(source), *map(str, selectors)]
         assert extract.count(str(source)) == (2 if mode == "changed" else 1)
+        assert "--check-unchanged" in extract
+        assert "--check-unchanged" not in check
         assert "--force-extraction" in extract
         assert "--force-extraction" not in check
 
@@ -238,8 +240,9 @@ class TestInstalledIncrementalWrapper:
             path: path.read_bytes() for path in history.historical_selections
         } == history.historical_selections
 
+    @pytest.mark.parametrize("mode", ["changed", "since"])
     def test_noop_preserves_bytes_and_mtimes_and_leaves_no_selection(
-        self, changed_history, tmp_path
+        self, changed_history, tmp_path, mode
     ):
         history = changed_history
         support.commit(history.repository, "Update fixture body")
@@ -264,14 +267,20 @@ class TestInstalledIncrementalWrapper:
         temporary.mkdir()
         env = dict(os.environ, TMPDIR=str(temporary),
                    PATH=str(commands) + os.pathsep + os.environ["PATH"])
+        options = ["--since-commit", "HEAD"]
+        if mode == "changed":
+            # A removed, uninventoried hint requires no extraction or write.
+            hint = history.repository / "removed.rst"
+            options = [hint, "--changed-files", hint]
         noop = support.run_wrapper(
-            ["--build-dir", history.build, history.source, "--since-commit", "HEAD"],
+            ["--build-dir", history.build, history.source, *options],
             history.repository,
             env,
         )
 
         assert noop.returncode == 0, noop.stdout + noop.stderr
-        assert json.loads(observed.read_text())["records"] == {}
+        reference = support.only_record(history.build, history.source).relative_to(history.build)
+        assert json.loads(observed.read_text())["records"] == {str(history.source): [reference.as_posix()]}
         assert not list(temporary.iterdir())
         assert history.build.is_dir()
         support.assert_existing_evidence_unchanged(before)
