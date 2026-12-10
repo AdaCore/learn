@@ -526,8 +526,10 @@ class TestCheckingEnvironmentBoundary:
         monkeypatch.chdir(tmp_path)
 
         assert checker.check_block(block, str(metadata)) is False
-        assert len(proof) == 1 and Path(proof[0][0][0]) == ambient
-        arguments, env = proof[0]
+        assert len(proof) == 2
+        clean, (arguments, env) = proof
+        assert clean == ((str(ambient), "-P", "example.gpr", "--clean"), env)
+        assert Path(arguments[0]) == ambient
 
         assert setup.executable("gnatprove", env) == str(ambient)
         assert ("--no-axiom-guard" in arguments) is measured.startswith("12")
