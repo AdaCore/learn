@@ -1,6 +1,7 @@
 """Effective-input identities and completed-result validation."""
 
 import copy
+import os
 from pathlib import Path
 from typing import Any
 
@@ -288,6 +289,9 @@ def test_unused_optional_tools_do_not_disable_syntax_cache(
 
     monkeypatch.setattr(toolchain_setup, "executable", selected)
 
+    # This assertion isolates tool selection from source preprocessing.
+    if language == "c":
+        block.source_files = []
     assert cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions) is not None
     assert set(calls) == expected
 
@@ -715,3 +719,70 @@ def test_actual_nonzero_expected_compiler_outcome_can_suppress_run(returncode):
     record.completed_checks = sorted(record.checks)
 
     assert cache.can_reuse(record, SAVED_FINGERPRINT, block)
+
+
+@pytest.mark.toolchain
+def test_c_header_search_rechecks_nested_and_shadowed_inputs(tmp_path, monkeypatch):
+    from shutil import which
+
+    compiler = which("gcc")
+    if compiler is None:
+        pytest.skip("requires GCC")
+    early, late = tmp_path / "early headers", tmp_path / "late headers"
+    early.mkdir()
+    late.mkdir()
+    (tmp_path / "main.c").write_text("#include <outer.h>\nint value = ANSWER;\n")
+    (late / "outer.h").write_text("#include <inner.h>\n")
+    (late / "inner.h").write_text("#define ANSWER 1\n")
+    monkeypatch.chdir(tmp_path)
+    block = _block(language="c", source_files=["main.c"], buttons=["compile"])
+    env = dict(os.environ, CPATH=os.pathsep.join(map(str, (early, late))))
+    first = cache._external_inputs(block, compiler, env)
+    assert first is not None
+    assert cache._external_inputs(block, compiler, env) == first
+    (early / "inner.h").write_text("#define ANSWER 2\n")
+    changed = cache._external_inputs(block, compiler, env)
+    assert changed is not None and changed != first
+    (early / "inner.h").write_text("#error broken header\n")
+    assert cache._external_inputs(block, compiler, env) is None
+
+
+@pytest.mark.parametrize("kind", ["-gnatec", "-gnatec="])
+def test_external_ada_input_contents_at_a_fixed_path(inputs, tmp_path, kind):
+    block, versions = inputs
+    dependency = tmp_path / "external" / "custom.adc"
+    dependency.parent.mkdir()
+    env = {}
+    block.compiler_switches.append(kind + str(dependency))
+    dependency.write_text("before")
+    before = cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions, env)
+    assert before is not None
+    dependency.write_text("after")
+    after = cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions, env)
+    assert after is not None and after != before
+    dependency.unlink()
+    assert cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions, env) is None
+
+def test_external_project_can_supply_unknown_compiler_inputs(inputs, tmp_path):
+    block, versions = inputs
+    config = tmp_path / "custom.cgpr"
+    config.write_text("configuration project Custom is end Custom;")
+    assert cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions,
+                                   {"GPR_CONFIG": str(config)}) is None
+
+
+@pytest.mark.toolchain
+def test_selected_precompiled_header_requires_a_real_check(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+
+    compiler = shutil.which("gcc")
+    if compiler is None:
+        pytest.skip("requires GCC")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "header.h").write_text("#define ANSWER 1\n")
+    (tmp_path / "main.c").write_text('#include "header.h"\nint value = ANSWER;\n')
+    block = _block(language="c", source_files=["main.c"], buttons=["no"])
+    assert cache._external_inputs(block, compiler, os.environ) is not None
+    subprocess.run([compiler, "-x", "c-header", "header.h", "-o", "header.h.gch"], check=True)
+    assert cache._external_inputs(block, compiler, os.environ) is None

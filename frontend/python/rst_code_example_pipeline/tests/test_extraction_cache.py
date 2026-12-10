@@ -504,6 +504,7 @@ class TestExtractionIdentity:
             "extract_projects.py",
             "execution.py",
             "extraction_cache.py",
+            "compiler_inputs.py",
             "incremental.py",
             "toolchain_setup.py",
             "toolchain_info.py",
@@ -950,3 +951,30 @@ class TestInstalledExtractionCache:
 
         assert wrong_scope.returncode == 2
         assert "unrecognized arguments" in wrong_scope.stderr
+
+
+@pytest.mark.parametrize("option", ["-gnatec", "-gnatec="])
+def test_gnatchop_identity_includes_external_configuration(tmp_path, option):
+    _, block, _, _ = _stored(tmp_path)
+    block.manual_chop = False
+    config = tmp_path / "custom.adc"
+    block.compiler_switches = [option + str(config)]
+    tool = {"path": "/test/gnatchop", "version": "fixture"}
+    config.write_text("pragma Ada_2022;")
+    before = ec.inputs(block, tool)
+    assert before is not None
+    config.write_text("invalid pragma")
+    after = ec.inputs(block, tool)
+    assert after is not None and after != before
+    config.unlink()
+    assert ec.inputs(block, tool) is None
+    block.compiler_switches = [option + "custom.adc"]
+    assert ec.inputs(block, tool) is None
+
+
+@pytest.mark.parametrize("switch", ["-gnataec=/opt/pragmas.adc", "-gnatep=/opt/data.def"])
+def test_unidentified_compiler_file_options_require_fresh_chopping(tmp_path, switch):
+    _, block, _, _ = _stored(tmp_path)
+    block.manual_chop = False
+    block.compiler_switches = [switch]
+    assert ec.inputs(block, {"path": "/test/gnatchop", "version": "fixture"}) is None
