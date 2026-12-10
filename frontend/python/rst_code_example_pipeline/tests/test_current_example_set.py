@@ -9,6 +9,7 @@ for examples that still exist.
 import inspect
 import json
 from pathlib import Path
+import shutil
 
 import pytest
 
@@ -250,6 +251,53 @@ def test_move_after_targeted_extraction_retained_only_ownership(tmp_path):
     result = run("extract-code", "--build-dir", build, new, old, cwd=tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
     assert by_value(build)[10][1].rst_file == str(new)
+
+
+@pytest.mark.parametrize("old_keeps_example", [False, True])
+def test_transfer_checks_the_examples_still_in_the_former_owners_project(tmp_path, old_keeps_example):
+    build = tmp_path / "build"
+    old, new = tmp_path / "records.rst", tmp_path / "arrays.rst"
+    old.write_text(lesson((10,), "Shared"))
+    successful(old, build)
+    remaining = (10, 20) if old_keeps_example else (20,)
+    old.write_text(lesson(remaining, "Shared"))
+    new.write_text(lesson((10,), "Shared"))
+
+    # The new source is processed first, while the catalog still names the old owner.
+    result = run("extract-code", "--build-dir", build, new, old, cwd=tmp_path)
+    if old_keeps_example:
+        assert result.returncode != 0
+        assert "Duplicate complete example" in result.stdout + result.stderr
+        expected_owner = old
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        expected_owner = new
+    current = by_value(build)
+    assert current[10][1].rst_file == str(expected_owner)
+    assert current[20][1].rst_file == str(old)
+    owner = Inventory(build).sources[str(expected_owner)]
+    assert current[10][0].relative_to(build).as_posix() in owner["records"]
+
+
+def test_restored_directory_without_a_catalog_record_cannot_transfer_ownership(tmp_path):
+    build = tmp_path / "build"
+    old, new = tmp_path / "records.rst", tmp_path / "arrays.rst"
+    old.write_text(lesson((10, 20)))
+    original = successful(old, build)[10][0]
+    reference = original.relative_to(build).as_posix()
+    backup = tmp_path / "backup"
+    shutil.copytree(original.parent, backup)
+    old.write_text(lesson((20,)))
+    successful(old, build)
+    assert not original.parent.exists()
+    assert reference not in Inventory(build).sources[str(old)]["records"]
+
+    shutil.copytree(backup, original.parent)
+    new.write_text(lesson((10,)))
+    result = run("extract-code", "--build-dir", build, new, old, cwd=tmp_path)
+    assert result.returncode != 0
+    assert "Duplicate complete example" in result.stdout + result.stderr
+    assert reference not in Inventory(build).sources[str(new)]["records"]
 
 
 def test_cleanup_after_targeted_extraction_removes_retired_generated_files(tmp_path):
