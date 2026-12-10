@@ -117,6 +117,16 @@ To make use of this test infrastructure, the best approach is to start the
 Vagrant publishing server (`epub`). The Python environment is configured
 automatically during provisioning.
 
+To check the published course examples, run this command from the repository
+root in the VM.
+
+```sh
+make -C frontend test_content
+```
+
+The command also writes the downloadable example sources to
+`frontend/dist/zip/learning-ada_code.zip`.
+
 
 ### Using the `compile_blocks.py` script
 
