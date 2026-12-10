@@ -678,10 +678,18 @@ def _check_block(block: blocks.CodeBlock,
 
             line.extend(extra_args)
 
+            proof_command = ["gnatprove", "-P", block.spark_project_filename, "--clean"]
             try:
-                out = run(*line)
+                run(*proof_command)
+                proof_command = line
+                out = run(*proof_command)
             except S.CalledProcessError as e:
-                if is_prove_error_class:
+                if proof_command != line:
+                    print_error(loc, "Failed to clean proof products before proving example")
+                    check_error = True
+                    fingerprint = None
+                    block_check.fingerprint = None
+                elif is_prove_error_class:
                     prove_error = True
                 else:
                     print_error(loc, "Failed to prove example")
@@ -696,7 +704,7 @@ def _check_block(block: blocks.CodeBlock,
             code_check = checks.CodeCheck(version=gnat_prove_version,
                                           status_ok=(not check_error),
                                           logfile="prove.log",
-                                          cmdline=str(line))
+                                          cmdline=str(proof_command))
 
             block_check.add_check("PROVE", code_check)
 
