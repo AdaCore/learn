@@ -75,6 +75,16 @@ def inputs(tmp_path, monkeypatch):
 
     for name in TOOL_NAMES:
         (binaries / name).write_text("executable identity")
+        (binaries / name).chmod(0o755)
+    (binaries / "gnatprove").write_bytes(b"\x7fELFfixture")
+    config = tmp_path / "share/spark/config/gnatprove.conf"
+    config.parent.mkdir(parents=True)
+    config.write_text("test configuration")
+    backends = tmp_path / "libexec/spark/bin"
+    backends.mkdir(parents=True)
+    for name in ("gnat2why", "gnatwhy3", "why3", "spark_report", "z3"):
+        (backends / name).write_text("installed backend")
+        (backends / name).chmod(0o755)
 
     monkeypatch.setattr(
         toolchain_setup,
@@ -195,6 +205,24 @@ def test_checking_column_limit_changes_identity(inputs):
 # ---------------------------------------------------------------------------
 # Tool versions and executable paths
 # ---------------------------------------------------------------------------
+
+def test_proof_backend_changes_while_driver_version_stays_fixed(inputs):
+    block, versions = inputs
+    before = cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions)
+    assert before is not None
+    backend = Path.cwd() / "libexec/spark/bin/gnat2why"
+    backend.write_text("changed translator")
+    assert cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions) != before
+    backend.write_text("installed backend")
+    restored = cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions)
+    assert restored is not None
+    helper = backend.with_name("another-report-helper")
+    helper.write_text("report generator")
+    assert cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions) != restored
+    helper.unlink()
+    assert cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions) == restored
+    backend.unlink()
+    assert cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions) is None
 
 @pytest.mark.parametrize("tool", TOOL_NAMES)
 def test_each_relevant_tool_version_changes_identity(inputs, tool):

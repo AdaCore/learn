@@ -220,9 +220,22 @@ class TestSelectedEnvironments:
 # ---------------------------------------------------------------------------
 
 class TestToolIdentityParity:
+    @staticmethod
+    def _install_proof_identity_fixture(tool_roots):
+        root, paths = tool_roots
+        for version in (OLD, NEW):
+            prefix = root / "gnatprove" / version
+            paths[("gnatprove", version, "gnatprove")].write_bytes(b"\x7fELFfixture")
+            for name in ("gnat2why", "gnatwhy3", "why3", "spark_report"):
+                install_tool(prefix / "libexec/spark/bin" / name, name)
+            config = prefix / "share/spark/config/gnatprove.conf"
+            config.parent.mkdir(parents=True)
+            config.write_text("test configuration")
+
     def test_fresh_environment_lifetimes_do_not_change_checking_identity(
         self, tool_roots, tmp_path, monkeypatch
     ):
+        self._install_proof_identity_fixture(tool_roots)
         block = _block()
         monkeypatch.chdir(tmp_path)
         (tmp_path / "main.adb").write_text(block.text)
@@ -261,6 +274,7 @@ class TestToolIdentityParity:
     def test_concrete_tool_path_changes_identity_even_when_reported_version_is_equal(
         self, tool_roots, tmp_path, monkeypatch
     ):
+        self._install_proof_identity_fixture(tool_roots)
         block = _block()
         monkeypatch.chdir(tmp_path)
         (tmp_path / "main.adb").write_text(block.text)
