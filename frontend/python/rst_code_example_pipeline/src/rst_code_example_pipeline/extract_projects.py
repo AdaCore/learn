@@ -880,9 +880,15 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
     raw_content = Path(rst_file).read_bytes()
     content = raw_content.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
+    parser_warnings = []
+
+    def warn(message):
+        parser_warnings.append(message)
+        print(message)
+
     all_blocks = list(enumerate(filter(
         lambda b: b.language in ["ada", "c"] if isinstance(b, blocks.CodeBlock) else True,
-        blocks.Block.get_blocks_from_rst(rst_file, content)
+        blocks.Block.get_blocks_from_rst(rst_file, content, warning=warn)
     )))
 
     code_blocks = [(i, b) for i, b in all_blocks if isinstance(b, blocks.CodeBlock)]
@@ -1224,7 +1230,7 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
         partial=bool(code_block_at),
         extraction=extraction_cache.source_provenance(),
         current_references=current_references if code_block_at else None,
-        preserved=preserved_records)
+        preserved=preserved_records, parser_warnings=parser_warnings)
 
     if extr_prjs is not None and extracted_projects_list_file is not None:
         extr_prjs.replace_records(rst_file, emitted_records, work_dir)
@@ -1262,11 +1268,13 @@ if __name__ == "__main__":  # pragma: no cover
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--changed-files', nargs='+', metavar='PATH',
                       help='Changed paths inside scope; place source scope before this option')
+    mode.add_argument('--by-content', action='store_true',
+                      help='Compare source bytes with the retained extraction, without Git change hints')
     mode.add_argument('--since-commit', metavar='REV',
                       help='Select scoped Git changes from REV to the current working tree')
 
     args = parser.parse_args()
-    incremental_mode = args.changed_files is not None or args.since_commit is not None
+    incremental_mode = args.by_content or args.changed_files is not None or args.since_commit is not None
     if args.check_unchanged and (not incremental_mode or args.extracted_projects is None):
         parser.error('--check-unchanged requires an incremental mode and --extracted_projects')
     if incremental_mode and args.code_block_at:
@@ -1299,11 +1307,13 @@ if __name__ == "__main__":  # pragma: no cover
     build_dir = os.path.abspath(build_dir)
     removed_sources: list[str] = []
     retained_records: dict[str, list[str]] = {}
+    parser_warnings = {}
+    source_scope = [Path(name).resolve() for name in args.rst_files]
     if incremental_mode:
         try:
             selection = incremental.select(
                 build_dir, args.rst_files, changed_files=args.changed_files,
-                since_commit=args.since_commit, force=force_extraction)
+                since_commit=args.since_commit, force=force_extraction, by_content=args.by_content)
         except (OSError, ValueError, TypeError, RuntimeError, RecursionError) as error:
             fmt_utils.error("Incremental selection", str(error))
             exit(1)
@@ -1311,8 +1321,10 @@ if __name__ == "__main__":  # pragma: no cover
         removed_sources = selection.removed
         if args.check_unchanged:
             retained_records = selection.retained_records
-        for source, reason in selection.reasons.items():
-            print("Incremental extraction: " + source + ": " + reason)
+        parser_warnings = selection.warnings
+        if verbose or not args.by_content:
+            for source, reason in selection.reasons.items():
+                print("Incremental extraction: " + source + ": " + reason)
 
     if not os.path.exists(build_dir):
         os.makedirs(build_dir)
@@ -1341,7 +1353,24 @@ if __name__ == "__main__":  # pragma: no cover
             test_error = True
 
     refreshing_sources = frozenset(identities.source_path(f) for f in args.rst_files) if not code_block_at else frozenset()
-    for f in args.rst_files:
+    sources = args.rst_files
+    if args.by_content:
+        # Keep positional order for diagnostics, including when a mixture of
+        # retained and freshly parsed sources emits warnings.
+        positions = {path: i for i, path in reversed(list(enumerate(source_scope)))}
+
+        def source_order(name):
+            path = Path(name)
+            return min(positions[p] for p in (path, *path.parents) if p in positions), name
+
+        sources = sorted(set(sources) | parser_warnings.keys(), key=source_order)
+    elif parser_warnings:
+        sources = sorted(set(sources) | parser_warnings.keys())
+    for f in sources:
+        if f in parser_warnings:
+            for message in parser_warnings[f]:
+                print(message)
+            continue
         try:
             analysis_error = analyze_file(f, extracted_projects, refreshing_sources=refreshing_sources)
         except (OSError, ValueError, TypeError) as error:

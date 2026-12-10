@@ -704,6 +704,56 @@ class TestIncrementalInstalledHistory:
 
         assert set(inputs.evidence(build)) - set(before) == {current}
 
+    def test_by_content_replays_saved_parser_warning_while_reporting_missing_input(self, tmp_path):
+        source, missing = tmp_path / "chapter.rst", tmp_path / "removed.rst"
+        chapter = inputs.program().split("Explanation.")[0].rstrip() + "\n"
+        source.write_text(chapter)
+        missing.write_text("Previously extracted prose.\n")
+        build = tmp_path / "build"
+        selection = build / "selection.json"
+
+        def run_extraction():
+            return inputs.instrumented_extract(source, build, selection, missing,
+                                              "--by-content", "--check-unchanged", cwd=tmp_path)
+
+        first, _ = run_extraction()
+        assert first.returncode == 0, first.stdout + first.stderr
+        warnings = [line for line in first.stdout.splitlines() if "explanatory section" in line]
+        assert len(warnings) == 1
+        missing.unlink()
+        repeated, counts = run_extraction()
+        assert repeated.returncode == 1
+        assert [line for line in repeated.stdout.splitlines() if "explanatory section" in line] == warnings
+        assert str(missing) in repeated.stdout
+        assert counts == inputs.UNCHANGED_COUNTS
+        entry = inventory.Inventory(build).sources[str(source)]
+        assert entry["parser_warnings"] == warnings
+        with pytest.raises(ValueError, match="Invalid parser warnings"):
+            inventory.validate_sources({str(source): {**entry, "parser_warnings": warnings[0]}})
+
+    def test_by_content_parses_only_changed_chapters_outside_git(self, tmp_path):
+        chapters = tmp_path / "chapters"
+        chapters.mkdir()
+        a, b = chapters / "a.rst", chapters / "b.rst"
+        a.write_text(inputs.program(project="First"))
+        b.write_text(inputs.program(project="Second"))
+        build = tmp_path / "build"
+        selection = build / "selection.json"
+
+        def run_extraction():
+            result, counts = inputs.instrumented_extract(
+                chapters, build, selection, "--by-content", "--check-unchanged", cwd=tmp_path)
+            assert result.returncode == 0, result.stdout + result.stderr
+            selected = ep.ProjectsList.from_json_file(str(selection))
+            assert selected is not None and selected.records is not None
+            assert set(selected.records) == {str(a), str(b)}
+            return counts
+
+        assert run_extraction()["parse"] == 2
+        assert run_extraction() == inputs.UNCHANGED_COUNTS
+        a.write_text(inputs.program(project="First", result=7))
+        assert run_extraction() == {"parse": 1, "manual": 1, "compiler": 0}
+
     @pytest.mark.parametrize("mode", ["changed", "since"])
     def test_check_unchanged_selects_in_scope_records_without_extracting_them(
         self, tmp_path, mode
@@ -730,6 +780,7 @@ class TestIncrementalInstalledHistory:
         assert current is not None
         original = ep.ProjectsList.from_json_file(str(build / "seed.json"))
         assert original is not None
+        assert current.records is not None and original.records is not None
         assert current.records[str(source)] == original.records[str(source)]
         assert str(outside) not in current.records
         expected_counts = dict(inputs.UNCHANGED_COUNTS, parse=int(mode == "changed"))

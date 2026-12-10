@@ -73,7 +73,7 @@ def _proof_tools(driver: Path) -> str | None:
 
 
 def _external_inputs(block: blocks.CodeBlock, compiler: str,
-                     env: Mapping[str, str]) -> dict[str, str] | None:
+                     env: Mapping[str, str], directory: Path = Path(".")) -> dict[str, str] | None:
     """Resolve compiler inputs in the block directory with the actual tool environment."""
     inputs = {}
     if block.language == "c":
@@ -85,14 +85,14 @@ def _external_inputs(block: blocks.CodeBlock, compiler: str,
         if constants.CLASS_NOSYNTAX_CHECK not in block.classes:
             files.update(block.source_files)
         if block.compile_it:
-            files.update(path.name for path in Path.cwd().glob("*.c"))
+            files.update(path.name for path in directory.glob("*.c"))
         for name in sorted(files):
             if Path(name).suffix not in (".c", ".h"):
                 return None
             # Re-resolve the include graph. Re-reading yesterday's header
             # paths misses a new header earlier on the same search path.
             preprocessing = subprocess.run(
-                [compiler, "-E", "-fpch-preprocess", name], env=env, capture_output=True)
+                [compiler, "-E", "-fpch-preprocess", name], env=env, cwd=directory, capture_output=True)
             # A selected precompiled header can embed macros and other files
             # that are absent from ordinary preprocessor output.
             if (preprocessing.returncode != 0 or
@@ -151,6 +151,22 @@ def input_fingerprint(block: blocks.CodeBlock, max_columns: int,
         The source-checkout [input explanation](../../ARCHITECTURE.md#identifying-the-inputs-to-a-check)
         describes the included files and tools in detail.
     """
+    try:
+        identities = tool_identities(block, versions, env)
+        if identities is None:
+            return None
+        external = _external_inputs(block, identities.get("gcc", ("",))[0],
+                                    os.environ if env is None else env)
+        if external is None:
+            return None
+        return fingerprint(block, max_columns, identities, external,
+                           source_hashes(block, Path.cwd()), checker_revision())
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return None
+
+
+def versioned_tools(block: blocks.CodeBlock) -> set[str]:
+    """Return tools whose identity affects this block's checks."""
     tools = {"gcc"} if block.language in ("ada", "c") else set()
     if block.language == "ada":
         tools.add("gnat")
@@ -159,64 +175,74 @@ def input_fingerprint(block: blocks.CodeBlock, max_columns: int,
         if block.prove_it:
             tools.add("gnatprove")
 
+    return tools
+
+
+def tool_identities(block: blocks.CodeBlock, versions: dict[str, str],
+                    env: Mapping[str, str] | None, proof_identity=None) -> dict | None:
+    """Resolve the tool versions, executables and proof installation used by a check."""
     identities = {}
-    for tool in sorted(tools):
+    for tool in sorted(versioned_tools(block)):
         version = versions.get(tool)
         executable = toolchain_setup.executable(tool, env)
         if not version or version == "<unknown>" or executable is None:
             return None
         identities[tool] = (str(Path(executable).resolve()), version)
 
+    if block.language == "ada" and block.prove_it:
+        proof_tools = (proof_identity or _proof_tools)(Path(identities["gnatprove"][0]))
+        if proof_tools is None:
+            return None
+        identities["proof_backends"] = ("installation", proof_tools)
+    return identities
+
+
+def source_hashes(block: blocks.CodeBlock, directory: Path) -> dict[str, str]:
+    """Read the extracted sources and project/configuration files from disk."""
+    names = set(block.source_files)
+    names.update(p.name for p in directory.iterdir()
+                 if p.suffix in {".adb", ".ads", ".c", ".h", ".gpr", ".adc"}
+                 and p.is_file())
+    names.update(name for name in (block.project_filename,
+                                  block.spark_project_filename)
+                 if name is not None)
+    return {name: hashlib.sha512((directory / name).read_bytes()).hexdigest()
+            for name in sorted(names)}
+
+
+def checker_revision() -> dict[str, str]:
+    """Hash the checking implementation and its bundled configuration."""
+    package = Path(__file__).parent
+    return {
+        name: hashlib.sha512((package / name).read_bytes()).hexdigest()
+        for name in ("cache.py", "compiler_inputs.py", "check_code_block.py", "checks.py", "constants.py",
+                     "toolchain_setup.py", "toolchain_info.py", "execution.py", "chapter_checks.py", "data/toolchain.ini")
+    }
+
+
+def fingerprint(block: blocks.CodeBlock, max_columns: int, identities: dict,
+                external: dict, sources: dict, revision: dict) -> str:
+    """Combine measured inputs in the same form for chapter and individual checks."""
     declarations = {
         key: value for key, value in vars(block).items()
         if key not in {"rst_file", "line_start", "line_end", "active",
                        "extraction"}
     }
-    try:
-        if block.language == "ada" and block.prove_it:
-            proof_tools = _proof_tools(Path(identities["gnatprove"][0]))
-            if proof_tools is None:
-                return None
-            identities["proof_backends"] = ("installation", proof_tools)
-        # Include accumulated sources as well as this block's own files.
-        names = set(block.source_files)
-        names.update(p.name for p in Path.cwd().iterdir()
-                     if p.suffix in {".adb", ".ads", ".c", ".h", ".gpr", ".adc"}
-                     and p.is_file())
-        names.update(name for name in (block.project_filename,
-                                      block.spark_project_filename)
-                     if name is not None)
-        sources = {name: hashlib.sha512(Path(name).read_bytes()).hexdigest()
-                   for name in sorted(names)}
-        external = {}
-        if block.language in ("ada", "c"):
-            external = _external_inputs(block, identities["gcc"][0],
-                                        os.environ if env is None else env)
-            if external is None:
-                return None
-        package = Path(__file__).parent
-        revision = {
-            name: hashlib.sha512((package / name).read_bytes()).hexdigest()
-            for name in ("cache.py", "compiler_inputs.py", "check_code_block.py", "checks.py", "constants.py",
-                         "toolchain_setup.py", "toolchain_info.py", "execution.py", "data/toolchain.ini")
-        }
-        fingerprint = {
-            "schema": 1,
-            "declarations": declarations,
-            "sources": sources,
-            "external_inputs": external,
-            "tools": identities,
-            "max_columns": max_columns,
-            "checker": revision,
-        }
-        data = json.dumps(fingerprint, sort_keys=True, ensure_ascii=True)
-    except (OSError, RuntimeError, TypeError, ValueError):
-        return None
+    inputs = {
+        "schema": 1,
+        "declarations": declarations,
+        "sources": sources,
+        "external_inputs": external,
+        "tools": identities,
+        "max_columns": max_columns,
+        "checker": revision,
+    }
+    data = json.dumps(inputs, sort_keys=True, ensure_ascii=True)
     return hashlib.sha512(data.encode("utf-8")).hexdigest()
 
 
 def can_reuse(record, fingerprint: str | None,
-              block: blocks.CodeBlock) -> bool:
+              block: blocks.CodeBlock, directory: Path = Path(".")) -> bool:
     """Return whether a loaded result supplies this block's checking outcome.
 
     The caller must use the block's extracted directory as the working
@@ -297,7 +323,7 @@ def can_reuse(record, fingerprint: str | None,
             isinstance(check.status_ok, bool) and
             (name not in logged or check.logfile is not None) and
             (check.logfile is None or
-             isinstance(check.logfile, str) and Path(check.logfile).is_file())
+             isinstance(check.logfile, str) and (directory / check.logfile).is_file())
             for name, check in record.checks.items())
     except (OSError, ValueError):
         return False

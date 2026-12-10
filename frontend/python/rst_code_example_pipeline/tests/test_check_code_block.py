@@ -337,14 +337,15 @@ class TestCheckBlockCacheHitFail:
 
         record = _check_record(work_dir, json_file)
         before = record.read_bytes()
-        capsys.readouterr()
+        original = capsys.readouterr().out
+        assert "Failed to syntax check example" in original
 
         assert ccb.check_block(block, json_file, verbose=True) is True
 
         output = capsys.readouterr().out
 
         assert "already checked" in output
-        assert "Previous check of example has failed" in output
+        assert original in output
         assert record.read_bytes() == before
 
     def test_cached_none_status_ok_reruns(self, work_dir, capsys):
@@ -4002,6 +4003,8 @@ class TestCacheInputInvalidation:
             "legacy",
             "missing_fingerprint",
             "wrong_fingerprint",
+            "legacy_diagnostics",
+            "malformed_diagnostics",
             "missing_phase",
             "phase_incomplete",
             "status_string",
@@ -4027,6 +4030,10 @@ class TestCacheInputInvalidation:
             data["fingerprint"] = None
         elif damage == "wrong_fingerprint":
             data["fingerprint"] = "different inputs"
+        elif damage == "legacy_diagnostics":
+            del data["diagnostics"]
+        elif damage == "malformed_diagnostics":
+            data["diagnostics"] = [{"kind": "error"}]
         elif damage == "missing_phase":
             data["checks"].pop("SYNTAX")
         elif damage == "phase_incomplete":

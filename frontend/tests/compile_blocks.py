@@ -96,7 +96,9 @@ if __name__ == "__main__":
             cmd_extract_projects.extend(["--max-columns", str(args.max_columns)])
         if args.force_extraction:
             cmd_extract_projects.append("--force-extraction")
-        if incremental_mode:
+        if args.keep_files and not incremental_mode and not args.code_block_at:
+            cmd_extract_projects.append("--by-content")
+        if preserve_files and not args.code_block_at:
             cmd_extract_projects.append("--check-unchanged")
         cmd_extract_projects.extend(args.rst_files)
         if args.changed_files is not None:
@@ -114,6 +116,8 @@ if __name__ == "__main__":
             cmd_check_projects = ["check-code", "--build-dir", os.path.abspath(args.build_dir),
                                   "--extracted_projects",
                                   extracted_projects_json]
+            if preserve_files and not args.code_block_at:
+                cmd_check_projects.append("--reuse-chapters")
             if args.jobs != 1:
                 cmd_check_projects.extend(["--jobs", str(args.jobs)])
             if args.verbose:

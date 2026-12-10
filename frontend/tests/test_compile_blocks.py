@@ -116,6 +116,8 @@ class TestWrapperArguments:
         assert extract.count(str(source)) == (2 if mode == "changed" else 1)
         assert "--check-unchanged" in extract
         assert "--check-unchanged" not in check
+        assert "--by-content" not in extract
+        assert "--reuse-chapters" in check
         assert "--force-extraction" in extract
         assert "--force-extraction" not in check
 
@@ -217,6 +219,68 @@ class TestWrapperArguments:
         assert status == 0
         assert len(calls) == 2
         assert build.exists() is keep
+        extract, check = calls
+        assert ("--by-content" in extract) is keep
+        assert ("--check-unchanged" in extract) is keep
+        assert ("--reuse-chapters" in check) is keep
+
+    def test_selected_block_in_retained_build_uses_the_block_selection(self, tmp_path, monkeypatch):
+        source = tmp_path / support.LESSON_NAME
+        options = ["--keep_files", "--build-dir", tmp_path / support.BUILD_NAME,
+                   "--code-block-at", "7", source]
+
+        status, (extract, check) = support.mock_wrapper(monkeypatch, options)
+
+        assert status == 0
+        assert extract[extract.index("--code-block-at") + 1] == "7"
+        assert "--by-content" not in extract
+        assert "--check-unchanged" not in extract
+        assert "--reuse-chapters" not in check
+
+
+class TestInstalledRetainedWrapper:
+    def test_missing_source_reports_failure_and_still_checks_present_source(self, tmp_path):
+        missing = tmp_path / "missing.rst"
+        present = tmp_path / support.LESSON_NAME
+        build = tmp_path / support.BUILD_NAME
+        present.write_text(support.program())
+
+        options = ["--keep_files", "--build-dir", build, missing, present]
+        result = support.run_wrapper(options, tmp_path)
+
+        assert result.returncode == 1
+        assert str(missing) in result.stdout
+        support.assert_actual_check(
+            support.only_record(build, present), succeeded=True, output=support.DEFAULT_OUTPUT
+        )
+
+    def test_edit_checks_new_program_and_reports_parser_warnings_in_input_order(self, tmp_path):
+        first = tmp_path / "z.rst"
+        second = tmp_path / "a.rst"
+        first.write_text(support.program("First", output=support.ORIGINAL_OUTPUT))
+        second.write_text(support.program("Second"))
+        build = tmp_path / support.BUILD_NAME
+        options = ["--keep_files", "--jobs", "2", "--build-dir", build, first, second]
+
+        def warnings(result):
+            assert result.returncode == 0, result.stdout + result.stderr
+            return [line for line in result.stdout.splitlines()
+                    if "doesn't have explanatory section!" in line]
+
+        cold = warnings(support.run_wrapper(options, tmp_path))
+        assert len(cold) == 2
+        assert "project: First)" in cold[0]
+        assert "project: Second)" in cold[1]
+        retained = support.evidence(support.only_record(build, second).parent)
+        first.write_text(support.program("First", output=support.CHANGED_OUTPUT))
+
+        warm = warnings(support.run_wrapper(options, tmp_path))
+
+        assert warm == cold
+        support.assert_actual_check(
+            support.only_record(build, first), succeeded=True, output=support.CHANGED_OUTPUT
+        )
+        support.assert_existing_evidence_unchanged(retained)
 
 
 # ---------------------------------------------------------------------------

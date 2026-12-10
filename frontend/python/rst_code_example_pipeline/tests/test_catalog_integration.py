@@ -702,7 +702,9 @@ class TestInstalledRawWarmEvidence:
 
         assert result is not None
         assert result["checks"]["BUILD"]["cmdline"] is not None
-        result = processes.legacy_result(result)
+        # Keep the optional legacy phase field absent, with enough diagnostic
+        # evidence from the actual check to be eligible for reuse.
+        result = {**processes.legacy_result(result), "diagnostics": result["diagnostics"]}
         legacy_store(store)
         metadata.with_name(constants.BLOCK_CHECKS_FILENAME).write_text(
             json.dumps(result)

@@ -53,6 +53,7 @@ from pathlib import Path
 
 from . import blocks
 from . import catalog
+from . import chapter_checks
 from . import check_code_block
 from . import constants
 from . import extract_projects
@@ -164,7 +165,8 @@ def get_blocks(json_files_regex_list: list[str],
 
 
 def get_projects(build_dir: str, projects_list_file: str | None = None,
-                 skipped: list[str] | None = None) -> dict[str, list[tuple[blocks.CodeBlock, str]]]:
+                 skipped: list[str] | None = None,
+                 selected_sources: set[str] | None = None) -> dict[str, list[tuple[blocks.CodeBlock, str]]]:
     """Find saved block descriptions after changing into the build directory.
 
     Args:
@@ -176,6 +178,8 @@ def get_projects(build_dir: str, projects_list_file: str | None = None,
         skipped (list[str], optional): List receiving paths for invalid state, invalid
             selections, initial-discovery errors, and records skipped by
             [get_blocks()](check_projects.py). Reports are printed even without it.
+        selected_sources (set, optional): Receives the names in an exact record
+            selection, including documents with zero examples.
 
     Returns:
         dict: Project names mapped to lists of (CodeBlock, absolute record path) pairs.
@@ -243,6 +247,8 @@ def get_projects(build_dir: str, projects_list_file: str | None = None,
             return {}
 
         if extracted_projects.records is not None:
+            if selected_sources is not None:
+                selected_sources.update(extracted_projects.records)
             root = Path.cwd()
             paths: dict[str, str] = {}
             expected_records: dict[str, dict] | None = (
@@ -340,7 +346,7 @@ def check_block(block: blocks.CodeBlock, json_file: str) -> bool:
 
 
 def check_projects(build_dir: str, projects_list_file: str | None = None,
-                   jobs: int = 1) -> bool:
+                   jobs: int = 1, *, reuse_chapters: bool = False) -> bool:
     """Check active selected blocks and return whether any part of the run failed.
 
     Args:
@@ -351,6 +357,8 @@ def check_projects(build_dir: str, projects_list_file: str | None = None,
             only before a catalog is established.
         jobs (int): Positive worker count, defaulting to 1. Booleans, nonintegers,
             and values below one raise ValueError before discovery.
+        reuse_chapters (bool): Validate complete selected chapters as a group
+            before scheduling individual checks. Forced checks bypass this step.
 
     The function discovers blocks, skips inactive entries, resolves metadata
     paths, and considers each resulting path once. It orders work by project
@@ -403,8 +411,10 @@ def check_projects(build_dir: str, projects_list_file: str | None = None,
     build_root = Path(build_dir).resolve()
     skipped: list[str] = []
     check_error = inventory_error = False
+    chapters = None
     try:
-        projects = get_projects(str(build_root), projects_list_file, skipped)
+        selected_sources = set() if projects_list_file is not None else None
+        projects = get_projects(str(build_root), projects_list_file, skipped, selected_sources)
         check_error = bool(skipped)
         seen: set[str] = set()
         work: list[tuple[str, blocks.CodeBlock, str]] = []
@@ -427,11 +437,19 @@ def check_projects(build_dir: str, projects_list_file: str | None = None,
             previous_project = project
 
         os.chdir(work_dir)
-        if jobs == 1:
+        if reuse_chapters and not skipped and not force_checks and check_code_block.LOOK_FOR_PREVIOUS_CHECKS:
+            chapters = chapter_checks.ChapterChecks(build_root, max_columns)
+            chapters.prepare(work, selected_sources)
+        replay = chapters.replays if chapters else {}
+        if jobs == 1 or len(replay) == len(work):
             for project, block, json_file in work:
                 announce(project)
                 try:
-                    check_error = check_block(block, json_file) or check_error
+                    if json_file in replay:
+                        failed = chapter_checks.report_saved(replay[json_file], block, verbose, all_diagnostics)
+                    else:
+                        failed = check_block(block, json_file)
+                    check_error = failed or check_error
                 except (OSError, ValueError, TypeError) as error:
                     fmt_utils.error(json_file, str(error))
                     check_error = inventory_error = True
@@ -441,18 +459,25 @@ def check_projects(build_dir: str, projects_list_file: str | None = None,
             options = workers.capture_options(verbose, all_diagnostics, max_columns,
                                               force_checks, check_code_block.LOOK_FOR_PREVIOUS_CHECKS,
                                               defer_inventory_for=build_root)
-            futures: list[tuple[str, str, Future[workers.CheckResult] | BaseException]] = []
+            futures: dict[str, Future[workers.CheckResult] | BaseException] = {}
             try:
                 with ProcessPoolExecutor(max_workers=jobs,
                                          mp_context=multiprocessing.get_context("spawn")) as executor:
                     for project, block, json_file in work:
+                        if json_file in replay:
+                            continue
                         try:
                             future = executor.submit(workers.check_record, block, json_file, options)
-                            futures.append((project, json_file, future))
+                            futures[json_file] = future
                         except Exception as error:
-                            futures.append((project, json_file, error))
-                    for project, json_file, future in futures:
+                            futures[json_file] = error
+                    for project, block, json_file in work:
                         announce(project)
+                        if json_file in replay:
+                            failed = chapter_checks.report_saved(replay[json_file], block, verbose, all_diagnostics)
+                            check_error = failed or check_error
+                            continue
+                        future = futures[json_file]
                         try:
                             if isinstance(future, BaseException):
                                 error = future
@@ -477,6 +502,10 @@ def check_projects(build_dir: str, projects_list_file: str | None = None,
                 except (OSError, ValueError, TypeError) as error:
                     fmt_utils.error(str(build_root), "Could not refresh inventory JSON: " + str(error))
                     check_error = inventory_error = True
+        if chapters is not None and not inventory_error:
+            chapters.finish()
+            if chapters.has_error:
+                check_error = inventory_error = True
         if projects_list_file is not None and not skipped and not inventory_error:
             selection_path = Path(projects_list_file)
             if not selection_path.is_absolute():
@@ -492,6 +521,8 @@ def check_projects(build_dir: str, projects_list_file: str | None = None,
                 check_error = True
         return check_error
     finally:
+        if chapters is not None:
+            chapters.resources.close()
         os.chdir(work_dir)
 
 
@@ -514,6 +545,8 @@ if __name__ == "__main__":  # pragma: no cover
     parser.add_argument('--max-columns', type=int, default=0)
     parser.add_argument('--jobs', '-j', type=workers.positive_jobs, default=1,
                         help='Positive block worker count; 1 checks inline (default: 1)')
+    parser.add_argument('--reuse-chapters', action='store_true',
+                        help='Reuse and record complete chapter checks in the build catalog')
     parser.add_argument('--force', '-f', action='store_true',
                         help="Force checks even if previous check exists.")
 
@@ -542,7 +575,7 @@ if __name__ == "__main__":  # pragma: no cover
         if verbose:
             print("Build directory is set to: " + build_dir)
 
-    test_error = check_projects(build_dir, extracted_projects, jobs=args.jobs)
+    test_error = check_projects(build_dir, extracted_projects, jobs=args.jobs, reuse_chapters=args.reuse_chapters)
 
     if test_error:
         fmt_utils.simple_error("TEST ERROR")
