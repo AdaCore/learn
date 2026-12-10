@@ -25,6 +25,7 @@ import tempfile
 from typing import Any
 
 from . import blocks
+from . import compiler_inputs
 from . import fmt_utils
 from . import toolchain_info
 from . import toolchain_setup
@@ -90,7 +91,7 @@ def revision() -> dict[str, str]:
     return {name: hashlib.sha512((package / name).read_bytes()).hexdigest()
             for name in ("blocks.py", "chop.py", "resource.py", "constants.py",
                          "identities.py", "extract_projects.py", "execution.py",
-                         "extraction_cache.py",
+                         "extraction_cache.py", "compiler_inputs.py",
                          "incremental.py", "toolchain_setup.py", "toolchain_info.py",
                          "inventory.py", "catalog.py", "data/toolchain.ini")}
 
@@ -186,6 +187,8 @@ def inputs(block: blocks.CodeBlock,
             "language": block.language,
             "manual_chop": block.manual_chop,
             "compiler_switches": block.compiler_switches,
+            "configuration_pragmas": ({} if block.manual_chop else
+                                      compiler_inputs.configuration_pragmas(block.compiler_switches)),
             "gnat_selection": block.gnat_version if not block.manual_chop else None,
             "tool": tool,
             "revision": revision(),

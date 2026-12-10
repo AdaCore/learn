@@ -13,10 +13,12 @@ import hashlib
 import json
 import os
 import stat
+import subprocess
 from pathlib import Path
 from collections.abc import Mapping
 
 from . import blocks
+from . import compiler_inputs
 from . import constants
 from . import toolchain_setup
 
@@ -68,6 +70,43 @@ def _proof_tools(driver: Path) -> str | None:
     if not boot:
         return None
     return hashlib.sha256(json.dumps([boot, entries], sort_keys=True).encode()).hexdigest()
+
+
+def _external_inputs(block: blocks.CodeBlock, compiler: str,
+                     env: Mapping[str, str]) -> dict[str, str] | None:
+    """Resolve compiler inputs in the block directory with the actual tool environment."""
+    inputs = {}
+    if block.language == "c":
+        # GCC can load linker scripts and thin archive members found through
+        # LIBRARY_PATH. The spelling of the path cannot identify their inputs.
+        if block.compile_it and block.project_main_file and "LIBRARY_PATH" in env:
+            return None
+        files = set()
+        if constants.CLASS_NOSYNTAX_CHECK not in block.classes:
+            files.update(block.source_files)
+        if block.compile_it:
+            files.update(path.name for path in Path.cwd().glob("*.c"))
+        for name in sorted(files):
+            if Path(name).suffix not in (".c", ".h"):
+                return None
+            # Re-resolve the include graph. Re-reading yesterday's header
+            # paths misses a new header earlier on the same search path.
+            preprocessing = subprocess.run(
+                [compiler, "-E", "-fpch-preprocess", name], env=env, capture_output=True)
+            # A selected precompiled header can embed macros and other files
+            # that are absent from ordinary preprocessor output.
+            if (preprocessing.returncode != 0 or
+                    b"#pragma GCC pch_preprocess" in preprocessing.stdout):
+                return None
+            inputs[name] = hashlib.sha256(preprocessing.stdout).hexdigest()
+            inputs["diagnostics:" + name] = hashlib.sha256(preprocessing.stderr).hexdigest()
+    elif block.language == "ada":
+        inputs.update(compiler_inputs.configuration_pragmas(block.compiler_switches))
+        if (block.compile_it or block.prove_it) and env.get("GPR_CONFIG"):
+            # The configuration project can import projects or supply compiler
+            # options referring to files outside the extracted example.
+            return None
+    return inputs
 
 
 def input_fingerprint(block: blocks.CodeBlock, max_columns: int,
@@ -149,16 +188,23 @@ def input_fingerprint(block: blocks.CodeBlock, max_columns: int,
                      if name is not None)
         sources = {name: hashlib.sha512(Path(name).read_bytes()).hexdigest()
                    for name in sorted(names)}
+        external = {}
+        if block.language in ("ada", "c"):
+            external = _external_inputs(block, identities["gcc"][0],
+                                        os.environ if env is None else env)
+            if external is None:
+                return None
         package = Path(__file__).parent
         revision = {
             name: hashlib.sha512((package / name).read_bytes()).hexdigest()
-            for name in ("cache.py", "check_code_block.py", "checks.py", "constants.py",
+            for name in ("cache.py", "compiler_inputs.py", "check_code_block.py", "checks.py", "constants.py",
                          "toolchain_setup.py", "toolchain_info.py", "execution.py", "data/toolchain.ini")
         }
         fingerprint = {
             "schema": 1,
             "declarations": declarations,
             "sources": sources,
+            "external_inputs": external,
             "tools": identities,
             "max_columns": max_columns,
             "checker": revision,
