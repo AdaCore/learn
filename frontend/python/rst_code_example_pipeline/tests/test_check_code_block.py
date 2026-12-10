@@ -1012,6 +1012,41 @@ begin
 end Main;
 """
 
+    @pytest.mark.parametrize("cleanup_fails", [False, True])
+    def test_fresh_proof_cleans_the_proof_only_project(
+        self, work_dir, monkeypatch, cleanup_fails
+    ):
+        (work_dir / "main.adb").write_text(self.SPARK_SOURCE)
+        project = ep.write_project_file(
+            main_file="main.adb", compiler_switches=["-gnata"], spark_mode=True)
+        block = _make_block(buttons=["prove"], source_files=["main.adb"])
+        block.spark_project_filename = project
+        assert block.project_filename is None
+        metadata = str(work_dir / BLOCK_INFO_FILENAME)
+        block.to_json_file(metadata)
+
+        # Leave real proof products from an earlier invocation in this directory.
+        with ccb.toolchain_setup.environment(block, ("gnatprove",)) as env:
+            subprocess.run(["gnatprove", "-P", project, "--level=0"],
+                           env=env, check=True, capture_output=True)
+
+        original = subprocess.check_output
+        commands = []
+
+        def observe(command, **kwargs):
+            if os.path.basename(command[0]) == "gnatprove" and "-P" in command:
+                commands.append(tuple(command[1:]))
+                if cleanup_fails and "--clean" in command:
+                    raise subprocess.CalledProcessError(
+                        1, command, output=b"fixture cleanup failure")
+            return original(command, **kwargs)
+
+        monkeypatch.setattr(subprocess, "check_output", observe)
+        assert ccb.check_block(block, metadata, force_checks=True) is cleanup_fails
+        assert commands[0] == ("-P", project, "--clean")
+        proof_commands = [cmd for cmd in commands if "--clean" not in cmd]
+        assert len(proof_commands) == (0 if cleanup_fails else 1)
+
     def test_ada_gnatprove_language_c_else(self, work_dir):
         """A block with language="c" and prove_it=True must return True:
         proving only supports Ada, so a non-Ada block takes the "wrong

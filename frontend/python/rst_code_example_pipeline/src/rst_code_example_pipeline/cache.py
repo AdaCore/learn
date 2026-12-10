@@ -11,12 +11,63 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import stat
 from pathlib import Path
 from collections.abc import Mapping
 
 from . import blocks
 from . import constants
 from . import toolchain_setup
+
+
+def _proof_tools(driver: Path) -> str | None:
+    """Identify a local bundled proof installation without reading its binaries.
+
+    Device/inode and change times identify in-place replacements on this
+    host. The boot ID prevents comparing these local identities across hosts.
+    """
+    root = driver.parent.parent
+    if root in (Path("/"), Path("/usr"), Path("/usr/local")):
+        return None
+    with driver.open("rb", buffering=0) as stream:
+        if stream.read(4) != b"\x7fELF":
+            return None
+    private_bin = root / "libexec/spark/bin"
+    if not (root / "share/spark/config/gnatprove.conf").is_file():
+        return None
+    for name in ("gnat2why", "gnatwhy3", "why3", "spark_report"):
+        binary = private_bin / name
+        if not binary.is_file() or not os.access(binary, os.X_OK):
+            return None
+    entries = {}
+    ancestors = set()
+
+    def visit(path: str, name: str, metadata: os.stat_result) -> None:
+        if stat.S_ISDIR(metadata.st_mode):
+            key = (metadata.st_dev, metadata.st_ino)
+            if key in ancestors:
+                raise ValueError("Cycle in GNATprove installation")
+            ancestors.add(key)
+            with os.scandir(path) as children:
+                for child in children:
+                    visit(child.path, name + "/" + child.name, child.stat())
+            ancestors.remove(key)
+        elif stat.S_ISREG(metadata.st_mode):
+            entries[name] = (metadata.st_mode, metadata.st_dev, metadata.st_ino,
+                             metadata.st_size, metadata.st_mtime_ns, metadata.st_ctime_ns)
+        else:
+            raise ValueError("Unexpected file in GNATprove installation")
+
+    visit(str(driver), "bin/gnatprove", driver.stat())
+    for name in ("libexec/spark", "share/spark", "lib", "include"):
+        path = root / name
+        if path.exists():
+            visit(str(path), name, path.stat())
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    if not boot:
+        return None
+    return hashlib.sha256(json.dumps([boot, entries], sort_keys=True).encode()).hexdigest()
 
 
 def input_fingerprint(block: blocks.CodeBlock, max_columns: int,
@@ -83,6 +134,11 @@ def input_fingerprint(block: blocks.CodeBlock, max_columns: int,
                        "extraction"}
     }
     try:
+        if block.language == "ada" and block.prove_it:
+            proof_tools = _proof_tools(Path(identities["gnatprove"][0]))
+            if proof_tools is None:
+                return None
+            identities["proof_backends"] = ("installation", proof_tools)
         # Include accumulated sources as well as this block's own files.
         names = set(block.source_files)
         names.update(p.name for p in Path.cwd().iterdir()
@@ -108,7 +164,7 @@ def input_fingerprint(block: blocks.CodeBlock, max_columns: int,
             "checker": revision,
         }
         data = json.dumps(fingerprint, sort_keys=True, ensure_ascii=True)
-    except (OSError, TypeError, ValueError):
+    except (OSError, RuntimeError, TypeError, ValueError):
         return None
     return hashlib.sha512(data.encode("utf-8")).hexdigest()
 

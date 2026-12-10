@@ -288,7 +288,7 @@ def _check_block(block: blocks.CodeBlock,
         versions = []
         for tool in ("gcc", "gnat", "gnatprove", "gprbuild"):
             try:
-                versions.append(run(tool, "--version").partition('\n')[0])
+                versions.append(run(tool, "--version").rstrip())
             except (OSError, S.CalledProcessError):
                 versions.append("<unknown>")
         return versions
@@ -376,10 +376,12 @@ def _check_block(block: blocks.CodeBlock,
 
     check_session = inventory.CheckSession(json_file, expected_block=block,
                                            defer_inventory_for=defer_inventory_for)
-    gcc_version, gnat_version, gnat_prove_version, gprbuild_version = set_versions()
+    banners = set_versions()
+    gcc_version, gnat_version, gnat_prove_version, gprbuild_version = (
+        banner.partition("\n")[0] for banner in banners)
     fingerprint = cache.input_fingerprint(block, max_columns, {
         "gcc": gcc_version, "gnat": gnat_version,
-        "gnatprove": gnat_prove_version, "gprbuild": gprbuild_version,
+        "gnatprove": banners[2], "gprbuild": gprbuild_version,
     }, env=env)
 
     accumulation_error = bool(block.accumulation_failures)
@@ -678,10 +680,18 @@ def _check_block(block: blocks.CodeBlock,
 
             line.extend(extra_args)
 
+            proof_command = ["gnatprove", "-P", block.spark_project_filename, "--clean"]
             try:
-                out = run(*line)
+                run(*proof_command)
+                proof_command = line
+                out = run(*proof_command)
             except S.CalledProcessError as e:
-                if is_prove_error_class:
+                if proof_command != line:
+                    print_error(loc, "Failed to clean proof products before proving example")
+                    check_error = True
+                    fingerprint = None
+                    block_check.fingerprint = None
+                elif is_prove_error_class:
                     prove_error = True
                 else:
                     print_error(loc, "Failed to prove example")
@@ -696,7 +706,7 @@ def _check_block(block: blocks.CodeBlock,
             code_check = checks.CodeCheck(version=gnat_prove_version,
                                           status_ok=(not check_error),
                                           logfile="prove.log",
-                                          cmdline=str(line))
+                                          cmdline=str(proof_command))
 
             block_check.add_check("PROVE", code_check)
 
