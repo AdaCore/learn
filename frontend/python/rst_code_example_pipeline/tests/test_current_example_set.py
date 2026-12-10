@@ -20,6 +20,7 @@ from .identity_helpers import (
     printed_program,
     extract_command,
     records,
+    run,
     section,
     simple_program,
 )
@@ -207,6 +208,63 @@ def test_removed_project_is_cleaned_when_a_selected_project_is_renamed(tmp_path,
     assert current[11][1].project == "New"
     assert not old_path.parent.exists()
     assert all_bytes(kept_path.parent) == kept
+
+
+@pytest.mark.parametrize("old_first", [False, True])
+def test_moved_project_changes_owner_only_within_a_full_source_scope(tmp_path, old_first):
+    build = tmp_path / "build"
+    old, new = tmp_path / "records.rst", tmp_path / "arrays.rst"
+    body = lesson((10,), "Move")
+    old.write_text(body)
+    new.write_text("Arrays.\n")
+    successful(old, build)
+    new.write_text(body)
+    old.write_text("Records.\n")
+
+    partial = extract_command(new, build)
+    assert partial.returncode != 0
+    assert "Duplicate complete example" in partial.stdout + partial.stderr
+    sources = (old, new) if old_first else (new, old)
+    result = run("extract-code", "--build-dir", build, *sources, cwd=tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert by_value(build)[10][1].rst_file == str(new)
+    old.write_text(body)
+    duplicate = run("extract-code", "--build-dir", build, *sources, cwd=tmp_path)
+    assert duplicate.returncode != 0
+    assert "Duplicate complete example" in duplicate.stdout + duplicate.stderr
+
+
+def test_move_after_targeted_extraction_retained_only_ownership(tmp_path):
+    build = tmp_path / "build"
+    old, new = tmp_path / "records.rst", tmp_path / "arrays.rst"
+    move = lesson((10,), "Move")
+    old.write_text(move + lesson((20,), "Other"))
+    original = successful(old, build)[10][0]
+    old.write_text(move + lesson((21,), "Other"))
+    successful(old, build, line=selected_line(old, 21))
+    old.write_text(lesson((21,), "Other"))
+    new.write_text(move)
+    entry = Inventory(build).sources[str(old)]
+    assert original.relative_to(build).as_posix() in entry["retained_records"]
+
+    result = run("extract-code", "--build-dir", build, new, old, cwd=tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert by_value(build)[10][1].rst_file == str(new)
+
+
+def test_move_from_legacy_public_records_without_inventory(tmp_path):
+    build = tmp_path / "build"
+    old, new = tmp_path / "records.rst", tmp_path / "arrays.rst"
+    move = lesson((10,), "Move")
+    old.write_text(move)
+    successful(old, build)
+    for name in ("catalog.sqlite3", "inventory.json"):
+        (build / ".rst_pipeline" / name).unlink()
+    old.write_text("Records.")
+    new.write_text(move)
+    result = run("extract-code", "--build-dir", build, new, old, cwd=tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert by_value(build)[10][1].rst_file == str(new)
 
 
 @pytest.mark.toolchain
