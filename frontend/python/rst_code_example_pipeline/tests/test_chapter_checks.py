@@ -1,12 +1,13 @@
 """Exercise chapter completion through the extractor, checker and real tools."""
 
 import json
+import re
 
 import pytest
 
 from rst_code_example_pipeline import cache, catalog, chapter_checks, check_projects, constants, incremental, inventory
 from .identity_helpers import section, simple_program
-from .inventory_helpers import extract_cli, records
+from .inventory_helpers import entry, extract_cli, records, sha
 
 
 def syntax(project, text=None):
@@ -72,6 +73,83 @@ def test_complete_chapter_replays_errors_and_respects_current_diagnostic_mode(tm
     # Even a successful comparison cannot publish completion for retired results.
     with pytest.raises(catalog.ConflictError):
         store.set_chapter_complete(str(source), evidence, receipt)
+
+
+@pytest.mark.toolchain
+def test_prose_edit_shifts_reported_locations_and_preserves_saved_failure(tmp_path, capsys):
+    source, build = tmp_path / "chapter.rst", tmp_path / "build"
+    body = syntax("Example", "!main.c\nint value = example_diagnostic;")
+    source.write_text(body)
+    selection = extract(source, build)
+    assert check(build, selection)
+    original = capsys.readouterr().out
+    assert "Failed to syntax check example" in original
+    assert re.search(re.escape(str(source)) + r":\d+:\d+:.*example_diagnostic", original)
+    store = catalog.Catalog(build)
+    evidence, members, inputs = chapter_results(store, source)
+    assert inputs
+    (reference, (_, result)), = members.items()
+    assert result is not None
+
+    source.write_text("New introduction.\n\n" + body)
+    extract(source, build)
+    capsys.readouterr()
+    assert check(build, selection)
+    shifted = re.sub(re.escape(str(source)) + r":(\d+)",
+                     lambda match: f"{source}:{int(match[1]) + 2}", original)
+    assert capsys.readouterr().out == shifted
+    new_evidence, members, new_inputs = chapter_results(store, source)
+    assert new_evidence != evidence
+    assert members[reference][1] == result
+    assert new_inputs == inputs
+    assert check(build, selection)
+    assert capsys.readouterr().out == shifted
+
+
+def test_by_content_hashes_original_newlines_even_when_the_block_is_unchanged(tmp_path):
+    source, build = tmp_path / "chapter.rst", tmp_path / "build"
+    original = syntax("Example").encode()
+    source.write_bytes(original)
+    extract(source, build)
+    before = entry(build, source)
+    assert before["source_hash"] == sha(original)
+
+    converted = original.replace(b"\n", b"\r\n")
+    source.write_bytes(converted)
+    assert incremental.select(build, [str(source)], by_content=True).changed == [str(source)]
+    extract(source, build)
+    after = entry(build, source)
+    assert after["source_hash"] == sha(converted)
+    assert after["records"] == before["records"]
+    assert not incremental.select(build, [str(source)], by_content=True).changed
+
+
+@pytest.mark.toolchain
+def test_stricter_column_limit_rechecks_an_unchanged_ada_chapter(tmp_path, monkeypatch, capsys):
+    source, build = tmp_path / "chapter.rst", tmp_path / "build"
+    source.write_text(section("procedure Main is\nbegin\n   null; -- This comment exceeds forty columns.\nend Main;",
+                              "ada", "Example", "no_button", main="main.adb"))
+    selection = extract(source, build)
+    monkeypatch.setattr(check_projects, "max_columns", 100)
+    assert not check(build, selection)
+    store = catalog.Catalog(build)
+    _, _, initial = chapter_results(store, source)
+    assert initial
+    capsys.readouterr()
+
+    monkeypatch.setattr(check_projects, "max_columns", 40)
+    assert check(build, selection)
+    failure = capsys.readouterr().out
+    assert "Failed to syntax check example" in failure
+    _, _, strict = chapter_results(store, source)
+    assert strict and strict != initial
+
+    def unexpected(*args):
+        pytest.fail("A completed chapter repeated its check with the same column limit")
+
+    monkeypatch.setattr(check_projects, "check_block", unexpected)
+    assert check(build, selection)
+    assert capsys.readouterr().out == failure
 
 
 @pytest.mark.toolchain
