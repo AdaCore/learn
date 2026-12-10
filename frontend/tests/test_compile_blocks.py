@@ -1,10 +1,10 @@
 """The wrapper preserves incremental state and passes literal child arguments."""
 
-import datetime
 import json
 import os
 from pathlib import Path
 import shutil
+import sys
 
 import pytest
 
@@ -125,17 +125,7 @@ class TestWrapperArguments:
         assert support.selection_argument(check) == support.selection_argument(extract)
         assert not (tmp_path / "marker").exists()
 
-    def test_fixed_clock_still_produces_distinct_selection_files(
-        self, tmp_path, monkeypatch
-    ):
-        fixed_time = datetime.datetime(2026, 1, 2, 3, 4, 5)
-
-        class FixedClock:
-            @classmethod
-            def now(cls):
-                return fixed_time
-
-        monkeypatch.setattr(datetime, "datetime", FixedClock)
+    def test_each_call_owns_and_removes_its_selection(self, tmp_path, monkeypatch):
         build = tmp_path / support.BUILD_NAME
         options = [
             "--build-dir",
@@ -147,18 +137,16 @@ class TestWrapperArguments:
         status, first_calls = support.mock_wrapper(monkeypatch, options)
         assert status == 0
         old = support.selection_argument(first_calls[0])
-        before = old.read_bytes()
+        assert not old.parent.exists()
 
         status, second_calls = support.mock_wrapper(monkeypatch, options)
 
         new = support.selection_argument(second_calls[0])
         assert status == 0
         assert old != new
-        expected_prefix = "extracted_projects_20260102_030405_"
-        assert old.name.startswith(expected_prefix)
-        assert new.name.startswith(expected_prefix)
-        assert old.read_bytes() == before
-        assert new.is_file()
+        assert support.selection_argument(second_calls[1]) == new
+        assert not new.parent.exists()
+        assert second_calls[1][second_calls[1].index("--build-dir") + 1] == str(build)
 
     @pytest.mark.parametrize(
         "outcome, expected_children, missing_name",
@@ -207,7 +195,7 @@ class TestWrapperArguments:
         if expected_children == 2:
             assert calls[1][0] == "check-code"
             assert support.selection_argument(calls[1]) == fresh
-            assert fresh.is_file()
+        assert not fresh.parent.exists()
 
         if missing_name is not None:
             output = capsys.readouterr().out
@@ -250,27 +238,45 @@ class TestInstalledIncrementalWrapper:
             path: path.read_bytes() for path in history.historical_selections
         } == history.historical_selections
 
-    def test_noop_preserves_bytes_and_mtimes_and_publishes_an_empty_selection(
-        self, changed_history
+    def test_noop_preserves_bytes_and_mtimes_and_leaves_no_selection(
+        self, changed_history, tmp_path
     ):
         history = changed_history
         support.commit(history.repository, "Update fixture body")
         before = support.evidence(history.build)
 
+        # Observe the real handoff before the wrapper removes its private directory.
+        checker = shutil.which("check-code")
+        assert checker is not None
+        commands = tmp_path / "commands"
+        commands.mkdir()
+        observed = tmp_path / "checked-selection.json"
+        proxy = commands / "check-code"
+        proxy.write_text(
+            f"#!{sys.executable}\n"
+            "import os, shutil, sys\n"
+            "selection = sys.argv[sys.argv.index('--extracted_projects') + 1]\n"
+            f"shutil.copyfile(selection, {str(observed)!r})\n"
+            f"os.execv({checker!r}, [{checker!r}, *sys.argv[1:]])\n"
+        )
+        proxy.chmod(0o755)
+        temporary = tmp_path / "temporary"
+        temporary.mkdir()
+        env = dict(os.environ, TMPDIR=str(temporary),
+                   PATH=str(commands) + os.pathsep + os.environ["PATH"])
         noop = support.run_wrapper(
             ["--build-dir", history.build, history.source, "--since-commit", "HEAD"],
             history.repository,
+            env,
         )
 
         assert noop.returncode == 0, noop.stdout + noop.stderr
+        assert json.loads(observed.read_text())["records"] == {}
+        assert not list(temporary.iterdir())
         assert history.build.is_dir()
         support.assert_existing_evidence_unchanged(before)
         selections = set(history.build.glob(support.SELECTION_PATTERN))
-        new_selections = selections - set(before)
-        assert len(selections) == 3
-        assert len(new_selections) == 1
-        newest = new_selections.pop()
-        assert json.loads(newest.read_text())["records"] == {}
+        assert selections == set(history.historical_selections)
         assert {
             path: path.read_bytes() for path in history.historical_selections
         } == history.historical_selections
@@ -288,6 +294,8 @@ class TestInstalledIncrementalWrapper:
             ["--keep_files", "--build-dir", build, source], tmp_path
         )
         assert seed.returncode == 1
+        historical = build / "extracted_projects_earlier.json"
+        historical.write_text(json.dumps({"projects": {"Example": True}}))
         before = support.evidence(build)
 
         failed = support.run_wrapper(

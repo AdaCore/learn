@@ -129,6 +129,7 @@ def mock_wrapper(monkeypatch, arguments, *, extraction=0, checking=0, publish=Tr
                 raise extraction
 
             if publish:
+                Path(command[command.index("--build-dir") + 1]).mkdir(parents=True, exist_ok=True)
                 selection = selection_argument(command)
                 selection.parent.mkdir(parents=True, exist_ok=True)
                 selection.write_text(json.dumps({"projects": {}, "records": {}}))
@@ -136,6 +137,7 @@ def mock_wrapper(monkeypatch, arguments, *, extraction=0, checking=0, publish=Tr
             return SimpleNamespace(returncode=extraction)
 
         assert command[0] == "check-code"
+        assert json.loads(selection_argument(command).read_text())["records"] == {}
 
         if isinstance(checking, OSError):
             raise checking
@@ -210,8 +212,10 @@ def seeded_history(tmp_path):
     assert_actual_check(only_record(build, unrelated), succeeded=False)
     retained = inventory.Inventory(build).sources[str(unrelated)]
     retained_evidence = evidence(only_record(build, unrelated).parent)
-    selections = {path: path.read_bytes() for path in build.glob(SELECTION_PATTERN)}
-    assert len(selections) == 1
+    assert not list(build.glob(SELECTION_PATTERN))
+    historical = build / "extracted_projects_earlier.json"
+    historical.write_text('{"projects": {}, "records": {}}')
+    selections = {historical: historical.read_bytes()}
 
     return History(
         repository, build, source, unrelated, retained, retained_evidence, selections
