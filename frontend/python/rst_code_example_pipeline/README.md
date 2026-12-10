@@ -50,7 +50,7 @@ before checking its examples.
 When an incremental extraction writes a selection for a subsequent check,
 add `--check-unchanged` to include examples from unchanged documents in
 the requested scope. The checker can then validate their current inputs.
-This works with both `--changed-files` and `--since-commit`. Omit the option
+This works with `--by-content`, `--changed-files` and `--since-commit`. Omit the option
 when the selection should contain only records emitted by this extraction.
 
 ### Parallel checking
@@ -156,10 +156,25 @@ check-code                                                    \
 
 ### Incremental extraction
 
-Keep the same build directory to update examples from changed documents.
-The following examples use a source directory called `chapters`. With
-`--changed-files`, put the source directory before the option and list the
-changed paths inside that directory.
+The repository's `make -C frontend test_content` target compares chapter
+contents on each run. To do the same with the installed commands, use the
+same build directory for both steps and on subsequent runs.
+
+```sh
+extract-code --by-content --check-unchanged \
+  --extracted_projects test_output/extracted_projects.json chapters
+check-code --reuse-chapters --extracted_projects test_output/extracted_projects.json
+```
+
+The first run extracts the chapters and checks their examples. Later runs
+skip parsing unchanged chapters when their extraction inputs and files still
+match. Checking validates the saved results against the current tools, options
+and example inputs. It reports saved failures using the same diagnostics and
+exit status as a fresh check. An interrupted run resumes from the completed
+examples.
+
+If you also want to explicitly refresh particular documents, put the source
+directory before `--changed-files` and list the changed paths inside it.
 
 ```sh
 extract-code --extracted_projects test_output/extracted_projects.json \
@@ -176,7 +191,7 @@ extract-code --extracted_projects test_output/extracted_projects.json \
 check-code --extracted_projects test_output/extracted_projects.json
 ```
 
-Use one of these two options per extraction. Both can also refresh
+Use one selection mode per extraction. Each can also refresh
 documents whose saved output is missing or unusable. Checking the
 selection skips unchanged examples that extraction left in place by default.
 Pass `--check-unchanged` to extraction to include their records for checking.

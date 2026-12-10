@@ -264,10 +264,13 @@ flowchart LR
     class select code
 ```
 
-The `extract-code` command provides two incremental modes. Both use
+The `extract-code` command uses
 [incremental.select()](src/rst_code_example_pipeline/incremental.py) to
-decide which documents need that work:
+choose documents in three modes.
 
+- `--by-content` compares the bytes of each scoped document with its saved
+  digest and checks the retained extraction inputs and files. The ordinary
+  Make targets and `compile_blocks.py --keep_files` use this mode.
 - `--changed-files PATH ...` takes changed file paths supplied by the caller.
   These paths request a refresh even when their contents are unchanged.
 - `--since-commit REV` obtains change hints by comparing a Git commit with
@@ -277,7 +280,7 @@ decide which documents need that work:
 The positional files and directories tell the command where to look for
 new and changed documents and for earlier documents that have disappeared.
 An explicitly named file can have any suffix. Under a directory, the
-command looks for `.rst` files, ignoring case. Both modes also consult the
+command looks for `.rst` files, ignoring case. All three modes consult the
 inventory for earlier paths in scope.
 
 For example, suppose `chapters/` previously contained three extracted
@@ -298,7 +301,7 @@ each of those documents.
 
 Put the files or directories to search, such as `chapters`, before
 `--changed-files`, which consumes the following paths. Use one incremental
-mode at a time. Both modes are incompatible with `--code-block-at`.
+mode at a time. These modes are incompatible with `--code-block-at`.
 
 [Selection](src/rst_code_example_pipeline/incremental.py) holds sorted
 absolute `changed` paths for extraction, sorted `removed` paths for
@@ -307,7 +310,10 @@ named by `--changed-files` or supplied as Git changes. It checks the other
 candidates against their saved records and skips compatible entries.
 Git discovery includes tracked and nonignored untracked paths. Explicit
 changed-files mode discovers files directly in scope. A missing candidate
-is selected for cleanup even when there is no inventory entry.
+is selected for cleanup even when there is no inventory entry. In
+`--by-content` mode, explicitly naming a missing file reports an extraction
+error and still processes its siblings. A file that disappeared from a
+directory scope is selected for cleanup.
 `--force-extraction` selects every present candidate.
 
 For example, suppose `chapters/chapter_notes.rst` existed in `HEAD` but
@@ -3686,7 +3692,9 @@ and does not read source contents. It checks that:
   contents.
 
 Both passing and failing overall outcomes can be reused. A compatible
-saved failure therefore still causes a checking command to fail. A result
+saved failure reports the original messages and still causes the command to
+fail. The result must contain its ordered `diagnostics` list, which can be
+empty. Older records without that field receive a fresh check. A result
 without an input fingerprint can be loaded, but cannot pass this reuse
 check. The checking commands' `--force` option bypasses reuse while
 continuing to honor no-check declarations.
@@ -3695,6 +3703,28 @@ When a block carries [saved accumulation failures](
 #continuing-after-a-block-fails), checking runs the requested checks
 afresh each time. This produces current tool diagnostics for the
 available files alongside the errors reported by extraction.
+
+#### Reusing a complete chapter
+
+Checking and extraction have separate completion records. Extraction marks
+a document complete after processing all its blocks. With `--reuse-chapters`,
+checking records completion in the catalog's `checked_sources` table once
+every active example that requires checking has a reusable result. A chapter
+with eleven passes and one failure can be complete.
+
+On the next run, checking compares the selected chapter and its results with
+that record. It validates metadata, extracted files, required logs, checking
+options and external compiler inputs. It measures the necessary tool versions
+once per toolchain selection across chapters. C examples still use the
+preprocessor to detect changes to the headers GCC would select. When the
+inputs match, checking reports saved outcomes in the usual project and block
+order and starts no workers for that chapter.
+
+A missing or incompatible result sends the affected example through individual
+checking. Examples already completed before an interruption remain eligible
+for reuse. The catalog verifies the extraction generation and the saved
+results again when it records completion. A partial selection cannot mark the
+whole chapter complete.
 
 ### Running the requested checks
 
@@ -4100,6 +4130,7 @@ a compiler run:
     "timestamp": 1700000000.0,
     "status_ok": true,
     "fingerprint": "<checking input digest>",
+    "diagnostics": [],
     "completed_checks": ["BUILD", "BUTTONS", "RUN", "SYNTAX"],
     "checks": {
         "SYNTAX": {
@@ -4168,6 +4199,14 @@ fingerprint. Its `checks` dictionary maps phase names to `CodeCheck` objects.
 Its `completed_checks` list repeats the sorted phase names, so reuse can
 detect a phase entry removed from a saved result. This list is not a list
 of every phase an example could request.
+
+The result's `diagnostics` list records checker messages, the tool output
+shown alongside errors, and compiler locations in display order. Locations
+store a line offset from the block and the reported column. Replaying a
+result after a prose edit therefore uses the block's current ReST line.
+The checker records messages for `--all-diagnostics` even when the flag is
+off, so each invocation controls what it displays. Build, run and proof
+logs remain in the example directory.
 
 The pipeline uses [CheckSession](#keeping-a-record-of-checking-outcomes) to load
 and save these objects through the catalog. Overall and phase timestamps use
