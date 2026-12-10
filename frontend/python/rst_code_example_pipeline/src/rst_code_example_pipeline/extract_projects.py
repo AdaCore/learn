@@ -1256,6 +1256,9 @@ if __name__ == "__main__":  # pragma: no cover
     parser.add_argument('--force-extraction', action='store_true',
                         help='Split sources again; incremental modes refresh every present source discovered in scope')
 
+    parser.add_argument('--check-unchanged', action='store_true',
+                        help='Include retained records from unchanged in-scope documents in the checking selection')
+
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--changed-files', nargs='+', metavar='PATH',
                       help='Changed paths inside scope; place source scope before this option')
@@ -1264,6 +1267,8 @@ if __name__ == "__main__":  # pragma: no cover
 
     args = parser.parse_args()
     incremental_mode = args.changed_files is not None or args.since_commit is not None
+    if args.check_unchanged and (not incremental_mode or args.extracted_projects is None):
+        parser.error('--check-unchanged requires an incremental mode and --extracted_projects')
     if incremental_mode and args.code_block_at:
         parser.error('incremental extraction cannot be combined with --code-block-at')
 
@@ -1293,6 +1298,7 @@ if __name__ == "__main__":  # pragma: no cover
 
     build_dir = os.path.abspath(build_dir)
     removed_sources: list[str] = []
+    retained_records: dict[str, list[str]] = {}
     if incremental_mode:
         try:
             selection = incremental.select(
@@ -1303,6 +1309,8 @@ if __name__ == "__main__":  # pragma: no cover
             exit(1)
         args.rst_files = selection.changed
         removed_sources = selection.removed
+        if args.check_unchanged:
+            retained_records = selection.retained_records
         for source, reason in selection.reasons.items():
             print("Incremental extraction: " + source + ": " + reason)
 
@@ -1313,8 +1321,11 @@ if __name__ == "__main__":  # pragma: no cover
 
     if extracted_projects is not None:
         try:
-            ProjectsList(records={}, sources={} if incremental_mode else None).to_json_file(
-                extracted_projects)
+            initial = ProjectsList(records={}, sources={} if incremental_mode else None)
+            if retained_records:
+                initial.records = retained_records
+                initial.refresh_inventory(build_dir)
+            initial.to_json_file(extracted_projects)
         except (OSError, ValueError, TypeError) as error:
             fmt_utils.error(extracted_projects, str(error))
             test_error = True
