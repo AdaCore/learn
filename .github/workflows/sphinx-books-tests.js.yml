@@ -11,6 +11,10 @@ jobs:
 
     runs-on: ubuntu-26.04
 
+    permissions:
+      contents: read
+      actions: read
+
     strategy:
       matrix:
         python-version: ['3.14']
@@ -74,6 +78,31 @@ jobs:
       run: make test_pdf_example_references
     - name: Run Webpack production
       run: make cleanall webpack-production
+    # Only pushes to main start without saved example results. Pull requests
+    # targeting main reuse results just like other branch builds.
+    - name: Select saved code-example results
+      id: example-results
+      env:
+        GH_TOKEN: ${{ github.token }}
+        LEARN_HEAD_REPOSITORY_ID: ${{ github.event.pull_request.head.repo.id || github.repository_id }}
+        LEARN_HEAD_BRANCH: ${{ github.head_ref || github.ref_name }}
+      run: python3 ../.github/scripts/ebook_code_check_artifacts.py select
+    - name: Download saved code-example results
+      id: download-example-results
+      if: steps.example-results.outputs.artifact_id != ''
+      # An expired or unavailable artifact is a cold build, not a test failure.
+      continue-on-error: true
+      uses: actions/download-artifact@v8
+      with:
+        artifact-ids: ${{ steps.example-results.outputs.artifact_id }}
+        run-id: ${{ steps.example-results.outputs.run_id }}
+        github-token: ${{ github.token }}
+        path: ${{ runner.temp }}/learn-example-results
+    - name: Restore saved code-example results
+      if: steps.download-example-results.outcome == 'success'
+      run: >-
+        python3 ../.github/scripts/ebook_code_check_artifacts.py restore
+        --archive "$RUNNER_TEMP/learn-example-results/example-results.tar"
     - name: Run SPHINX content tests
       run: make -k HIDDEN_BOOKS="" HIDDEN_CONTENTS="" test_all_content
     - name: Build PDF books including build/runtime output
@@ -98,3 +127,15 @@ jobs:
         if-no-files-found: error
         retention-days: 1
         compression-level: 9
+    - name: Package code-example results for subsequent builds
+      run: >-
+        python3 ../.github/scripts/ebook_code_check_artifacts.py pack
+        --archive "$RUNNER_TEMP/example-results.tar"
+    - name: Archive code-example results
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ steps.example-results.outputs.artifact_name }}
+        path: ${{ runner.temp }}/example-results.tar
+        if-no-files-found: error
+        retention-days: 7
+        compression-level: 6

@@ -9,7 +9,7 @@ on:
 jobs:
   publish:
     runs-on: ubuntu-26.04
-    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' }}
 
     steps:
     - name: Look up Sphinx Content Tests run ID
