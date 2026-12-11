@@ -10,7 +10,10 @@ three points.
 - [Source extraction](#reusing-source-extraction) can reuse the files split
   from one block when its splitting inputs match a valid cache entry.
 - [Checking](#reusing-a-saved-result) can reuse a saved outcome when it
-  still applies to the current files, settings, and tools.
+  still applies to the current files, settings, and tools. If the selection
+  covers every active example in a [complete chapter](#reusing-a-complete-chapter)
+  and each example that needs checking has a reusable result, the checker
+  can report the outcomes without starting a worker.
 
 ## Pipeline overview
 
@@ -2866,6 +2869,7 @@ document's bytes changed. The other fields answer more specific questions.
 | [`key` inside `extraction`](#calculating-the-cache-key) | Find the splitting cache entry for this block's own source contents. |
 | Inventory record's `fingerprint` | Decide whether the catalog can keep a result associated with the same example path after extraction. |
 | [Checking result's `fingerprint`](#identifying-the-inputs-to-a-check) | Compare the files, settings, and tools for the current check against those of a saved result. Reuse also requires the recorded phases and logs. |
+| [Chapter `evidence` and `inputs`](#reusing-a-complete-chapter) | Determine whether the same set of saved results still applies to the current checking inputs for a whole chapter. |
 
 For the first client in `message_versions.rst`, editing the earlier
 package declaration changes the complete example's files and directory.
@@ -3099,8 +3103,10 @@ flowchart LR
     class checking code
 ```
 
-The following diagram shows the checking workflow for a selected record.
-After preparing its tools, checking opens a `CheckSession`. If a catalog
+With [chapter reuse](#reusing-a-complete-chapter), `check-code` can report
+saved results directly. The following diagram follows an example that
+still needs an individual check. After preparing the tool environment
+for that example, the checker opens a `CheckSession`. If a catalog
 exists, the session remembers the current record's source document,
 generation, metadata digest, and extraction fingerprint. When checking
 reuses a saved result, the session verifies that the catalog record, the
@@ -3334,9 +3340,15 @@ links, and keeps each resulting path once. It sorts work by project name and
 then resolved metadata path. The count reported for a project in verbose output
 describes that project's resulting work list.
 
+If you enable [chapter reuse](#reusing-a-complete-chapter), some of those
+examples may already have results the main `check-code` process can
+report. It schedules only the examples that still need checking. If it
+can reuse every result, it reports them in their usual order without
+opening a process pool, even when `jobs` exceeds one.
+
 With `jobs=1`, the function calls its local [check_block()
 helper](src/rst_code_example_pipeline/check_projects.py) in the same process
-using the current module options. Larger counts use [ProcessPoolExecutor](
+for each outstanding check. Larger counts use [ProcessPoolExecutor](
 https://docs.python.org/3/library/concurrent.futures.html#concurrent.futures.ProcessPoolExecutor)
 with Python's [spawn start method](
 https://docs.python.org/3/library/multiprocessing.html#contexts-and-start-methods).
@@ -3765,25 +3777,108 @@ available files alongside the errors reported by extraction.
 
 #### Reusing a complete chapter
 
-Checking and extraction have separate completion records. Extraction marks
-a document complete after processing all its blocks. With `--reuse-chapters`,
-checking records completion in the catalog's `checked_sources` table once
-every active example that requires checking has a reusable result. A chapter
-with eleven passes and one failure can be complete.
+If the first build stops just after extracting the
+[`Hello` example](#the-hello-example), the inventory can already show
+that the extractor found every block in `first_steps.rst`. The checker
+still has to build and run the program.
+It keeps a separate record when it finishes checking the whole chapter,
+so a later run can tell how far the build got. A failed example still
+counts as checked. If eleven examples passed and the twelfth failed,
+the next run can reuse all twelve results and report the error from the
+twelfth example.
 
-On the next run, checking compares the selected chapter and its results with
-that record. It validates metadata, extracted files, required logs, checking
-options and external compiler inputs. It measures the necessary tool versions
-once per toolchain selection across chapters. C examples still use the
-preprocessor to detect changes to the headers GCC would select. When the
-inputs match, checking reports saved outcomes in the usual project and block
-order and starts no workers for that chapter.
+To see how this works for `Hello`, start in the directory containing
+`first_steps.rst`, with an empty `test_output` directory. The first
+command tells the extractor to include the example in its selection even
+on a later run when it can skip parsing the chapter. The second command
+reads that selection and checks the example.
 
-A missing or incompatible result sends the affected example through individual
-checking. Examples already completed before an interruption remain eligible
-for reuse. The catalog verifies the extraction generation and the saved
-results again when it records completion. A partial selection cannot mark the
-whole chapter complete.
+```sh
+extract-code --build-dir test_output --by-content --check-unchanged \
+  --extracted_projects test_output/selected.json first_steps.rst
+check-code --build-dir test_output --reuse-chapters \
+  --extracted_projects test_output/selected.json
+```
+
+On the first run the extractor parses the chapter and the checker builds
+and runs `Hello`. Open `run.log` in the example's directory and you will
+find the greeting `Hello`. Now keep `test_output` and run the same two
+commands again. With the files, tools, and settings unchanged, the
+extractor skips parsing and the checker can report the saved outcome
+without starting a worker.
+A successful `check-code` exits silently with status zero by default.
+With `--verbose`, it tells you that the block was already checked.
+
+For the third run, add the sentence “The program below prints a greeting.”
+and a blank line immediately above the `Hello` directive. The extractor
+has to read the chapter again to find the block at its new line. The
+program itself still says exactly what it did on the first run. You can
+see how the checker handled that edit by comparing the three saved
+values below. The table shows the first eight characters of each value.
+
+| Run | Document's `source_hash` | `checked_sources.evidence` | `checked_sources.inputs` |
+| --- | --- | --- | --- |
+| First build | `675b2d78` | `e9bc65f7` | `928ea757` |
+| Same commands, no edit | `675b2d78` | `e9bc65f7` | `928ea757` |
+| Two lines added above the block | `d18c91b2` | `7bba5047` | `928ea757` |
+
+Compare the first two rows. On the second run, the extractor found the
+same [`source_hash`](#information-recorded-for-each-document) and could
+skip parsing once it had verified the saved output. The checker, in
+turn, compared that chapter's current `evidence` and `inputs` with the
+two values it had saved when it finished checking `first_steps.rst`.
+Both matched, so it could report the saved result for `Hello`.
+
+Now follow `Hello` into the third row. Adding prose changed the bytes of
+`first_steps.rst`, so its `source_hash` changed from `675b2d78` to
+`d18c91b2`. The edit also moved the directive from line 4 to line 6.
+The extractor saved that new location in the example's metadata, which
+helps explain why the catalog's `evidence` changed from `e9bc65f7` to
+`7bba5047`.
+
+The `evidence` value identifies the extraction generation and the results
+the checker examined for that generation. For each active example, in
+record path order, it covers the path, the metadata digest, the saved
+result, and whether the inventory summary agrees with that result.
+Before marking the chapter complete, the
+[catalog](src/rst_code_example_pipeline/catalog.py) verifies that it
+still holds that same evidence.
+
+In the last column, `inputs` stayed at `928ea757`. Moving the directive
+left `hello.adb` just as it was and changed nothing about how to check it.
+For the chapter as a whole, `inputs` covers the checker
+revision and Ada column limit. For each example that needs checking, it
+also covers the record path, extracted file hashes, relevant tools, and
+external compiler inputs. Tightening the column limit could therefore
+require a fresh check even if we left the chapter itself untouched.
+
+On the third run, the changed `evidence` meant the checker had to look
+at `Hello` individually. The main `check-code` process compared the
+current fingerprint for `Hello` with the one in the example's saved
+result. They matched, so the checker kept the result and its original
+timestamp.
+There was no need to build or run `Hello` again. Had the example failed,
+the checker could have reported its
+[saved diagnostics](#returning-results-and-diagnostics) at the new location.
+
+[ChapterChecks](src/rst_code_example_pipeline/chapter_checks.py) can do
+this comparison for a fully extracted chapter when the selection includes
+every active example. A block declared to skip checking needs no saved
+result. Even a chapter with no examples can be marked complete. For each
+example that needs checking, the checker verifies the metadata under the
+example lock and looks for the saved diagnostics, valid timestamps, and
+any logs the result names. Chapters that use the same tools share the
+version queries. For C examples the checker still runs the preprocessor
+to find out whether the headers GCC would use have changed.
+
+Suppose just one example's `run.log` is missing. The checker can rerun
+that example and report the other saved results in their usual order. It
+can also pick up individual results from a chapter interrupted partway
+through checking. A partial selection or a chapter with
+[accumulation failures](#continuing-after-a-block-fails) goes through
+individual checking. If the catalog result is malformed or the selected
+metadata changes during checking, the checker reports an error. To
+request fresh checks, pass `--force` to `check-code`.
 
 ### Running the requested checks
 
@@ -4406,14 +4501,17 @@ Now follow the branch under `projects/Greeting_Demo/`. The
 checked. After checking, you can find its result in `block_checks.json`
 and its logs beside that file, as shown under [saved results](#saved-results).
 
-Extraction and checking reach this database through different objects.
+The three callers in the diagram below use the same database at
+different points in the life of an example. During extraction,
 [analyze_file()](src/rst_code_example_pipeline/extract_projects.py) uses
-[Inventory](src/rst_code_example_pipeline/inventory.py) to update document
-entries after extracting their examples.
-[check_block()](src/rst_code_example_pipeline/check_code_block.py) runs the
-requested checks and uses [CheckSession](#keeping-a-record-of-checking-outcomes)
-to load and save results. The following diagram shows how both objects use
-Catalog to access the database and write JSON exports:
+[Inventory](src/rst_code_example_pipeline/inventory.py) to update the
+chapter's entry. During an individual check,
+[check_block()](src/rst_code_example_pipeline/check_code_block.py) uses
+[CheckSession](#keeping-a-record-of-checking-outcomes) to load and save
+the example's result. When the selection covers a whole chapter,
+[ChapterChecks](#reusing-a-complete-chapter) can use those results to
+determine whether every example that requires checking has a reusable
+outcome.
 
 ```mermaid
 flowchart TB
@@ -4421,12 +4519,13 @@ flowchart TB
     checking("check_block()") --> session("CheckSession")
     inventory -->|source entries| catalog("Catalog")
     session -->|checking results| catalog
+    chapters("ChapterChecks") -->|chapter results and completion| catalog
     catalog --> database[("catalog.sqlite3")]
     catalog --> exports["inventory.json and block_checks.json"]
     classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a
     classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a
     classDef database fill:#ecfdf5,stroke:#047857,color:#0f172a
-    class extraction,inventory,checking,session,catalog code
+    class extraction,inventory,checking,session,chapters,catalog code
     class database database
     class exports data
 ```
@@ -4446,6 +4545,14 @@ do not override the database: editing an export does not update the catalog.
 Before a catalog exists, Inventory can read the saved inventory JSON, as
 described under [initializing the catalog from saved
 files](#initializing-the-catalog-from-saved-files).
+
+When we [added prose above `Hello`](#reusing-a-complete-chapter), we
+compared the chapter's `evidence` and `inputs` across three runs. The
+catalog keeps those two values in its `checked_sources` table. It
+creates the table the first time it updates a chapter's
+completion record. Even before a chapter has such a record, the checker
+can reuse the individual results it has already saved. Each example's
+`block_checks.json` shows its own result.
 
 Keeping related information in one database lets the catalog save source entries
 and associated result changes together. It also checks whether the state loaded
