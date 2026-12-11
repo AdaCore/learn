@@ -225,6 +225,36 @@ def test_proof_backend_changes_while_driver_version_stays_fixed(inputs):
     backend.unlink()
     assert cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions) is None
 
+
+@pytest.mark.parametrize("damage", ["missing-config", "directory-cycle", "named-pipe", "empty-boot-id"])
+def test_unidentifiable_proof_installation_disables_only_proof_reuse(inputs, monkeypatch, damage):
+    block, versions = inputs
+    syntax_block = _block(buttons=[])
+    syntax_before = cache.input_fingerprint(syntax_block, DEFAULT_COLUMN_LIMIT, versions)
+    assert syntax_before is not None
+    assert cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions) is not None
+
+    spark = Path.cwd() / "share/spark"
+    if damage == "missing-config":
+        (spark / "config/gnatprove.conf").unlink()
+    elif damage == "directory-cycle":
+        (spark / "loop").symlink_to(spark, target_is_directory=True)
+    elif damage == "named-pipe":
+        os.mkfifo(spark / "pipe")
+    else:
+        read_text = Path.read_text
+
+        def empty_boot_id(path, *args, **kwargs):
+            if path == Path("/proc/sys/kernel/random/boot_id"):
+                return "\n"
+            return read_text(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", empty_boot_id)
+
+    assert cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions) is None
+    assert cache.input_fingerprint(syntax_block, DEFAULT_COLUMN_LIMIT, versions) == syntax_before
+
+
 @pytest.mark.parametrize("tool", TOOL_NAMES)
 def test_each_relevant_tool_version_changes_identity(inputs, tool):
     block, versions = inputs
@@ -325,6 +355,7 @@ def test_unserializable_declaration_disables_reuse(inputs):
     "dependency",
     [
         "cache.py",
+        "compiler_inputs.py",
         "check_code_block.py",
         "chapter_checks.py",
         "checks.py",
