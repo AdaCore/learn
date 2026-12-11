@@ -21,13 +21,16 @@ class CodeCheck(object):
     outcome.
     """
 
+    version_report: str | None = None
+
     def __init__(self,
                  timestamp: float | None = None,
                  version: str | None = None,
                  status_ok: bool | None = None,
                  logfile: str | None = None,
                  cmdline: str | None = None,
-                 returncode: int | None = None) -> None:
+                 returncode: int | None = None,
+                 version_report: str | None = None) -> None:
         """Create a phase result from supplied fields, without validating reuse.
 
         Args:
@@ -37,6 +40,8 @@ class CodeCheck(object):
                 None uses the current time.
             version (str, optional): Version of the tool that ran this phase,
                 or None when no version is recorded.
+            version_report (str, optional): GNATprove's full version output,
+                including any bundled prover versions it reports.
             status_ok (bool, optional): True if the phase met expectations,
                 False if it failed, or None if its outcome is unknown.
             logfile (str, optional): Diagnostic-output path, or None when no
@@ -50,6 +55,8 @@ class CodeCheck(object):
         """
 
         self.version: str | None = version
+        if version_report is not None:
+            self.version_report = version_report
         self.status_ok: bool | None = status_ok
         self.logfile: str | None = logfile
         self.cmdline: str | None = cmdline

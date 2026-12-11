@@ -3610,9 +3610,13 @@ with a nonzero first digit, a period, and at least one following digit,
 such as `12.1`. A major version of 12 selects the GNATprove 12 flags.
 If the line contains no matching version number, the helper selects those
 flags only when the configured or requested release label starts with
-`12`. A bare `12` or `0.0w` does not match the pattern. The proof phase
-records the first version line. The proof fingerprint also includes the
-remaining lines, which can identify changes to bundled provers.
+`12`. A bare `12` or `0.0w` does not match the pattern. The checker saves
+the first line of `gnatprove --version` in `PROVE.version`. When it runs
+a fresh proof and has version output, it also saves the full report in
+`PROVE.version_report`. The report lists the provers that GNATprove found
+and their reported versions. An individual proof may use only some of them.
+The proof fingerprint also includes the remaining lines of the version
+output, which can identify changes to bundled provers.
 
 ### Identifying the inputs to a check
 

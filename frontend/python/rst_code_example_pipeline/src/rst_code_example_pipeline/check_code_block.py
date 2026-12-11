@@ -712,7 +712,9 @@ def _check_block(block: blocks.CodeBlock,
             with open("prove.log", u"w") as logfile:
                 logfile.write(out)
 
+            version_report = banners[2] if gnat_prove_version not in ("", "<unknown>") else None
             code_check = checks.CodeCheck(version=gnat_prove_version,
+                                          version_report=version_report,
                                           status_ok=(not check_error),
                                           logfile="prove.log",
                                           cmdline=str(proof_command))
