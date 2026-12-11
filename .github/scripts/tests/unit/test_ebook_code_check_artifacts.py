@@ -4,6 +4,7 @@ Run from the repository root with
 ``python3 -m unittest discover -s .github/scripts/tests/unit``.
 """
 
+from http.client import IncompleteRead
 import contextlib
 import importlib.util
 import io
@@ -51,6 +52,8 @@ class ResultTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.env = {
+            "GITHUB_API_URL": "https://api.example.invalid",
+            "GH_TOKEN": "test-token",
             "GITHUB_REPOSITORY": "owner/learn",
             "GITHUB_REPOSITORY_ID": "11",
             "GITHUB_RUN_ID": "9999",
@@ -79,7 +82,7 @@ class ResultTests(unittest.TestCase):
                 commits = urlsplit(path).path.rsplit("/", 1)[-1]
                 self.assertIn(commits, comparisons or {})
                 status = comparisons[commits]
-                if isinstance(status, OSError):
+                if isinstance(status, Exception):
                     raise status
                 return {"status": status}
             run_id = int(path.rsplit("/", 1)[-1])
@@ -103,6 +106,11 @@ class ResultTests(unittest.TestCase):
         with mock.patch.object(results, "artifact_name", return_value="compatible"), \
                 contextlib.redirect_stdout(io.StringIO()):
             results.select(self.root)
+
+    def api_responses(self, *payloads):
+        return mock.patch.object(results, "urlopen", side_effect=[
+            io.BytesIO(json.dumps(payload).encode()) for payload in payloads
+        ])
 
     def test_own_branch_precedes_newer_main_and_other_branches(self):
         own = artifact(1, created="2026-11-01")
@@ -175,7 +183,7 @@ class ResultTests(unittest.TestCase):
         self.stacked_pr()
         main = artifact(2, "main")
         with self.fake_api([[artifact(1, "parent"), main]], {1001: {"head_sha": "gone"}},
-                           {"gone...pr-head": OSError("commit unavailable")}):
+                           {"gone...pr-head": IncompleteRead(b"short", 4)}):
             self.select()
         self.assertEqual(self.output()["artifact_id"], "2")
 
@@ -227,9 +235,35 @@ class ResultTests(unittest.TestCase):
             self.select()
         self.assertEqual(self.output(), {"artifact_name": "compatible"})
 
+    def test_unusable_list_or_run_metadata_falls_back_to_full_check(self):
+        for responses in ([None], [{"artifacts": None}], [{"artifacts": [None]}],
+                          [{"artifacts": [artifact(1)]}, None]):
+            with self.subTest(responses=responses), self.api_responses(*responses):
+                self.select()
+                self.assertEqual(self.output(), {"artifact_name": "compatible"})
+
+    def test_malformed_entries_do_not_hide_an_eligible_artifact(self):
+        entries = [None, dict(artifact(2), id=None), artifact(3, created=None),
+                   dict(artifact(4), workflow_run="invalid"), artifact(5, branch=[]),
+                   artifact(6)]
+        with self.fake_api([entries]):
+            self.select()
+        self.assertEqual(self.output(), {"artifact_name": "compatible",
+                                         "artifact_id": "6", "run_id": "1006"})
+
+    def test_null_parent_comparison_still_allows_main(self):
+        self.stacked_pr()
+        page = {"artifacts": [artifact(1, "parent"), artifact(2, "main")]}
+        push = {"event": "push", "status": "completed", "conclusion": "success",
+                "path": results.WORKFLOW, "head_sha": "parent-sha"}
+        with self.api_responses(page, push, None, push):
+            self.select()
+        self.assertEqual(self.output(), {"artifact_name": "compatible",
+                                         "artifact_id": "2", "run_id": "1002"})
+
     def test_api_and_malformed_response_errors_fall_back_to_full_check(self):
         for error in (OSError("unavailable"), ValueError("invalid JSON"),
-                      KeyError("artifacts")):
+                      KeyError("artifacts"), IncompleteRead(b"short", 4)):
             with self.subTest(error=type(error).__name__):
                 with mock.patch.object(results, "api", side_effect=error):
                     self.select()
