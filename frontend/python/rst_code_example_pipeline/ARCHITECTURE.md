@@ -1625,13 +1625,22 @@ to check that the saved example matches the one it has just prepared. To
 detect duplicates within the document, extraction compares the complete
 examples produced by the blocks in that document.
 
-Two documents in the same build directory also cannot claim the same
-example directory. For example, if
-[another ReST file](#tracking-sources-across-extractions) declares the same
-program with the same settings and project, the second extraction reports a
-duplicate and preserves the first document's files. If extraction cannot
-read the first document's saved files to compare them, it reports the
-read error and preserves the directory.
+Now suppose a second chapter contains the same `Hello` block and full
+extraction reaches that chapter first. The
+[catalog](#tracking-sources-across-extractions) still lists `first_steps.rst`
+as the source of the example directory. When both chapters are part of
+the extraction, the extractor can distinguish a copy from a move by
+examining what `first_steps.rst` produces now.
+
+If `Hello` still appears in both chapters with the same project and
+settings, the extractor reports a duplicate and preserves the original
+files. If it cannot read the saved files to compare them, it reports the
+read error and leaves the directory in place. If the author moved the
+block, the catalog lets the extractor verify that the directory belonged
+to `first_steps.rst`. It can then release the old record and save `Hello`
+under the new chapter. The old chapter's entry stays incomplete until the
+extractor finishes reading it. A targeted extraction or a refresh of just
+the new chapter leaves the original record in place.
 
 While one extractor chooses output directories and saves the catalog,
 another extractor using the same build directory must wait for the
@@ -2311,6 +2320,15 @@ The inventory keeps a record of which document produced each example
 directory. This also lets cleanup find earlier output when a project has
 been renamed or removed, or when the document no longer contains any
 supported code blocks.
+
+After the last `Hello` example is removed, a copy of `hello.adb` may
+still be in `projects/Hello/latest/`. Before removing that directory,
+cleanup compares its filenames and contents with the sources saved for
+the removed example.
+If they match, it can remove that directory too. An edited `hello.adb`,
+a symlink, or an extra directory such as `notes/` is reason to preserve
+it. Cleanup also leaves `latest/` in place if another example still uses
+the project or if the project contains an entry it cannot identify.
 
 #### Targeted extraction
 
@@ -4600,14 +4618,15 @@ extractor are captured as current records. A protected example that was already
 current can stay current if the document and its saved metadata are unchanged.
 For that retention check, the inventory compares the metadata bytes without
 rereading the example's source files. Other protected earlier paths remain only
-as `retained_records`, with the source, project, both accumulated digests, and
-diagnostic line bounds needed to describe that earlier output. Line bounds are
-retained for diagnostics, not removal decisions. These rows contain no text,
-individual file digests, splitting provenance, or checking summary and are
-omitted from generated selections. Those example directories remain on disk.
-Checking omits the examples because the catalog lists them only in
-`retained_records`. The new selection lists only the selected examples written
-in this run.
+as `retained_records`, with the source, project, both accumulated digests,
+and line bounds for the earlier diagnostic location. The catalog keeps
+these rows so it can still clean up the old files. For example, a row
+can carry the verified filename-to-digest pairs in `effective_sources`
+that [cleanup uses for `latest/`](#full-extraction). It omits the block
+text, splitting provenance, and checking summary. The example directory
+is still on disk, but the checker passes it over because the catalog
+lists it only in `retained_records`. The selection for this run lists
+just the selected examples the extractor wrote.
 
 For API callers, `replace_source(partial=True)` without a complete
 `current_references` set preserves earlier paths without pruning them. The
