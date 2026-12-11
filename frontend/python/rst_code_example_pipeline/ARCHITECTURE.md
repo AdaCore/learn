@@ -268,9 +268,12 @@ The `extract-code` command uses
 [incremental.select()](src/rst_code_example_pipeline/incremental.py) to
 choose documents in three modes.
 
-- `--by-content` compares the bytes of each scoped document with its saved
-  digest and checks the retained extraction inputs and files. The ordinary
-  Make targets and `compile_blocks.py --keep_files` use this mode.
+- `--by-content` compares each document's
+  [source hash](#information-recorded-for-each-document) with the saved
+  value. When the two match, the extractor also checks that the saved
+  files and splitting inputs still allow reuse. The course example Make
+  targets use this mode through `compile_blocks.py --keep_files`. It
+  works outside Git as well.
 - `--changed-files PATH ...` takes changed file paths supplied by the caller.
   These paths request a refresh even when their contents are unchanged.
 - `--since-commit REV` obtains change hints by comparing a Git commit with
@@ -292,28 +295,37 @@ extract-code --build-dir test_output chapters \
   --changed-files chapters/first_steps.rst
 ```
 
-The positional directory brings all three paths into scope. The command
-puts `first_steps.rst` and `simple_decl.rst` into `changed` and puts
-`chapter_notes.rst` into `removed`. Extraction processes all code blocks
-in each document in `changed`. A successful run can therefore save a
-[complete inventory entry](#information-recorded-for-each-document) for
-each of those documents.
+Only `first_steps.rst` appears after `--changed-files`, but the positional
+argument `chapters` brings all three chapters into scope. The extractor
+refreshes `first_steps.rst` because you named it and `simple_decl.rst`
+because one of its extracted files is missing. It can also clean up the
+output that belonged to the deleted `chapter_notes.rst`.
 
-Put the files or directories to search, such as `chapters`, before
-`--changed-files`, which consumes the following paths. Use one incremental
+The [Selection](src/rst_code_example_pipeline/incremental.py) object keeps
+a record of those decisions. Its `changed` list contains the absolute paths
+of the first two chapters, and `removed` contains the path of the third.
+Both lists are sorted, and each path has a reason. The extractor reads
+each document in `changed` from the beginning. After a successful run it
+can save a [complete inventory entry](#information-recorded-for-each-document)
+for that document.
+
+Once extraction has restored the missing file, the next run can skip
+parsing `simple_decl.rst` if the chapter is unchanged and its saved output
+passes validation. The `retained_records` mapping then
+lists the paths of its existing example records under `simple_decl.rst`.
+Even a chapter with no examples has an entry, with an empty list. If the
+parser issued warnings for the chapter, `Selection.warnings` keeps those
+messages so the extractor can show them again.
+
+Put the search directory before `--changed-files`, as in the command
+above. The option takes the paths that follow it. Use one incremental
 mode at a time. These modes are incompatible with `--code-block-at`.
 
-[Selection](src/rst_code_example_pipeline/incremental.py) holds sorted
-absolute `changed` paths for extraction, sorted `removed` paths for
-cleanup, and a reason for each path. The command refreshes present files
-named by `--changed-files` or supplied as Git changes. It checks the other
-candidates against their saved records and skips compatible entries.
 Git discovery includes tracked and nonignored untracked paths. Explicit
 changed-files mode discovers files directly in scope. A missing candidate
-is selected for cleanup even when there is no inventory entry. In
-`--by-content` mode, explicitly naming a missing file reports an extraction
-error and still processes its siblings. A file that disappeared from a
-directory scope is selected for cleanup.
+normally goes into `removed`. One exception is an explicitly named file in
+`--by-content` mode. Extraction reports the missing input as an error
+and still processes its siblings.
 `--force-extraction` selects every present candidate.
 
 For example, suppose `chapters/chapter_notes.rst` existed in `HEAD` but
@@ -343,14 +355,17 @@ method protects existing output. Extraction then processes each selected
 document from the beginning so earlier blocks can supply files to later
 blocks in the same project.
 
-When all documents are unchanged and their saved output passes validation,
-`extract-code` ordinarily writes an empty `records` mapping to the selection file
-named by `--extracted_projects`. `check-code` with that file checks zero
-examples. With `--check-unchanged`, extraction includes the current records
-from retained documents in scope, so checking can validate their inputs.
-When `--extracted_projects` is omitted from the checking command,
-it can select all current examples, including those from unchanged
-documents. See
+If the extractor skips every chapter, the selection file it writes with
+`--extracted_projects` ordinarily has an empty `records` mapping. A
+checker reading that file has zero
+examples to check. To check the retained examples too, add
+`--check-unchanged` to the incremental extraction command that writes the
+selection. The extractor then includes their record paths, and the checker
+can decide whether the files, tools, and settings still match the saved
+results. Either way, the extractor displays any saved parser warnings.
+
+Without a selection file, `check-code` can consider all current examples
+in the build directory, including those from unchanged documents. See
 [Selecting records for checking](#selecting-records-for-checking).
 
 ### Code-block declarations
@@ -2730,7 +2745,7 @@ example, its block metadata, and its file digests fit together. It uses the
     "schema": 1,
     "sources": {
         "/work/examples/simple_decl.rst": {
-            "source_hash": "<document byte digest>",
+            "source_hash": "b62aac170ee06d883eb523bf846dd135c5e6a0c08b5b5c6076b5689f92f73b5044c23028941e145325eca4a838b96ceb2bf00c11a8c3edee860c2077f9477fdc",
             "complete": true,
             "records": {
                 "projects/Greeting_Demo/627e9167b788d0aec02e1ec5fdd6eec2/block_info.json": {
@@ -2774,20 +2789,28 @@ build directory. Its `block` contains the example's description, while `files`
 contains digests of both sources and generated project files. The newly
 extracted record has no saved checking summary, so `check` is `null`.
 
-This is an excerpt: `block` has the same additional fields as a full CodeBlock,
-and the source entry's `extraction` mapping is omitted. The digest labels are
-illustrative. A successful full entry needs no `retained_records` cleanup
-mapping. The JSON `null` value becomes `None` when loaded by Python. The
-following table explains the source-entry fields:
+Look again at the value under the path for `simple_decl.rst`. The
+`source_hash` beginning with `b62aac17` comes from the entire ReST file
+shown earlier, including its Unix line endings and final newline. That
+is why changing the line endings changes this value even if
+`greeting.ads` comes out exactly as before. The angle brackets elsewhere
+in the excerpt stand for digests whose values we do not need here.
+
+The full entry also contains the remaining CodeBlock fields and the
+source's `extraction` mapping. This successful full extraction needed no
+`retained_records` for later cleanup. The table below describes the fields
+you can encounter in a source entry. The JSON value `null` becomes
+`None` when Python loads the entry.
 
 | Field | Meaning |
 | --- | --- |
-| `source_hash` | The hash of the original document bytes, before UTF-8 decoding and newline normalization. It can be `null` in stored JSON for an incomplete entry when that hash is unknown. |
+| `source_hash` | The hash of the original ReST file bytes, before UTF-8 decoding and newline normalization. Changing the line endings changes this value even when the code examples stay the same. It can be `null` for an incomplete entry whose source hash is unknown. |
 | `complete` | `True` only for a successful full extraction. Successful full extraction of a document without supported code blocks produces a complete entry with no records. Targeted extraction, handled block failures, and invalidation produce incomplete entries. |
 | `records` | Relative `block_info.json` paths mapped to the saved information for each example. |
 | `projects` | Project names mapped to digests calculated from the paths and record fingerprints of their current examples. |
 | `retained_records` | An optional mapping that remembers which source produced earlier output for later cleanup. These rows are separate from current records and do not make those examples current for checking. |
 | `extraction` | Optional information identifying the extractor implementation, toolchain configuration, and Python interpreter used for this source. A later run uses it to decide whether to reuse the saved entry, even for a document with no examples. |
+| `parser_warnings` | Optional list of parser messages, in emission order. Incremental extraction prints them when it skips parsing this file. |
 
 Each current record contains a copy of the
 [block description](#code-block-declarations). Its `metadata_hash` comes from
@@ -3165,9 +3188,13 @@ check-code --build-dir test_output \
   --extracted_projects test_output/selected.json
 ```
 
-The `extract-code` command starts an empty selection for each invocation. The
-`analyze_file()` API instead loads an existing selection and replaces only the
-entry for the document it is processing through
+If you repeat the `extract-code` command above, it starts a new selection
+and adds the records it extracts from `simple_decl.rst`. On an incremental
+run with `--check-unchanged`, it starts with the records of the documents
+it can skip, then adds the records from the documents it extracts.
+
+The `analyze_file()` API loads an existing selection
+and replaces only the entry for the document it is processing through
 [ProjectsList.replace_records()](
 src/rst_code_example_pipeline/extract_projects.py). It keeps other source
 entries and captures their saved record paths if the selection names only
