@@ -3465,7 +3465,7 @@ extraction, and catalog writes.
 | --- | --- | --- |
 | Per-example checking lock | Tool setup, result lookup, checks, and result saving for one example directory. | Another check of that same directory waits. Checks of other directories can proceed. |
 | [Extraction lock](#handling-extraction-failures) | Preparing and writing examples and updating the inventory for one document in a build directory. | Another document extraction in that build directory waits. A check of `Hello` does not hold this lock. |
-| [Catalog writer lock](#recovering-catalog-storage-and-exports) | Catalog transactions and their JSON exports. | Checking and extraction writers using the same build directory can contend when they save. The lock has a one-second wait budget. |
+| [Catalog writer lock](#recovering-catalog-storage-and-exports) | Catalog transactions and their JSON exports. | Writers sharing a build directory wait up to one second by default. A parallel worker can wait up to five seconds per attempt. |
 
 While one command checks `Hello`, a second check of `Hello` waits for the
 example lock before preparing tools. An extractor can process source files
@@ -3598,8 +3598,9 @@ with a nonzero first digit, a period, and at least one following digit,
 such as `12.1`. A major version of 12 selects the GNATprove 12 flags.
 If the line contains no matching version number, the helper selects those
 flags only when the configured or requested release label starts with
-`12`. A bare `12` or `0.0w` does not match the pattern. The saved tool
-identity keeps the version line printed by the tool.
+`12`. A bare `12` or `0.0w` does not match the pattern. The proof phase
+records the first version line. The proof fingerprint also includes the
+remaining lines, which can identify changes to bundled provers.
 
 ### Identifying the inputs to a check
 
@@ -3641,39 +3642,48 @@ directory. It includes:
   files in the current directory ending in `.adb`, `.ads`, `.c`, `.h`, `.gpr`,
   or `.adc`. This also covers accumulated sources from earlier blocks.
 - For C, GCC preprocesses each translation unit in the checking environment.
-  The fingerprint includes the resulting text and diagnostics, including
-  changes caused by new or modified headers on the include path. A selected
-  precompiled header requires a fresh check. C links using `LIBRARY_PATH`
-  also run again because a linker script can refer to other files.
-- For Ada, both extraction with `gnatchop` and checking read configuration
-  pragmas named by an absolute `-gnatec` switch. A relative filename or an
-  unknown compiler switch requires fresh work. A build or proof using an
-  external `GPR_CONFIG` runs again because that project can introduce more
-  compiler inputs.
+  Suppose a program prints `ANSWER` from `answer.h`. Changing the header
+  from `#define ANSWER 41` to `#define ANSWER 42` changes the program
+  that GCC sees. The checker detects the change in the preprocessor's
+  output and runs the example again. Its `run.log` now contains `42`,
+  although the ReST file is unchanged. The checker also compares the
+  preprocessor's diagnostics, so a change to a warning can invalidate a
+  result even if the preprocessed source stays the same. A precompiled
+  header requires a fresh check. So does linking with `LIBRARY_PATH`,
+  since a linker script can refer to other files.
+- For Ada, source splitting and checking both depend on [configuration
+  pragmas](#calculating-the-cache-key) supplied through `-gnatec`. A relative
+  filename or an unrecognized compiler switch requires fresh work. A build
+  or proof using an external `GPR_CONFIG` runs again because that project
+  can introduce more compiler inputs.
 - The syntax check's `max_columns` setting.
 - The resolved executable path and version string of each relevant tool.
   Ada checks require identities for `gcc` and `gnat`; Ada builds and proofs
   also require `gprbuild`, and proofs require `gnatprove`. C checks require
   `gcc`. Their roles and version selection are explained under
   [toolchain setup](#toolchain-setup).
-- For SPARK proof, the complete GNATprove version report and the filesystem
-  identities, sizes, modes and modification/change times of the installed
-  proof driver, its private tools, libraries, include files and SPARK data.
-  These identities are local to the current Linux boot. Replacing a tool,
-  updating the installation or starting another runner requires a fresh proof.
-  An installation without the recognized translator layout requires a fresh
-  proof. Before every fresh proof the checker cleans the project's proof
-  products with `gnatprove -P <proof-project> --clean`. A cleanup failure
-  stops that proof and prevents reuse of the failed attempt.
-- The contents of [cache.py](src/rst_code_example_pipeline/cache.py),
-  [check_code_block.py](src/rst_code_example_pipeline/check_code_block.py),
-  [checks.py](src/rst_code_example_pipeline/checks.py), and the shared names in
-  [constants.py](src/rst_code_example_pipeline/constants.py), plus
-  [toolchain_setup.py](src/rst_code_example_pipeline/toolchain_setup.py),
-  [toolchain_info.py](src/rst_code_example_pipeline/toolchain_info.py), the
-  [example-lock implementation](src/rst_code_example_pipeline/execution.py), and
-  [toolchain.ini](src/rst_code_example_pipeline/data/toolchain.ini), so changes
-  to those files also invalidate earlier results.
+- For a SPARK proof, the checker reads the full GNATprove version report.
+  It also examines the proof driver and its private tools, libraries,
+  include files, and SPARK data. For each, it uses the filesystem
+  identity, size, mode, and modification and change times. These
+  identities are local to the current boot, so the checker includes the
+  Linux boot ID. Installing a replacement tool or rebooting can therefore
+  require a fresh proof even if the Ada source stays the same. If the
+  checker cannot identify the bundled GNATprove tools, it also requires
+  a fresh proof. For example, it looks for an executable `gnat2why` in
+  the installation's `libexec/spark/bin/` directory. Before starting a
+  fresh proof it cleans the project's earlier proof products with
+  `gnatprove -P <proof-project> --clean`. If cleanup
+  fails, it stops, and the next check must try again.
+- Even with the same compiler and sources, a later checker may reach a
+  different result. For example, an edit to
+  [compiler_inputs.py](src/rst_code_example_pipeline/compiler_inputs.py)
+  can change which external inputs the checker discovers. The
+  [checker_revision() function](src/rst_code_example_pipeline/cache.py)
+  hashes that code along with the files that implement checking, saved
+  results, [chapter reuse](src/rst_code_example_pipeline/chapter_checks.py),
+  example locking, toolchain setup, and shared configuration. Changing
+  any of those files invalidates the saved checking fingerprint.
 
 If [toolchain setup](#toolchain-setup) cannot find a required executable,
 it raises an error before checking runs any phases or saves a result.
@@ -3689,7 +3699,7 @@ To reflect an edit to the original document, extraction must run first.
 ### Reusing a saved result
 
 Checking can reuse a saved outcome when it matches the current inputs and
-contains the required phase results and supporting data. The command still
+contains the required phase results and supporting data. The individual checker
 sets up the required tools and attempts a `--version` probe for `gcc`,
 `gnat`, `gnatprove`, and `gprbuild`. The
 [input fingerprint](#identifying-the-inputs-to-a-check) requires only
@@ -3829,11 +3839,16 @@ opening a lock or saving a checking result.
 For a block that requests checks, `check_block()` locks the resolved
 metadata directory, prepares a tool environment, and calls
 [_check_block()](src/rst_code_example_pipeline/check_code_block.py). That
-helper changes into the metadata directory. If a run class names a language
-different from the block's language, the helper reports an error before
-opening the checking session. That error affects the returned flag even
-when checking reuses a saved result or stops after syntax checking. The
-helper obtains tool versions and consults earlier results when enabled.
+helper changes into the metadata directory and checks whether any run
+class names a different language from the block. Such a declaration is
+an error. A fresh check reports it directly, and a reused result includes
+the saved diagnostic.
+
+To decide whether it can reuse the result, the helper opens the checking
+session. When reuse is enabled for the block, it loads the previous
+result before probing the tools. If that result comes from the catalog,
+invalid data stops the check. If it comes from a standalone result file
+that the checker cannot use, the checker runs the example's checks afresh.
 
 On return or exception, the public wrapper runs context cleanup and attempts to
 restore its caller's directory. Cleanup or restoration errors can propagate and
@@ -3846,7 +3861,7 @@ of each phase it performs.
 | --- | --- |
 | `ACCUMULATION` | It records a failure if an earlier block in the same project failed to extract. The requested tool phases follow their usual rules. |
 | `SYNTAX` | For Ada and C, it invokes the compiler on the example's own source files, unless `nosyntax-check` suppresses this phase. For other languages, it can report success for this phase without checking source syntax. The `max_columns` setting affects the Ada syntax command only. |
-| `BUILD` | It builds a requested Ada or C example. A request to run also requests a build. |
+| `BUILD` | It builds a requested Ada or C example. A request to run also requests a build. For C, it passes the `*.c` files to GCC in sorted filename order for compilation or linking. |
 | `RUN` | It runs the executable if a run was requested, the build succeeds, and syntax checking reports no error. If a build expected to fail succeeds, the checker can run the program and report the unmet expectation in `BUTTONS`. |
 | `PROVE` | It invokes the Ada prover when requested, independently of the build. If proof is requested for another language, it keeps a record of a failed phase. |
 | `BUTTONS` | It checks the example's declarations, including whether a required expected failure actually happened, and includes any wrong-language errors reported earlier. |
@@ -4249,13 +4264,20 @@ Its `completed_checks` list repeats the sorted phase names, so reuse can
 detect a phase entry removed from a saved result. This list is not a list
 of every phase an example could request.
 
-The result's `diagnostics` list records checker messages, the tool output
-shown alongside errors, and compiler locations in display order. Locations
-store a line offset from the block and the reported column. Replaying a
-result after a prose edit therefore uses the block's current ReST line.
-The checker records messages for `--all-diagnostics` even when the flag is
-off, so each invocation controls what it displays. Build, run and proof
-logs remain in the example directory.
+The result's `diagnostics` list keeps the checker messages, tool output
+shown alongside errors, and compiler locations in the order they were
+reported. Suppose you add two lines of prose above a failing block. When
+the checker reports the saved error, it takes the line the compiler
+reported in the generated file and adds it to the block's current
+`line_start`, just as it would for a fresh error. The displayed location
+moves down two lines and keeps the original column. It can differ from
+the physical line in the ReST file if, for example, splitting removed a
+`!main.c` filename marker from the source sent to the compiler.
+
+The checker also saves messages that appear only with `--all-diagnostics`.
+You can therefore request those messages when replaying a failure, even
+if the earlier command used the default display. The build, run, and
+proof logs stay in the example directory.
 
 The pipeline uses [CheckSession](#keeping-a-record-of-checking-outcomes) to load
 and save these objects through the catalog. Overall and phase timestamps use
