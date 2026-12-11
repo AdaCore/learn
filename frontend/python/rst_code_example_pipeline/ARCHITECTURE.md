@@ -10,7 +10,10 @@ three points.
 - [Source extraction](#reusing-source-extraction) can reuse the files split
   from one block when its splitting inputs match a valid cache entry.
 - [Checking](#reusing-a-saved-result) can reuse a saved outcome when it
-  still applies to the current files, settings, and tools.
+  still applies to the current files, settings, and tools. If the selection
+  covers every active example in a [complete chapter](#reusing-a-complete-chapter)
+  and each example that needs checking has a reusable result, the checker
+  can report the outcomes without starting a worker.
 
 ## Pipeline overview
 
@@ -264,10 +267,16 @@ flowchart LR
     class select code
 ```
 
-The `extract-code` command provides two incremental modes. Both use
+The `extract-code` command uses
 [incremental.select()](src/rst_code_example_pipeline/incremental.py) to
-decide which documents need that work:
+choose documents in three modes.
 
+- `--by-content` compares each document's
+  [source hash](#information-recorded-for-each-document) with the saved
+  value. When the two match, the extractor also checks that the saved
+  files and splitting inputs still allow reuse. The course example Make
+  targets use this mode through `compile_blocks.py --keep_files`. It
+  works outside Git as well.
 - `--changed-files PATH ...` takes changed file paths supplied by the caller.
   These paths request a refresh even when their contents are unchanged.
 - `--since-commit REV` obtains change hints by comparing a Git commit with
@@ -277,7 +286,7 @@ decide which documents need that work:
 The positional files and directories tell the command where to look for
 new and changed documents and for earlier documents that have disappeared.
 An explicitly named file can have any suffix. Under a directory, the
-command looks for `.rst` files, ignoring case. Both modes also consult the
+command looks for `.rst` files, ignoring case. All three modes consult the
 inventory for earlier paths in scope.
 
 For example, suppose `chapters/` previously contained three extracted
@@ -289,25 +298,37 @@ extract-code --build-dir test_output chapters \
   --changed-files chapters/first_steps.rst
 ```
 
-The positional directory brings all three paths into scope. The command
-puts `first_steps.rst` and `simple_decl.rst` into `changed` and puts
-`chapter_notes.rst` into `removed`. Extraction processes all code blocks
-in each document in `changed`. A successful run can therefore save a
-[complete inventory entry](#information-recorded-for-each-document) for
-each of those documents.
+Only `first_steps.rst` appears after `--changed-files`, but the positional
+argument `chapters` brings all three chapters into scope. The extractor
+refreshes `first_steps.rst` because you named it and `simple_decl.rst`
+because one of its extracted files is missing. It can also clean up the
+output that belonged to the deleted `chapter_notes.rst`.
 
-Put the files or directories to search, such as `chapters`, before
-`--changed-files`, which consumes the following paths. Use one incremental
-mode at a time. Both modes are incompatible with `--code-block-at`.
+The [Selection](src/rst_code_example_pipeline/incremental.py) object keeps
+a record of those decisions. Its `changed` list contains the absolute paths
+of the first two chapters, and `removed` contains the path of the third.
+Both lists are sorted, and each path has a reason. The extractor reads
+each document in `changed` from the beginning. After a successful run it
+can save a [complete inventory entry](#information-recorded-for-each-document)
+for that document.
 
-[Selection](src/rst_code_example_pipeline/incremental.py) holds sorted
-absolute `changed` paths for extraction, sorted `removed` paths for
-cleanup, and a reason for each path. The command refreshes present files
-named by `--changed-files` or supplied as Git changes. It checks the other
-candidates against their saved records and skips compatible entries.
+Once extraction has restored the missing file, the next run can skip
+parsing `simple_decl.rst` if the chapter is unchanged and its saved output
+passes validation. The `retained_records` mapping then
+lists the paths of its existing example records under `simple_decl.rst`.
+Even a chapter with no examples has an entry, with an empty list. If the
+parser issued warnings for the chapter, `Selection.warnings` keeps those
+messages so the extractor can show them again.
+
+Put the search directory before `--changed-files`, as in the command
+above. The option takes the paths that follow it. Use one incremental
+mode at a time. These modes are incompatible with `--code-block-at`.
+
 Git discovery includes tracked and nonignored untracked paths. Explicit
 changed-files mode discovers files directly in scope. A missing candidate
-is selected for cleanup even when there is no inventory entry.
+normally goes into `removed`. One exception is an explicitly named file in
+`--by-content` mode. Extraction reports the missing input as an error
+and still processes its siblings.
 `--force-extraction` selects every present candidate.
 
 For example, suppose `chapters/chapter_notes.rst` existed in `HEAD` but
@@ -337,12 +358,17 @@ method protects existing output. Extraction then processes each selected
 document from the beginning so earlier blocks can supply files to later
 blocks in the same project.
 
-When all documents are unchanged and their saved output passes validation,
-`extract-code` writes an empty `records` mapping to the selection file
-named by `--extracted_projects`. `check-code` with that file checks zero
-examples. When `--extracted_projects` is omitted from the checking command,
-it can select all current examples, including those from unchanged
-documents. See
+If the extractor skips every chapter, the selection file it writes with
+`--extracted_projects` ordinarily has an empty `records` mapping. A
+checker reading that file has zero
+examples to check. To check the retained examples too, add
+`--check-unchanged` to the incremental extraction command that writes the
+selection. The extractor then includes their record paths, and the checker
+can decide whether the files, tools, and settings still match the saved
+results. Either way, the extractor displays any saved parser warnings.
+
+Without a selection file, `check-code` can consider all current examples
+in the build directory, including those from unchanged documents. See
 [Selecting records for checking](#selecting-records-for-checking).
 
 ### Code-block declarations
@@ -518,13 +544,11 @@ values from `str(text).encode("utf-8")`. A missing accumulated value stays
 `None` until extraction prepares the complete example and calculates its
 hashes.
 
-The `text_hash_short` and `accumulated_text_hash_short` values contain 32
-lowercase hexadecimal characters. The `text_hash` and
-`accumulated_text_hash` values contain 128. Internal file digests, metadata
-digests, cache keys, and fingerprints also contain 128 lowercase hexadecimal
-characters. Directory names and displayed references use
-`accumulated_text_hash_short`; complete-input verification uses
-`accumulated_text_hash`.
+Both `text_hash_short` and `accumulated_text_hash_short` contain 32
+lowercase hexadecimal characters. Their full counterparts, `text_hash`
+and `accumulated_text_hash`, contain 128. The pipeline uses
+`accumulated_text_hash_short` in directory names and displayed references.
+It uses `accumulated_text_hash` to verify the complete example.
 
 For the parsed `Hello` block, `text_hash_short` is
 `2ac95659bea65632333f6a740d7ada36`. After extraction, the example's
@@ -594,7 +618,13 @@ containing:
   [gnatchop executable](
   https://docs.adacore.com/gnat_ugn-docs/html/gnat_ugn/gnat_ugn/the_gnat_compilation_model.html#renaming-files-with-gnatchop)
   path. The extractor runs `gnatchop --version` and keeps the first line of its
-  output.
+  output. A `-gnatec` switch can name a file of configuration pragmas
+  that affects how `gnatchop` splits the block. The `configuration_pragmas`
+  mapping pairs the absolute path with a hash of the file's contents, so
+  an edit at the same path changes the key. If the extractor cannot read
+  the file, the path is relative, or it cannot identify the inputs to a
+  switch, it splits the block again. Manual splitting leaves this mapping
+  empty.
 - A `revision` mapping containing hashes of tracked package files. These
   make changes to the implementation and bundled configuration part of the
   cache compatibility check.
@@ -1602,13 +1632,22 @@ to check that the saved example matches the one it has just prepared. To
 detect duplicates within the document, extraction compares the complete
 examples produced by the blocks in that document.
 
-Two documents in the same build directory also cannot claim the same
-example directory. For example, if
-[another ReST file](#tracking-sources-across-extractions) declares the same
-program with the same settings and project, the second extraction reports a
-duplicate and preserves the first document's files. If extraction cannot
-read the first document's saved files to compare them, it reports the
-read error and preserves the directory.
+Now suppose a second chapter contains the same `Hello` block and full
+extraction reaches that chapter first. The
+[catalog](#tracking-sources-across-extractions) still lists `first_steps.rst`
+as the source of the example directory. When both chapters are part of
+the extraction, the extractor can distinguish a copy from a move by
+examining what `first_steps.rst` produces now.
+
+If `Hello` still appears in both chapters with the same project and
+settings, the extractor reports a duplicate and preserves the original
+files. If it cannot read the saved files to compare them, it reports the
+read error and leaves the directory in place. If the author moved the
+block, the catalog lets the extractor verify that the directory belonged
+to `first_steps.rst`. It can then release the old record and save `Hello`
+under the new chapter. The old chapter's entry stays incomplete until the
+extractor finishes reading it. A targeted extraction or a refresh of just
+the new chapter leaves the original record in place.
 
 While one extractor chooses output directories and saves the catalog,
 another extractor using the same build directory must wait for the
@@ -2289,6 +2328,15 @@ directory. This also lets cleanup find earlier output when a project has
 been renamed or removed, or when the document no longer contains any
 supported code blocks.
 
+After the last `Hello` example is removed, a copy of `hello.adb` may
+still be in `projects/Hello/latest/`. Before removing that directory,
+cleanup compares its filenames and contents with the sources saved for
+the removed example.
+If they match, it can remove that directory too. An edited `hello.adb`,
+a symlink, or an extra directory such as `notes/` is reason to preserve
+it. Cleanup also leaves `latest/` in place if another example still uses
+the project or if the project contains an entry it cannot identify.
+
 #### Targeted extraction
 
 A **targeted extraction** can write new source and project files for the
@@ -2722,7 +2770,7 @@ example, its block metadata, and its file digests fit together. It uses the
     "schema": 1,
     "sources": {
         "/work/examples/simple_decl.rst": {
-            "source_hash": "<document byte digest>",
+            "source_hash": "b62aac170ee06d883eb523bf846dd135c5e6a0c08b5b5c6076b5689f92f73b5044c23028941e145325eca4a838b96ceb2bf00c11a8c3edee860c2077f9477fdc",
             "complete": true,
             "records": {
                 "projects/Greeting_Demo/627e9167b788d0aec02e1ec5fdd6eec2/block_info.json": {
@@ -2766,20 +2814,28 @@ build directory. Its `block` contains the example's description, while `files`
 contains digests of both sources and generated project files. The newly
 extracted record has no saved checking summary, so `check` is `null`.
 
-This is an excerpt: `block` has the same additional fields as a full CodeBlock,
-and the source entry's `extraction` mapping is omitted. The digest labels are
-illustrative. A successful full entry needs no `retained_records` cleanup
-mapping. The JSON `null` value becomes `None` when loaded by Python. The
-following table explains the source-entry fields:
+Look again at the value under the path for `simple_decl.rst`. The
+`source_hash` beginning with `b62aac17` comes from the entire ReST file
+shown earlier, including its Unix line endings and final newline. That
+is why changing the line endings changes this value even if
+`greeting.ads` comes out exactly as before. The angle brackets elsewhere
+in the excerpt stand for digests whose values we do not need here.
+
+The full entry also contains the remaining CodeBlock fields and the
+source's `extraction` mapping. This successful full extraction needed no
+`retained_records` for later cleanup. The table below describes the fields
+you can encounter in a source entry. The JSON value `null` becomes
+`None` when Python loads the entry.
 
 | Field | Meaning |
 | --- | --- |
-| `source_hash` | The hash of the original document bytes, before UTF-8 decoding and newline normalization. It can be `null` in stored JSON for an incomplete entry when that hash is unknown. |
+| `source_hash` | The hash of the original ReST file bytes, before UTF-8 decoding and newline normalization. Changing the line endings changes this value even when the code examples stay the same. It can be `null` for an incomplete entry whose source hash is unknown. |
 | `complete` | `True` only for a successful full extraction. Successful full extraction of a document without supported code blocks produces a complete entry with no records. Targeted extraction, handled block failures, and invalidation produce incomplete entries. |
 | `records` | Relative `block_info.json` paths mapped to the saved information for each example. |
 | `projects` | Project names mapped to digests calculated from the paths and record fingerprints of their current examples. |
 | `retained_records` | An optional mapping that remembers which source produced earlier output for later cleanup. These rows are separate from current records and do not make those examples current for checking. |
 | `extraction` | Optional information identifying the extractor implementation, toolchain configuration, and Python interpreter used for this source. A later run uses it to decide whether to reuse the saved entry, even for a document with no examples. |
+| `parser_warnings` | Optional list of parser messages, in emission order. Incremental extraction prints them when it skips parsing this file. |
 
 Each current record contains a copy of the
 [block description](#code-block-declarations). Its `metadata_hash` comes from
@@ -2813,6 +2869,7 @@ document's bytes changed. The other fields answer more specific questions.
 | [`key` inside `extraction`](#calculating-the-cache-key) | Find the splitting cache entry for this block's own source contents. |
 | Inventory record's `fingerprint` | Decide whether the catalog can keep a result associated with the same example path after extraction. |
 | [Checking result's `fingerprint`](#identifying-the-inputs-to-a-check) | Compare the files, settings, and tools for the current check against those of a saved result. Reuse also requires the recorded phases and logs. |
+| [Chapter `evidence` and `inputs`](#reusing-a-complete-chapter) | Determine whether the same set of saved results still applies to the current checking inputs for a whole chapter. |
 
 For the first client in `message_versions.rst`, editing the earlier
 package declaration changes the complete example's files and directory.
@@ -3046,8 +3103,10 @@ flowchart LR
     class checking code
 ```
 
-The following diagram shows the checking workflow for a selected record.
-After preparing its tools, checking opens a `CheckSession`. If a catalog
+With [chapter reuse](#reusing-a-complete-chapter), `check-code` can report
+saved results directly. The following diagram follows an example that
+still needs an individual check. After preparing the tool environment
+for that example, the checker opens a `CheckSession`. If a catalog
 exists, the session remembers the current record's source document,
 generation, metadata digest, and extraction fingerprint. When checking
 reuses a saved result, the session verifies that the catalog record, the
@@ -3157,9 +3216,13 @@ check-code --build-dir test_output \
   --extracted_projects test_output/selected.json
 ```
 
-The `extract-code` command starts an empty selection for each invocation. The
-`analyze_file()` API instead loads an existing selection and replaces only the
-entry for the document it is processing through
+If you repeat the `extract-code` command above, it starts a new selection
+and adds the records it extracts from `simple_decl.rst`. On an incremental
+run with `--check-unchanged`, it starts with the records of the documents
+it can skip, then adds the records from the documents it extracts.
+
+The `analyze_file()` API loads an existing selection
+and replaces only the entry for the document it is processing through
 [ProjectsList.replace_records()](
 src/rst_code_example_pipeline/extract_projects.py). It keeps other source
 entries and captures their saved record paths if the selection names only
@@ -3277,9 +3340,15 @@ links, and keeps each resulting path once. It sorts work by project name and
 then resolved metadata path. The count reported for a project in verbose output
 describes that project's resulting work list.
 
+If you enable [chapter reuse](#reusing-a-complete-chapter), some of those
+examples may already have results the main `check-code` process can
+report. It schedules only the examples that still need checking. If it
+can reuse every result, it reports them in their usual order without
+opening a process pool, even when `jobs` exceeds one.
+
 With `jobs=1`, the function calls its local [check_block()
 helper](src/rst_code_example_pipeline/check_projects.py) in the same process
-using the current module options. Larger counts use [ProcessPoolExecutor](
+for each outstanding check. Larger counts use [ProcessPoolExecutor](
 https://docs.python.org/3/library/concurrent.futures.html#concurrent.futures.ProcessPoolExecutor)
 with Python's [spawn start method](
 https://docs.python.org/3/library/multiprocessing.html#contexts-and-start-methods).
@@ -3408,7 +3477,7 @@ extraction, and catalog writes.
 | --- | --- | --- |
 | Per-example checking lock | Tool setup, result lookup, checks, and result saving for one example directory. | Another check of that same directory waits. Checks of other directories can proceed. |
 | [Extraction lock](#handling-extraction-failures) | Preparing and writing examples and updating the inventory for one document in a build directory. | Another document extraction in that build directory waits. A check of `Hello` does not hold this lock. |
-| [Catalog writer lock](#recovering-catalog-storage-and-exports) | Catalog transactions and their JSON exports. | Checking and extraction writers using the same build directory can contend when they save. The lock has a one-second wait budget. |
+| [Catalog writer lock](#recovering-catalog-storage-and-exports) | Catalog transactions and their JSON exports. | Writers sharing a build directory wait up to one second by default. A parallel worker can wait up to five seconds per attempt. |
 
 While one command checks `Hello`, a second check of `Hello` waits for the
 example lock before preparing tools. An extractor can process source files
@@ -3541,8 +3610,13 @@ with a nonzero first digit, a period, and at least one following digit,
 such as `12.1`. A major version of 12 selects the GNATprove 12 flags.
 If the line contains no matching version number, the helper selects those
 flags only when the configured or requested release label starts with
-`12`. A bare `12` or `0.0w` does not match the pattern. The saved tool
-identity keeps the version line printed by the tool.
+`12`. A bare `12` or `0.0w` does not match the pattern. The checker saves
+the first line of `gnatprove --version` in `PROVE.version`. When it runs
+a fresh proof and has version output, it also saves the full report in
+`PROVE.version_report`. The report lists the provers that GNATprove found
+and their reported versions. An individual proof may use only some of them.
+The proof fingerprint also includes the remaining lines of the version
+output, which can identify changes to bundled provers.
 
 ### Identifying the inputs to a check
 
@@ -3583,21 +3657,49 @@ directory. It includes:
 - The contents of the block's named source and project files, plus regular
   files in the current directory ending in `.adb`, `.ads`, `.c`, `.h`, `.gpr`,
   or `.adc`. This also covers accumulated sources from earlier blocks.
+- For C, GCC preprocesses each translation unit in the checking environment.
+  Suppose a program prints `ANSWER` from `answer.h`. Changing the header
+  from `#define ANSWER 41` to `#define ANSWER 42` changes the program
+  that GCC sees. The checker detects the change in the preprocessor's
+  output and runs the example again. Its `run.log` now contains `42`,
+  although the ReST file is unchanged. The checker also compares the
+  preprocessor's diagnostics, so a change to a warning can invalidate a
+  result even if the preprocessed source stays the same. A precompiled
+  header requires a fresh check. So does linking with `LIBRARY_PATH`,
+  since a linker script can refer to other files.
+- For Ada, source splitting and checking both depend on [configuration
+  pragmas](#calculating-the-cache-key) supplied through `-gnatec`. A relative
+  filename or an unrecognized compiler switch requires fresh work. A build
+  or proof using an external `GPR_CONFIG` runs again because that project
+  can introduce more compiler inputs.
 - The syntax check's `max_columns` setting.
 - The resolved executable path and version string of each relevant tool.
   Ada checks require identities for `gcc` and `gnat`; Ada builds and proofs
   also require `gprbuild`, and proofs require `gnatprove`. C checks require
   `gcc`. Their roles and version selection are explained under
   [toolchain setup](#toolchain-setup).
-- The contents of [cache.py](src/rst_code_example_pipeline/cache.py),
-  [check_code_block.py](src/rst_code_example_pipeline/check_code_block.py),
-  [checks.py](src/rst_code_example_pipeline/checks.py), and the shared names in
-  [constants.py](src/rst_code_example_pipeline/constants.py), plus
-  [toolchain_setup.py](src/rst_code_example_pipeline/toolchain_setup.py),
-  [toolchain_info.py](src/rst_code_example_pipeline/toolchain_info.py), the
-  [example-lock implementation](src/rst_code_example_pipeline/execution.py), and
-  [toolchain.ini](src/rst_code_example_pipeline/data/toolchain.ini), so changes
-  to those files also invalidate earlier results.
+- For a SPARK proof, the checker reads the full GNATprove version report.
+  It also examines the proof driver and its private tools, libraries,
+  include files, and SPARK data. For each, it uses the filesystem
+  identity, size, mode, and modification and change times. These
+  identities are local to the current boot, so the checker includes the
+  Linux boot ID. Installing a replacement tool or rebooting can therefore
+  require a fresh proof even if the Ada source stays the same. If the
+  checker cannot identify the bundled GNATprove tools, it also requires
+  a fresh proof. For example, it looks for an executable `gnat2why` in
+  the installation's `libexec/spark/bin/` directory. Before starting a
+  fresh proof it cleans the project's earlier proof products with
+  `gnatprove -P <proof-project> --clean`. If cleanup
+  fails, it stops, and the next check must try again.
+- Even with the same compiler and sources, a later checker may reach a
+  different result. For example, an edit to
+  [compiler_inputs.py](src/rst_code_example_pipeline/compiler_inputs.py)
+  can change which external inputs the checker discovers. The
+  [checker_revision() function](src/rst_code_example_pipeline/cache.py)
+  hashes that code along with the files that implement checking, saved
+  results, [chapter reuse](src/rst_code_example_pipeline/chapter_checks.py),
+  example locking, toolchain setup, and shared configuration. Changing
+  any of those files invalidates the saved checking fingerprint.
 
 If [toolchain setup](#toolchain-setup) cannot find a required executable,
 it raises an error before checking runs any phases or saves a result.
@@ -3613,7 +3715,7 @@ To reflect an edit to the original document, extraction must run first.
 ### Reusing a saved result
 
 Checking can reuse a saved outcome when it matches the current inputs and
-contains the required phase results and supporting data. The command still
+contains the required phase results and supporting data. The individual checker
 sets up the required tools and attempts a `--version` probe for `gcc`,
 `gnat`, `gnatprove`, and `gprbuild`. The
 [input fingerprint](#identifying-the-inputs-to-a-check) requires only
@@ -3665,7 +3767,9 @@ and does not read source contents. It checks that:
   contents.
 
 Both passing and failing overall outcomes can be reused. A compatible
-saved failure therefore still causes a checking command to fail. A result
+saved failure reports the original messages and still causes the command to
+fail. The result must contain its ordered `diagnostics` list, which can be
+empty. Older records without that field receive a fresh check. A result
 without an input fingerprint can be loaded, but cannot pass this reuse
 check. The checking commands' `--force` option bypasses reuse while
 continuing to honor no-check declarations.
@@ -3674,6 +3778,111 @@ When a block carries [saved accumulation failures](
 #continuing-after-a-block-fails), checking runs the requested checks
 afresh each time. This produces current tool diagnostics for the
 available files alongside the errors reported by extraction.
+
+#### Reusing a complete chapter
+
+If the first build stops just after extracting the
+[`Hello` example](#the-hello-example), the inventory can already show
+that the extractor found every block in `first_steps.rst`. The checker
+still has to build and run the program.
+It keeps a separate record when it finishes checking the whole chapter,
+so a later run can tell how far the build got. A failed example still
+counts as checked. If eleven examples passed and the twelfth failed,
+the next run can reuse all twelve results and report the error from the
+twelfth example.
+
+To see how this works for `Hello`, start in the directory containing
+`first_steps.rst`, with an empty `test_output` directory. The first
+command tells the extractor to include the example in its selection even
+on a later run when it can skip parsing the chapter. The second command
+reads that selection and checks the example.
+
+```sh
+extract-code --build-dir test_output --by-content --check-unchanged \
+  --extracted_projects test_output/selected.json first_steps.rst
+check-code --build-dir test_output --reuse-chapters \
+  --extracted_projects test_output/selected.json
+```
+
+On the first run the extractor parses the chapter and the checker builds
+and runs `Hello`. Open `run.log` in the example's directory and you will
+find the greeting `Hello`. Now keep `test_output` and run the same two
+commands again. With the files, tools, and settings unchanged, the
+extractor skips parsing and the checker can report the saved outcome
+without starting a worker.
+A successful `check-code` exits silently with status zero by default.
+With `--verbose`, it tells you that the block was already checked.
+
+For the third run, add the sentence “The program below prints a greeting.”
+and a blank line immediately above the `Hello` directive. The extractor
+has to read the chapter again to find the block at its new line. The
+program itself still says exactly what it did on the first run. You can
+see how the checker handled that edit by comparing the three saved
+values below. The table shows the first eight characters of each value.
+
+| Run | Document's `source_hash` | `checked_sources.evidence` | `checked_sources.inputs` |
+| --- | --- | --- | --- |
+| First build | `675b2d78` | `e9bc65f7` | `928ea757` |
+| Same commands, no edit | `675b2d78` | `e9bc65f7` | `928ea757` |
+| Two lines added above the block | `d18c91b2` | `7bba5047` | `928ea757` |
+
+Compare the first two rows. On the second run, the extractor found the
+same [`source_hash`](#information-recorded-for-each-document) and could
+skip parsing once it had verified the saved output. The checker, in
+turn, compared that chapter's current `evidence` and `inputs` with the
+two values it had saved when it finished checking `first_steps.rst`.
+Both matched, so it could report the saved result for `Hello`.
+
+Now follow `Hello` into the third row. Adding prose changed the bytes of
+`first_steps.rst`, so its `source_hash` changed from `675b2d78` to
+`d18c91b2`. The edit also moved the directive from line 4 to line 6.
+The extractor saved that new location in the example's metadata, which
+helps explain why the catalog's `evidence` changed from `e9bc65f7` to
+`7bba5047`.
+
+The `evidence` value identifies the extraction generation and the results
+the checker examined for that generation. For each active example, in
+record path order, it covers the path, the metadata digest, the saved
+result, and whether the inventory summary agrees with that result.
+Before marking the chapter complete, the
+[catalog](src/rst_code_example_pipeline/catalog.py) verifies that it
+still holds that same evidence.
+
+In the last column, `inputs` stayed at `928ea757`. Moving the directive
+left `hello.adb` just as it was and changed nothing about how to check it.
+For the chapter as a whole, `inputs` covers the checker
+revision and Ada column limit. For each example that needs checking, it
+also covers the record path, extracted file hashes, relevant tools, and
+external compiler inputs. Tightening the column limit could therefore
+require a fresh check even if we left the chapter itself untouched.
+
+On the third run, the changed `evidence` meant the checker had to look
+at `Hello` individually. The main `check-code` process compared the
+current fingerprint for `Hello` with the one in the example's saved
+result. They matched, so the checker kept the result and its original
+timestamp.
+There was no need to build or run `Hello` again. Had the example failed,
+the checker could have reported its
+[saved diagnostics](#returning-results-and-diagnostics) at the new location.
+
+[ChapterChecks](src/rst_code_example_pipeline/chapter_checks.py) can do
+this comparison for a fully extracted chapter when the selection includes
+every active example. A block declared to skip checking needs no saved
+result. Even a chapter with no examples can be marked complete. For each
+example that needs checking, the checker verifies the metadata under the
+example lock and looks for the saved diagnostics, valid timestamps, and
+any logs the result names. Chapters that use the same tools share the
+version queries. For C examples the checker still runs the preprocessor
+to find out whether the headers GCC would use have changed.
+
+Suppose just one example's `run.log` is missing. The checker can rerun
+that example and report the other saved results in their usual order. It
+can also pick up individual results from a chapter interrupted partway
+through checking. A partial selection or a chapter with
+[accumulation failures](#continuing-after-a-block-fails) goes through
+individual checking. If the catalog result is malformed or the selected
+metadata changes during checking, the checker reports an error. To
+request fresh checks, pass `--force` to `check-code`.
 
 ### Running the requested checks
 
@@ -3729,11 +3938,16 @@ opening a lock or saving a checking result.
 For a block that requests checks, `check_block()` locks the resolved
 metadata directory, prepares a tool environment, and calls
 [_check_block()](src/rst_code_example_pipeline/check_code_block.py). That
-helper changes into the metadata directory. If a run class names a language
-different from the block's language, the helper reports an error before
-opening the checking session. That error affects the returned flag even
-when checking reuses a saved result or stops after syntax checking. The
-helper obtains tool versions and consults earlier results when enabled.
+helper changes into the metadata directory and checks whether any run
+class names a different language from the block. Such a declaration is
+an error. A fresh check reports it directly, and a reused result includes
+the saved diagnostic.
+
+To decide whether it can reuse the result, the helper opens the checking
+session. When reuse is enabled for the block, it loads the previous
+result before probing the tools. If that result comes from the catalog,
+invalid data stops the check. If it comes from a standalone result file
+that the checker cannot use, the checker runs the example's checks afresh.
 
 On return or exception, the public wrapper runs context cleanup and attempts to
 restore its caller's directory. Cleanup or restoration errors can propagate and
@@ -3746,7 +3960,7 @@ of each phase it performs.
 | --- | --- |
 | `ACCUMULATION` | It records a failure if an earlier block in the same project failed to extract. The requested tool phases follow their usual rules. |
 | `SYNTAX` | For Ada and C, it invokes the compiler on the example's own source files, unless `nosyntax-check` suppresses this phase. For other languages, it can report success for this phase without checking source syntax. The `max_columns` setting affects the Ada syntax command only. |
-| `BUILD` | It builds a requested Ada or C example. A request to run also requests a build. |
+| `BUILD` | It builds a requested Ada or C example. A request to run also requests a build. For C, it passes the `*.c` files to GCC in sorted filename order for compilation or linking. |
 | `RUN` | It runs the executable if a run was requested, the build succeeds, and syntax checking reports no error. If a build expected to fail succeeds, the checker can run the program and report the unmet expectation in `BUTTONS`. |
 | `PROVE` | It invokes the Ada prover when requested, independently of the build. If proof is requested for another language, it keeps a record of a failed phase. |
 | `BUTTONS` | It checks the example's declarations, including whether a required expected failure actually happened, and includes any wrong-language errors reported earlier. |
@@ -4079,6 +4293,7 @@ a compiler run:
     "timestamp": 1700000000.0,
     "status_ok": true,
     "fingerprint": "<checking input digest>",
+    "diagnostics": [],
     "completed_checks": ["BUILD", "BUTTONS", "RUN", "SYNTAX"],
     "checks": {
         "SYNTAX": {
@@ -4147,6 +4362,21 @@ fingerprint. Its `checks` dictionary maps phase names to `CodeCheck` objects.
 Its `completed_checks` list repeats the sorted phase names, so reuse can
 detect a phase entry removed from a saved result. This list is not a list
 of every phase an example could request.
+
+The result's `diagnostics` list keeps the checker messages, tool output
+shown alongside errors, and compiler locations in the order they were
+reported. Suppose you add two lines of prose above a failing block. When
+the checker reports the saved error, it takes the line the compiler
+reported in the generated file and adds it to the block's current
+`line_start`, just as it would for a fresh error. The displayed location
+moves down two lines and keeps the original column. It can differ from
+the physical line in the ReST file if, for example, splitting removed a
+`!main.c` filename marker from the source sent to the compiler.
+
+The checker also saves messages that appear only with `--all-diagnostics`.
+You can therefore request those messages when replaying a failure, even
+if the earlier command used the default display. The build, run, and
+proof logs stay in the example directory.
 
 The pipeline uses [CheckSession](#keeping-a-record-of-checking-outcomes) to load
 and save these objects through the catalog. Overall and phase timestamps use
@@ -4254,29 +4484,38 @@ test_output/
 |   |-- catalog.sqlite3
 |   |-- inventory.json
 |   `-- extraction/
-|       `-- <splitting-key>.json
+|       `-- 234fd191462cded1c1aad00b26f07ab8ea91d009148b8d139267783708331496d81fe40af11511364069dc399776b1f4540e637d6ae1f0248749e6ec17a58372.json
 `-- projects/
     `-- Greeting_Demo/
         `-- 627e9167b788d0aec02e1ec5fdd6eec2/
             `-- block_info.json
 ```
 
-The database and inventory export cover the build directory as a whole.
-`inventory.json` has the [source-entry structure shown
-above](#information-recorded-for-each-document). Each cache file contains the
-[filenames and source contents extracted from one code
-block](#reusing-source-extraction). The per-example `block_info.json` describes
-just one extracted example. After checking, its directory also receives
-`block_checks.json` and logs, as shown under [saved results](#saved-results).
+Follow `simple_decl.rst` down the two branches of the tree. Under
+`.rst_pipeline/`, the database and its `inventory.json` export cover the
+whole build directory. You can find the chapter's entry in the export
+using the [source path shown earlier](#information-recorded-for-each-document).
+The JSON file under `extraction/` whose name begins with `234fd191` holds
+the two source files split from this block, `greeting.ads` and
+`show_greeting.adb`. The [source extraction cache](#reusing-source-extraction)
+keeps their names and contents together.
 
-Extraction and checking reach this database through different objects.
+Now follow the branch under `projects/Greeting_Demo/`. The
+`block_info.json` there describes the complete example that will be
+checked. After checking, you can find its result in `block_checks.json`
+and its logs beside that file, as shown under [saved results](#saved-results).
+
+The three callers in the diagram below use the same database at
+different points in the life of an example. During extraction,
 [analyze_file()](src/rst_code_example_pipeline/extract_projects.py) uses
-[Inventory](src/rst_code_example_pipeline/inventory.py) to update document
-entries after extracting their examples.
-[check_block()](src/rst_code_example_pipeline/check_code_block.py) runs the
-requested checks and uses [CheckSession](#keeping-a-record-of-checking-outcomes)
-to load and save results. The following diagram shows how both objects use
-Catalog to access the database and write JSON exports:
+[Inventory](src/rst_code_example_pipeline/inventory.py) to update the
+chapter's entry. During an individual check,
+[check_block()](src/rst_code_example_pipeline/check_code_block.py) uses
+[CheckSession](#keeping-a-record-of-checking-outcomes) to load and save
+the example's result. When the selection covers a whole chapter,
+[ChapterChecks](#reusing-a-complete-chapter) can use those results to
+determine whether every example that requires checking has a reusable
+outcome.
 
 ```mermaid
 flowchart TB
@@ -4284,12 +4523,13 @@ flowchart TB
     checking("check_block()") --> session("CheckSession")
     inventory -->|source entries| catalog("Catalog")
     session -->|checking results| catalog
+    chapters("ChapterChecks") -->|chapter results and completion| catalog
     catalog --> database[("catalog.sqlite3")]
     catalog --> exports["inventory.json and block_checks.json"]
     classDef data fill:#eff6ff,stroke:#1d4ed8,color:#0f172a
     classDef code fill:#fff7ed,stroke:#9a3412,color:#0f172a
     classDef database fill:#ecfdf5,stroke:#047857,color:#0f172a
-    class extraction,inventory,checking,session,catalog code
+    class extraction,inventory,checking,session,chapters,catalog code
     class database database
     class exports data
 ```
@@ -4309,6 +4549,14 @@ do not override the database: editing an export does not update the catalog.
 Before a catalog exists, Inventory can read the saved inventory JSON, as
 described under [initializing the catalog from saved
 files](#initializing-the-catalog-from-saved-files).
+
+When we [added prose above `Hello`](#reusing-a-complete-chapter), we
+compared the chapter's `evidence` and `inputs` across three runs. The
+catalog keeps those two values in its `checked_sources` table. It
+creates the table the first time it updates a chapter's
+completion record. Even before a chapter has such a record, the checker
+can reuse the individual results it has already saved. Each example's
+`block_checks.json` shows its own result.
 
 Keeping related information in one database lets the catalog save source entries
 and associated result changes together. It also checks whether the state loaded
@@ -4513,14 +4761,15 @@ extractor are captured as current records. A protected example that was already
 current can stay current if the document and its saved metadata are unchanged.
 For that retention check, the inventory compares the metadata bytes without
 rereading the example's source files. Other protected earlier paths remain only
-as `retained_records`, with the source, project, both accumulated digests, and
-diagnostic line bounds needed to describe that earlier output. Line bounds are
-retained for diagnostics, not removal decisions. These rows contain no text,
-individual file digests, splitting provenance, or checking summary and are
-omitted from generated selections. Those example directories remain on disk.
-Checking omits the examples because the catalog lists them only in
-`retained_records`. The new selection lists only the selected examples written
-in this run.
+as `retained_records`, with the source, project, both accumulated digests,
+and line bounds for the earlier diagnostic location. The catalog keeps
+these rows so it can still clean up the old files. For example, a row
+can carry the verified filename-to-digest pairs in `effective_sources`
+that [cleanup uses for `latest/`](#full-extraction). It omits the block
+text, splitting provenance, and checking summary. The example directory
+is still on disk, but the checker passes it over because the catalog
+lists it only in `retained_records`. The selection for this run lists
+just the selected examples the extractor wrote.
 
 For API callers, `replace_source(partial=True)` without a complete
 `current_references` set preserves earlier paths without pruning them. The
@@ -4858,21 +5107,19 @@ and gives the corresponding cache entry and validation rules.
 
 ### Reusing the message example
 
-In [Updating previously extracted
-examples](#updating-previously-extracted-examples), we replace `"First"` with
-`"Updated"` in the first package declaration in `message_versions.rst`. That
-section shows how the edit affects the complete example directories.
+Earlier, in [Updating previously extracted
+examples](#updating-previously-extracted-examples), we changed the first
+declaration in `message_versions.rst` from `"First"` to `"Updated"`.
+That edit gave the first client a new example directory. Some of the
+files the extractor needed for that directory were already in its cache.
+We can follow those files through the same edit.
 
-Here, the same edit shows which files extraction can reuse from the cache. Start
-by extracting the [original four
-blocks](#repeating-a-client-after-changing-the-package) into `test_output`. That
-run can cache the two package declarations and a single shared copy of the
-client file.
-
-The first client (second code block) keeps the same ReST text, so extraction
-can reuse its cached `print_message.adb`. It combines that file with the
-updated `message.ads` to assemble the client's complete example. The four
-blocks below show the document after the edit.
+Start by extracting the [original four
+blocks](#repeating-a-client-after-changing-the-package) into `test_output`
+and keep that directory. That run lets the extractor save one cache entry
+for each package declaration. It can also save the procedure that appears
+in both client blocks. Make the same edit to the first declaration as
+before. Here is the document after the edit.
 
 ```rst
 Two versions of a message
@@ -4919,8 +5166,15 @@ The client text is repeated without changes.
 Each client must use the declaration that precedes it.
 ```
 
-From the directory containing the edited document, extract it twice and
-then check the examples.
+Now look at the two client blocks. Both still contain exactly the same
+`Print_Message` procedure. The difference is in the `message.ads` file
+beside each copy of the procedure. The extractor gives each client the
+declaration that precedes it in the chapter. For the first client, the
+second code block, that declaration now says `"Updated"`. For the last
+client, the fourth block, it still says `"Second"`.
+
+From the directory containing the edited document, run extraction twice
+using the build directory you kept, then check the examples.
 
 ```sh
 extract-code --build-dir test_output message_versions.rst
@@ -4928,77 +5182,68 @@ extract-code --build-dir test_output message_versions.rst
 check-code --build-dir test_output
 ```
 
-On the first extraction after the edit, one cache entry can already
-supply `print_message.adb` to both clients. The unchanged `"Second"`
-declaration can also use its earlier cache entry. The extractor splits the
-updated declaration if its entry is absent. On the second extraction, all
-four blocks can reuse cached splitting results. Both runs still assemble
-complete examples.
+After checking, open `run.log` in each client's directory. The first
+client printed `Updated` and the last printed `Second`. On the first
+extraction after the edit, the extractor could already load
+`print_message.adb` from the cache for both clients. It could also load
+the version of `message.ads` containing `"Second"`. If the version
+containing `"Updated"` was missing, the extractor had to split just that
+declaration. By the second extraction, it could reuse splitting results
+for all four blocks. It still assembled the complete examples on each run.
 
-When the splitting inputs stay the same, the `key` inside `extraction`
-in either client's `block_info.json` should match between runs. It
-identifies the [same client cache file](#loading-and-validating-a-cache-entry).
-Fresh splitting with the same inputs also gives the same key. The command
-does not save whether it loaded the entry on a particular run.
-`SourceCache.prepare()` sets `reused` on its returned object when it
-loads a validated entry.
+To find the cache entry shared by the two client blocks, look for `key`
+inside the `extraction` object in each client's `block_info.json`. When
+the splitting inputs stay the same between runs, the key identifies the
+[same cache file](#loading-and-validating-a-cache-entry). Fresh splitting
+also gives the same key for the same inputs. To tell which happened on a
+particular run, a caller can inspect `reused` on the object returned by
+`SourceCache.prepare()`. The command does not save that flag.
 
-The updated first code block needs `message.ads` containing `"Updated"`.
-Extraction loads compatible contents cached for that version, or splits
-the block again if none are available.
-
-The clients in the second and fourth code blocks have identical text and
-splitting settings, so both can use the same cached `print_message.adb`
-filename and contents. Extraction combines that client file with
-`message.ads` containing `"Updated"` for the second code block and `"Second"`
-for the fourth. Their `run.log` files therefore contain `Updated` and
-`Second`, respectively.
-
-The cache can also retain the earlier `message.ads` contents containing
-`"First"`. After extracting the original document and then its updated
-version, the cache can contain these four entries from this example:
+The cache can still contain the original `"First"` declaration even
+though neither client uses it now. After extracting both versions of
+the document, the four cache entries for this example can sit side by
+side in the build directory.
 
 ```text
 test_output/.rst_pipeline/extraction/
-|-- <first-declaration-key>.json
-|-- <second-declaration-key>.json
-|-- <updated-declaration-key>.json
-`-- <client-key>.json
+|-- 44ba6d37423fef39b9a460a94d1d2d7b42b7e428480674ba4a3ba8879a3fa1d0916bb647266be962e72b18ff8b7952ed9933afdc4eb01ebf6882ee4f11ea99f3.json
+|-- fcef53b66e352c1188f1d7180c2ec3d9011c36710154c6b8c014cd8a5aeb764c699ca337ca5e9ca24c6e21f6ae256092e3117be6f57a48c6bb6a6f149f5e2649.json
+|-- f1cd020da9445dc95092a07e0817a58e5341ad79215aa62c1c998305b359529e329c7cfd61ea32bca5cff0c167930d5d24cb3f86849d6c8332e5ee26e5685a25.json
+`-- 881443f4902d84139a5322941d9e5a95290aef7e16e5845b0914309a6edd3c52684b804891753c64c1ea609e948411d07445abdd1827c82a4aa78dfdc3f98b7b.json
 ```
 
-The declaration labels refer to the `"First"`, `"Second"`, and `"Updated"`
-versions of `message.ads`. Each label stands for a computed cache key. The two
-clients share one cache entry even though their complete example directories
-contain different package versions. Each cache file stores the splitting inputs
-and the filenames and source contents extracted from one code block, as shown in
-the [cache record below](#loading-and-validating-a-cache-entry).
+The first three files above hold the `"First"`, `"Second"`, and
+`"Updated"` versions of `message.ads`, in that order. The fourth file,
+whose name begins with `881443f4`, holds `print_message.adb`. The
+extractor can read that procedure from the same file for both clients.
+Let's open it and see exactly what they share.
 
 ### Loading and validating a cache entry
 
-The two client blocks above share one source-extraction cache file in
-`test_output/.rst_pipeline/extraction/`. Its filename is the cache `key`
-followed by `.json`. For the extraction shown here, the file is:
+The filename below is the splitting key for the shared client, followed
+by `.json`. Keep that filename in view as you read the cache entry.
 
 ```text
 test_output/.rst_pipeline/extraction/
-`-- 174f74f0c5001aeb99d16028815734ff2610a041e2e54a911b29ffdfe3a25af88616b186d29dfb7e686b35a6ff76e010276e94f74d86c537ad4cae5ac282f22d.json
+`-- 881443f4902d84139a5322941d9e5a95290aef7e16e5845b0914309a6edd3c52684b804891753c64c1ea609e948411d07445abdd1827c82a4aa78dfdc3f98b7b.json
 ```
 
-The following JSON excerpt shows the contents of this cache file, produced
-using the bundled configuration and GNATCHOP 16.1.0. Its `key` is the complete
-value from that run. The `revision` and `configuration` mappings are omitted
-from `inputs` here; calculating this key also requires those mappings.
+Here is what the extractor saved when it split the client with
+GNATCHOP 16.1.0. You can already see the filename, without `.json`,
+in the `key` field. The excerpt omits the `revision` and `configuration`
+mappings from `inputs`. Both also contributed to the key.
 
 ```json
 {
     "schema": 1,
-    "key": "174f74f0c5001aeb99d16028815734ff2610a041e2e54a911b29ffdfe3a25af88616b186d29dfb7e686b35a6ff76e010276e94f74d86c537ad4cae5ac282f22d",
+    "key": "881443f4902d84139a5322941d9e5a95290aef7e16e5845b0914309a6edd3c52684b804891753c64c1ea609e948411d07445abdd1827c82a4aa78dfdc3f98b7b",
     "inputs": {
         "schema": 1,
         "text_hash": "ed837604a54aca3c20d3cac003b961e3af665f69f55c5720103f3d463637ca2e83ee545a68dce69bb55f6a43eb66c0d76153b88675fd440ead3439d1c6ff91f4",
         "language": "ada",
         "manual_chop": false,
         "compiler_switches": ["-gnata"],
+        "configuration_pragmas": {},
         "gnat_selection": ["default", "16.1.0-1"],
         "tool": {
             "path": "/opt/ada/gnat/16.1.0-1/bin/gnatchop",
@@ -5015,35 +5260,38 @@ from `inputs` here; calculating this key also requires those mappings.
 }
 ```
 
-The `sources` list holds only the client's `print_message.adb` filename and
-contents. Each client's `message.ads` comes from the preceding package
-block when the complete example is assembled.
+Look at the single entry in `sources`. It gives the filename
+`print_message.adb` and the contents of the procedure. The `message.ads`
+that determines what the client prints comes from the preceding package
+block. The extractor adds that file later, when it assembles the complete
+example.
 
-The `text_hash` in `inputs` describes the UTF-8 bytes of the parsed
-block body, including a newline after `end Print_Message;`. The
-`content_hash` in the source entry describes the cached `content`, which
-ends at the semicolon. The two values differ because they describe
-different bytes.
+There is one small difference between the block text and the cached
+source that is easy to miss here. The parsed block body has a newline
+after `end Print_Message;`. The cached `content` ends at the semicolon.
+That final newline is why `text_hash` in `inputs` and `content_hash` in
+the source entry describe different bytes.
 
-Extraction also keeps a record of the cache information in each client's
-`block_info.json`. The last client's copy is in
+You can follow the same key back from either client. For the last client,
+open `block_info.json` in
 `test_output/projects/Messages/2b15bdec61fb4a59827edeac72c29312/`.
-The following excerpt shows the `key` inside its `extraction` object. The
-`inputs` mapping and all other fields are omitted:
+The excerpt below shows where to look. It leaves out the `inputs` mapping
+and the other fields so you can compare the key with the one above.
 
 ```json
 {
     "extraction": {
-        "key": "174f74f0c5001aeb99d16028815734ff2610a041e2e54a911b29ffdfe3a25af88616b186d29dfb7e686b35a6ff76e010276e94f74d86c537ad4cae5ac282f22d"
+        "key": "881443f4902d84139a5322941d9e5a95290aef7e16e5845b0914309a6edd3c52684b804891753c64c1ea609e948411d07445abdd1827c82a4aa78dfdc3f98b7b"
     }
 }
 ```
 
-In both files, the field is named `key`: it is a top-level field in the
-cache file and a field inside the `extraction` object in `block_info.json`.
-Both fields contain the same value. The `extraction` object also holds the
-full `inputs` mapping. The source contents remain in the separate cache
-file named by that key.
+Compare the `key` inside this client's `extraction` object with the
+top-level `key` in the cache entry above. Both contain the value beginning
+with `881443f4`. The extractor saves the full splitting inputs alongside
+that key in each client's `block_info.json`. To find the actual contents of
+`print_message.adb`, follow the key to its JSON file in
+`.rst_pipeline/extraction/`.
 
 The concrete key shown above depends on the full splitting inputs. A
 different toolchain installation or package revision can therefore produce

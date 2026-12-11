@@ -17,7 +17,7 @@ explanation](../../ARCHITECTURE.md#selecting-documents-for-incremental-extractio
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import stat
@@ -39,12 +39,14 @@ class Selection:
     source paths requiring extraction from the beginning, and removed with
     sorted absent source paths requiring output cleanup. reasons maps each
     selected path to a diagnostic explanation. Compatible unchanged sources
-    are omitted. Constructing this object does not validate the lists or
+    and their record paths are listed in retained_records. Constructing this object does not validate the lists or
     perform extraction, cleanup, or persistence.
     """
     changed: list[str]
     removed: list[str]
     reasons: dict[str, str]
+    retained_records: dict[str, list[str]]
+    warnings: dict[str, list[str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -69,7 +71,7 @@ class _Scope:
                                          for root in self.directories)
 
 
-def _scope(paths: list[str], store: inventory.Inventory) -> _Scope:
+def _scope(paths: list[str], store: inventory.Inventory, *, by_content: bool = False) -> _Scope:
     """Resolve positional source scope from the caller's working directory.
 
     paths names explicit files or existing directories. store supplies the
@@ -88,7 +90,7 @@ def _scope(paths: list[str], store: inventory.Inventory) -> _Scope:
         try:
             mode = path.stat().st_mode
         except FileNotFoundError:
-            if path.suffix.lower() != ".rst" and str(path) not in known_sources:
+            if not by_content and path.suffix.lower() != ".rst" and str(path) not in known_sources:
                 raise ValueError("Missing incremental scope: " + str(path))
             files.add(path)
         else:
@@ -209,9 +211,8 @@ def _current(store: inventory.Inventory, source: str,
         saved = block.extraction
         if not isinstance(saved, dict):
             return "unknown chopping provenance"
-        if block.manual_chop:
-            current = extraction_cache.inputs(block)
-        else:
+        tool = None
+        if not block.manual_chop:
             key = tuple(block.gnat_version)
             if key not in tools:
                 with toolchain_setup.environment(block, ("gnatchop",)) as env:
@@ -219,7 +220,7 @@ def _current(store: inventory.Inventory, source: str,
             tool = tools[key]
             if tool is None:
                 return "unknown chopping tool"
-            current = extraction_cache.inputs(block, tool_identity=tool)
+        current = extraction_cache.inputs(block, tool_identity=tool, provenance=provenance)
         if current is None or current != saved.get("inputs"):
             return "chopping inputs or tool changed"
     return None
@@ -227,7 +228,8 @@ def _current(store: inventory.Inventory, source: str,
 
 def select(build_dir: str | Path, paths: list[str],
            changed_files: list[str] | None = None,
-           since_commit: str | None = None, force: bool = False) -> Selection:
+           since_commit: str | None = None, force: bool = False,
+           by_content: bool = False) -> Selection:
     """Select full-source extraction and removal work within a required scope.
 
     Args:
@@ -237,6 +239,9 @@ def select(build_dir: str | Path, paths: list[str],
         changed_files (list[str], optional): Nonempty changed-file hints within scope.
             Explicit file scope accepts any suffix; other hints need a case-insensitive
             .rst suffix. This mode does not require Git.
+        by_content (bool): Determine changed sources from their contents and retained
+            extraction inputs. Explicitly missing files are passed to extraction so
+            they report an error alongside results for the other files in scope.
         since_commit (str, optional): [Git
             commit](https://git-scm.com/docs/gitglossary#def_commit) compared with the
             current [worktree](https://git-scm.com/docs/gitglossary#def_worktree),
@@ -276,7 +281,7 @@ def select(build_dir: str | Path, paths: list[str],
     subprocess environment; failure to clean those links can prevent retention.
     The caller performs the selected extraction and removal work.
     """
-    if (changed_files is None) == (since_commit is None):
+    if sum((changed_files is not None, since_commit is not None, by_content)) != 1:
         raise ValueError("Select exactly one incremental mode")
     if not paths:
         raise ValueError("Incremental extraction requires a source scope")
@@ -284,7 +289,7 @@ def select(build_dir: str | Path, paths: list[str],
         raise ValueError("Changed-files mode requires at least one path")
     invocation = Path.cwd()
     store = inventory.Inventory(build_dir, source_names=[])
-    scope = _scope(paths, store)
+    scope = _scope(paths, store, by_content=by_content)
     if since_commit is not None:
         candidates, hints = _git_selection(scope, since_commit, invocation)
     else:
@@ -306,12 +311,19 @@ def select(build_dir: str | Path, paths: list[str],
     tools: dict[tuple[str, ...], dict[str, str] | None] = {}
     changed: list[str] = []
     removed: list[str] = []
+    retained_records: dict[str, list[str]] = {}
     reasons: dict[str, str] = {}
+    warnings: dict[str, list[str]] = {}
     for path in sorted(candidates):
         source = str(path)
         try:
             mode = path.stat().st_mode
         except FileNotFoundError:
+            if by_content and path in scope.files:
+                # The ordinary extractor reports this input and still processes its siblings.
+                changed.append(source)
+                reasons[source] = "source is missing"
+                continue
             removed.append(source)
             reasons[source] = "source removed"
             continue
@@ -329,4 +341,8 @@ def select(build_dir: str | Path, paths: list[str],
         if reason is not None:
             changed.append(source)
             reasons[source] = reason
-    return Selection(changed, removed, reasons)
+        else:
+            retained_records[source] = list(store.sources[source]["records"])
+            if messages := store.sources[source].get("parser_warnings"):
+                warnings[source] = messages
+    return Selection(changed, removed, reasons, retained_records, warnings)

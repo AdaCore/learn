@@ -337,14 +337,15 @@ class TestCheckBlockCacheHitFail:
 
         record = _check_record(work_dir, json_file)
         before = record.read_bytes()
-        capsys.readouterr()
+        original = capsys.readouterr().out
+        assert "Failed to syntax check example" in original
 
         assert ccb.check_block(block, json_file, verbose=True) is True
 
         output = capsys.readouterr().out
 
         assert "already checked" in output
-        assert "Previous check of example has failed" in output
+        assert original in output
         assert record.read_bytes() == before
 
     def test_cached_none_status_ok_reruns(self, work_dir, capsys):
@@ -849,6 +850,30 @@ class TestCheckBlockCCompile:
     VALID_C_SOURCE = "int main(void) { return 0; }\n"
     INVALID_C_SOURCE = "this is not C at all !@#$\n"
 
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_link_order_is_independent_of_directory_order(self, work_dir, monkeypatch, reverse):
+        names = ["first.c", "last.c", "main.c"]
+        for name, value in zip(names, (1, 2)):
+            (work_dir / name).write_text(
+                "extern int value;\n"
+                "__attribute__((constructor)) static void set(void) { value = "
+                + str(value) + "; }\n")
+        (work_dir / "main.c").write_text(
+            "#include <stdio.h>\nint value;\n"
+            'int main(void) { printf("%d", value); return 0; }\n')
+        original = ccb.glob.glob
+        monkeypatch.setattr(ccb.glob, "glob", lambda pattern:
+                            sorted(names, reverse=reverse) if pattern == "*.c" else original(pattern))
+        block = _make_block(language="c", buttons=["run"], source_files=names)
+        block.project_main_file = "main.c"
+        metadata = str(work_dir / BLOCK_INFO_FILENAME)
+        block.to_json_file(metadata)
+
+        assert ccb.check_block(block, metadata, force_checks=True) is False
+        assert (work_dir / "run.log").read_text() == "2"
+        build = json.loads(_check_record(work_dir, metadata).read_text())["checks"]["BUILD"]
+        assert ast.literal_eval(build["cmdline"])[-3:] == names
+
     def test_c_compile_success(self, work_dir):
         """A valid C file with compile_it=True and buttons=['compile'] must return False."""
         src = work_dir / "main.c"
@@ -988,6 +1013,41 @@ begin
 end Main;
 """
 
+    @pytest.mark.parametrize("cleanup_fails", [False, True])
+    def test_fresh_proof_cleans_the_proof_only_project(
+        self, work_dir, monkeypatch, cleanup_fails
+    ):
+        (work_dir / "main.adb").write_text(self.SPARK_SOURCE)
+        project = ep.write_project_file(
+            main_file="main.adb", compiler_switches=["-gnata"], spark_mode=True)
+        block = _make_block(buttons=["prove"], source_files=["main.adb"])
+        block.spark_project_filename = project
+        assert block.project_filename is None
+        metadata = str(work_dir / BLOCK_INFO_FILENAME)
+        block.to_json_file(metadata)
+
+        # Leave real proof products from an earlier invocation in this directory.
+        with ccb.toolchain_setup.environment(block, ("gnatprove",)) as env:
+            subprocess.run(["gnatprove", "-P", project, "--level=0"],
+                           env=env, check=True, capture_output=True)
+
+        original = subprocess.check_output
+        commands = []
+
+        def observe(command, **kwargs):
+            if os.path.basename(command[0]) == "gnatprove" and "-P" in command:
+                commands.append(tuple(command[1:]))
+                if cleanup_fails and "--clean" in command:
+                    raise subprocess.CalledProcessError(
+                        1, command, output=b"fixture cleanup failure")
+            return original(command, **kwargs)
+
+        monkeypatch.setattr(subprocess, "check_output", observe)
+        assert ccb.check_block(block, metadata, force_checks=True) is cleanup_fails
+        assert commands[0] == ("-P", project, "--clean")
+        proof_commands = [cmd for cmd in commands if "--clean" not in cmd]
+        assert len(proof_commands) == (0 if cleanup_fails else 1)
+
     def test_ada_gnatprove_language_c_else(self, work_dir):
         """A block with language="c" and prove_it=True must return True:
         proving only supports Ada, so a non-Ada block takes the "wrong
@@ -1030,7 +1090,7 @@ end Main;
             os.path.join(info.TOOLCHAIN_PATH["root"], "gnatprove",
                          pinned_version, "bin", "gnatprove"),
             "--version",
-        ], text=True).partition("\n")[0]
+        ], text=True).rstrip()
 
         block = _make_block(
             buttons=["no"],
@@ -1055,8 +1115,9 @@ end Main;
 
         recorded = json.loads(
             _check_record(work_dir, json_file).read_text())["checks"]
-        assert recorded["PROVE"]["version"] == expected_banner, \
+        assert recorded["PROVE"]["version"] == expected_banner.partition("\n")[0], \
             "The proof must use the selected GNATprove version"
+        assert recorded["PROVE"]["version_report"] == expected_banner
         proved_with = ast.literal_eval(recorded["PROVE"]["cmdline"])
         assert "--function-sandboxing=off" in proved_with, \
             "the supported command line must disable function sandboxing: " \
@@ -3943,6 +4004,8 @@ class TestCacheInputInvalidation:
             "legacy",
             "missing_fingerprint",
             "wrong_fingerprint",
+            "legacy_diagnostics",
+            "malformed_diagnostics",
             "missing_phase",
             "phase_incomplete",
             "status_string",
@@ -3968,6 +4031,10 @@ class TestCacheInputInvalidation:
             data["fingerprint"] = None
         elif damage == "wrong_fingerprint":
             data["fingerprint"] = "different inputs"
+        elif damage == "legacy_diagnostics":
+            del data["diagnostics"]
+        elif damage == "malformed_diagnostics":
+            data["diagnostics"] = [{"kind": "error"}]
         elif damage == "missing_phase":
             data["checks"].pop("SYNTAX")
         elif damage == "phase_incomplete":

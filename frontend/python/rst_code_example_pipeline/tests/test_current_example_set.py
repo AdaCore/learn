@@ -9,17 +9,20 @@ for examples that still exist.
 import inspect
 import json
 from pathlib import Path
+import shutil
 
 import pytest
 
 from rst_code_example_pipeline import blocks, identities
 from rst_code_example_pipeline.inventory import Inventory
+from .inventory_helpers import sha
 from .identity_helpers import (
     all_bytes,
     check_command,
     printed_program,
     extract_command,
     records,
+    run,
     section,
     simple_program,
 )
@@ -207,6 +210,218 @@ def test_removed_project_is_cleaned_when_a_selected_project_is_renamed(tmp_path,
     assert current[11][1].project == "New"
     assert not old_path.parent.exists()
     assert all_bytes(kept_path.parent) == kept
+
+
+@pytest.mark.parametrize("old_first", [False, True])
+def test_moved_project_changes_owner_only_within_a_full_source_scope(tmp_path, old_first):
+    build = tmp_path / "build"
+    old, new = tmp_path / "records.rst", tmp_path / "arrays.rst"
+    body = lesson((10,), "Move")
+    old.write_text(body)
+    new.write_text("Arrays.\n")
+    successful(old, build)
+    new.write_text(body)
+    old.write_text("Records.\n")
+
+    partial = extract_command(new, build)
+    assert partial.returncode != 0
+    assert "Duplicate complete example" in partial.stdout + partial.stderr
+    sources = (old, new) if old_first else (new, old)
+    result = run("extract-code", "--build-dir", build, *sources, cwd=tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert by_value(build)[10][1].rst_file == str(new)
+    old.write_text(body)
+    duplicate = run("extract-code", "--build-dir", build, *sources, cwd=tmp_path)
+    assert duplicate.returncode != 0
+    assert "Duplicate complete example" in duplicate.stdout + duplicate.stderr
+
+
+def test_move_after_targeted_extraction_retained_only_ownership(tmp_path):
+    build = tmp_path / "build"
+    old, new = tmp_path / "records.rst", tmp_path / "arrays.rst"
+    move = lesson((10,), "Move")
+    old.write_text(move + lesson((20,), "Other"))
+    original = successful(old, build)[10][0]
+    old.write_text(move + lesson((21,), "Other"))
+    successful(old, build, line=selected_line(old, 21))
+    old.write_text(lesson((21,), "Other"))
+    new.write_text(move)
+    entry = Inventory(build).sources[str(old)]
+    assert original.relative_to(build).as_posix() in entry["retained_records"]
+
+    result = run("extract-code", "--build-dir", build, new, old, cwd=tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert by_value(build)[10][1].rst_file == str(new)
+
+
+@pytest.mark.parametrize("old_keeps_example", [False, True])
+def test_transfer_checks_the_examples_still_in_the_former_owners_project(tmp_path, old_keeps_example):
+    build = tmp_path / "build"
+    old, new = tmp_path / "records.rst", tmp_path / "arrays.rst"
+    old.write_text(lesson((10,), "Shared"))
+    successful(old, build)
+    remaining = (10, 20) if old_keeps_example else (20,)
+    old.write_text(lesson(remaining, "Shared"))
+    new.write_text(lesson((10,), "Shared"))
+
+    # The new source is processed first, while the catalog still names the old owner.
+    result = run("extract-code", "--build-dir", build, new, old, cwd=tmp_path)
+    if old_keeps_example:
+        assert result.returncode != 0
+        assert "Duplicate complete example" in result.stdout + result.stderr
+        expected_owner = old
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        expected_owner = new
+    current = by_value(build)
+    assert current[10][1].rst_file == str(expected_owner)
+    assert current[20][1].rst_file == str(old)
+    owner = Inventory(build).sources[str(expected_owner)]
+    assert current[10][0].relative_to(build).as_posix() in owner["records"]
+
+
+def test_restored_directory_without_a_catalog_record_cannot_transfer_ownership(tmp_path):
+    build = tmp_path / "build"
+    old, new = tmp_path / "records.rst", tmp_path / "arrays.rst"
+    old.write_text(lesson((10, 20)))
+    original = successful(old, build)[10][0]
+    reference = original.relative_to(build).as_posix()
+    backup = tmp_path / "backup"
+    shutil.copytree(original.parent, backup)
+    old.write_text(lesson((20,)))
+    successful(old, build)
+    assert not original.parent.exists()
+    assert reference not in Inventory(build).sources[str(old)]["records"]
+
+    shutil.copytree(backup, original.parent)
+    new.write_text(lesson((10,)))
+    result = run("extract-code", "--build-dir", build, new, old, cwd=tmp_path)
+    assert result.returncode != 0
+    assert "Duplicate complete example" in result.stdout + result.stderr
+    assert reference not in Inventory(build).sources[str(new)]["records"]
+
+
+def test_cleanup_after_targeted_extraction_removes_retired_generated_files(tmp_path):
+    build, source = tmp_path / "build", tmp_path / "lesson.rst"
+    move = lesson((10,), "Move")
+    source.write_text(move + lesson((20,), "Other"))
+    previous = successful(source, build)[10][0]
+    source.write_text(move + lesson((21,), "Other"))
+    successful(source, build, line=selected_line(source, 21))
+    source.write_text(lesson((21,), "Other"))
+    successful(source, build)
+    assert not previous.parent.exists()
+    assert not (previous.parent.parent / "latest").exists()
+
+
+def test_move_from_legacy_public_records_without_inventory(tmp_path):
+    build = tmp_path / "build"
+    old, new = tmp_path / "records.rst", tmp_path / "arrays.rst"
+    move = lesson((10,), "Move")
+    old.write_text(move)
+    successful(old, build)
+    for name in ("catalog.sqlite3", "inventory.json"):
+        (build / ".rst_pipeline" / name).unlink()
+    old.write_text("Records.")
+    new.write_text(move)
+    result = run("extract-code", "--build-dir", build, new, old, cwd=tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert by_value(build)[10][1].rst_file == str(new)
+
+
+def test_dotted_project_has_its_own_latest_directory(tmp_path):
+    build, source = tmp_path / "build", tmp_path / "chapter.rst"
+    child = lesson((20,), "Parent.Child")
+    source.write_text(lesson((10,), "Parent") + child)
+    successful(source, build)
+    source.write_text(child)
+    successful(source, build)
+    assert not (build / "projects/Parent/latest").exists()
+    assert (build / "projects/Parent/Child/latest/main.c").is_file()
+
+
+def test_latest_cleanup_uses_files_recorded_by_the_catalog(tmp_path):
+    build = tmp_path / "build"
+    source = tmp_path / "lesson.rst"
+    source.write_text(lesson((10,), "Old"))
+    old = successful(source, build)[10][0]
+    latest = old.parent.parent / "latest"
+    (latest / "main.c").write_text("private replacement")
+    metadata = json.loads(old.read_text())
+    metadata["effective_sources"] = identities.source_snapshot(latest, ["main.c"])
+    old.write_text(json.dumps(metadata))
+
+    source.write_text(lesson((20,), "New"))
+    successful(source, build)
+    assert (latest / "main.c").read_text() == "private replacement"
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["matches", "changed"])
+def test_cleanup_after_legacy_import_requires_verified_generated_bytes(tmp_path, edited):
+    source, build = tmp_path / "chapter.rst", tmp_path / "build"
+    source.write_text(lesson((10,), "Old"))
+    old = successful(source, build)[10][0]
+    latest = old.parent.parent / "latest/main.c"
+    original = latest.read_bytes()
+    # Import the public metadata and the files actually present in a legacy build.
+    for name in ("catalog.sqlite3", "inventory.json"):
+        (build / ".rst_pipeline" / name).unlink()
+    contents = b"different bytes" if edited else original
+    (old.parent / "main.c").write_bytes(contents)
+    store = Inventory(build)
+    store.save()
+    record = store.sources[str(source)]["records"][old.relative_to(build).as_posix()]
+    assert record["block"]["effective_sources"]["main.c"] == sha(original)
+    assert record["files"]["main.c"] == sha(contents)
+    source.write_text(lesson((20,), "New"))
+    successful(source, build)
+    assert not old.parent.exists()
+    if edited:
+        assert latest.read_bytes() == original
+    else:
+        assert not latest.parent.exists()
+
+
+@pytest.mark.parametrize("entry_kind", ["directory", "symlink"])
+def test_retired_project_preserves_nonregular_entries_in_latest(tmp_path, entry_kind):
+    source, build = tmp_path / "chapter.rst", tmp_path / "build"
+    source.write_text(lesson((10,), "Old"))
+    old = successful(source, build)[10][0]
+    latest = old.parent.parent / "latest"
+    generated = latest / "main.c"
+    replacement = tmp_path / "replacement.c"
+    if entry_kind == "symlink":
+        replacement.write_bytes(generated.read_bytes())
+        generated.unlink()
+        generated.symlink_to(replacement)
+    else:
+        (latest / "notes").mkdir()
+        (latest / "notes/private.txt").write_text("keep")
+
+    source.write_text(lesson((20,), "New"))
+    successful(source, build)
+    assert not old.parent.exists()
+    if entry_kind == "symlink":
+        assert generated.is_symlink() and generated.resolve() == replacement
+    else:
+        assert (latest / "notes/private.txt").read_text() == "keep"
+
+
+@pytest.mark.parametrize("foreign_file", [False, True])
+def test_retired_latest_requires_exact_generated_contents(tmp_path, foreign_file):
+    build = tmp_path / "build"
+    source = tmp_path / "lesson.rst"
+    source.write_text(lesson((10,), "Old"))
+    old = successful(source, build)[10][0]
+    latest = old.parent.parent / "latest"
+    assert latest.is_dir()
+    if foreign_file:
+        (latest / "notes").write_text("private")
+    source.write_text(lesson((20,), "New"))
+    successful(source, build)
+    assert latest.exists() == foreign_file
+    if foreign_file:
+        assert (latest / "notes").read_text() == "private"
 
 
 @pytest.mark.toolchain

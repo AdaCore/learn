@@ -687,7 +687,34 @@ def _refresh_unselected(project_dir: Path,
     return verified
 
 
-def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None) -> bool:
+def _release_moved_example(root: Path, owner: str, reference: str, project: str,
+                           directory: Path, cache: extraction_cache.SourceCache) -> bool:
+    """Release a catalog-owned example only when its in-scope source dropped it."""
+    store = inventory.Inventory(root, source_names=[owner])
+    if not store.catalog.exists:
+        # Import public records from older builds before transferring ownership.
+        store.save()
+    entry = store.sources.get(owner)
+    if entry is None or (reference not in entry["records"] and
+                         reference not in entry.get("retained_records", {})):
+        return False
+    data = Path(owner).read_bytes()
+    if inventory.digest(data) == entry["source_hash"] and entry["complete"]:
+        return False
+    text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    candidates = [(i, block) for i, block in enumerate(blocks.Block.get_blocks_from_rst(owner, text))
+                  if isinstance(block, blocks.CodeBlock) and block.language in ("ada", "c")
+                  and block.project == project]
+    if candidates:
+        current, errors = _current_examples(candidates, directory, cache)
+        if errors or Path(reference).parent.name in current:
+            return False
+    store.release_record(owner, reference)
+    return not (root / reference).parent.exists()
+
+
+def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None,
+                 *, refreshing_sources: frozenset[str] = frozenset()) -> bool:
     """Extract one document's code examples below the current working directory.
 
     The function holds [execution.extract_build()](execution.py) while loading
@@ -807,7 +834,7 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
     with execution.extract_build(caller_directory):
         source_inventory = inventory.Inventory(caller_directory, source_names=[rst_file])
         try:
-            return _analyze_file(rst_file, extracted_projects_list_file, source_inventory)
+            return _analyze_file(rst_file, extracted_projects_list_file, source_inventory, refreshing_sources)
         except (Exception, SystemExit):
             try:
                 source_inventory.invalidate_source(rst_file)
@@ -819,7 +846,7 @@ def analyze_file(rst_file: str, extracted_projects_list_file: str | None = None)
 
 
 def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
-                  source_inventory: inventory.Inventory) -> bool:
+                  source_inventory: inventory.Inventory, refreshing_sources: frozenset[str]) -> bool:
     """Extract one document using the current directory as the build root.
 
     This implementation is called by [analyze_file()](extract_projects.py). It reads
@@ -853,9 +880,15 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
     raw_content = Path(rst_file).read_bytes()
     content = raw_content.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
+    parser_warnings = []
+
+    def warn(message):
+        parser_warnings.append(message)
+        print(message)
+
     all_blocks = list(enumerate(filter(
         lambda b: b.language in ["ada", "c"] if isinstance(b, blocks.CodeBlock) else True,
-        blocks.Block.get_blocks_from_rst(rst_file, content)
+        blocks.Block.get_blocks_from_rst(rst_file, content, warning=warn)
     )))
 
     code_blocks = [(i, b) for i, b in all_blocks if isinstance(b, blocks.CodeBlock)]
@@ -996,6 +1029,13 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
                          if reference in owned_records and "files" in owned_records[reference]
                          else (source_inventory.catalog.records(references=[reference]).get(reference)
                                if not destination.is_symlink() else None))
+                if (ref_block is not None and not destination.is_symlink()
+                        and ref_block.rst_file != rst_file and ref_block.rst_file in refreshing_sources
+                        and (saved is None or saved["source"] == ref_block.rst_file)
+                        and ref_block.project == project
+                        and _release_moved_example(Path(work_dir), ref_block.rst_file, reference, project,
+                                                   directory, source_cache)):
+                    ref_block = saved = None
                 if (ref_block is None and saved is not None and saved["source"] != rst_file):
                     preserved_directories.add(destination.resolve())
                     old = saved["record"]["block"]
@@ -1190,7 +1230,7 @@ def _analyze_file(rst_file: str, extracted_projects_list_file: str | None,
         partial=bool(code_block_at),
         extraction=extraction_cache.source_provenance(),
         current_references=current_references if code_block_at else None,
-        preserved=preserved_records)
+        preserved=preserved_records, parser_warnings=parser_warnings)
 
     if extr_prjs is not None and extracted_projects_list_file is not None:
         extr_prjs.replace_records(rst_file, emitted_records, work_dir)
@@ -1222,14 +1262,21 @@ if __name__ == "__main__":  # pragma: no cover
     parser.add_argument('--force-extraction', action='store_true',
                         help='Split sources again; incremental modes refresh every present source discovered in scope')
 
+    parser.add_argument('--check-unchanged', action='store_true',
+                        help='Include retained records from unchanged in-scope documents in the checking selection')
+
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--changed-files', nargs='+', metavar='PATH',
                       help='Changed paths inside scope; place source scope before this option')
+    mode.add_argument('--by-content', action='store_true',
+                      help='Compare source bytes with the retained extraction, without Git change hints')
     mode.add_argument('--since-commit', metavar='REV',
                       help='Select scoped Git changes from REV to the current working tree')
 
     args = parser.parse_args()
-    incremental_mode = args.changed_files is not None or args.since_commit is not None
+    incremental_mode = args.by_content or args.changed_files is not None or args.since_commit is not None
+    if args.check_unchanged and (not incremental_mode or args.extracted_projects is None):
+        parser.error('--check-unchanged requires an incremental mode and --extracted_projects')
     if incremental_mode and args.code_block_at:
         parser.error('incremental extraction cannot be combined with --code-block-at')
 
@@ -1259,18 +1306,25 @@ if __name__ == "__main__":  # pragma: no cover
 
     build_dir = os.path.abspath(build_dir)
     removed_sources: list[str] = []
+    retained_records: dict[str, list[str]] = {}
+    parser_warnings = {}
+    source_scope = [Path(name).resolve() for name in args.rst_files]
     if incremental_mode:
         try:
             selection = incremental.select(
                 build_dir, args.rst_files, changed_files=args.changed_files,
-                since_commit=args.since_commit, force=force_extraction)
+                since_commit=args.since_commit, force=force_extraction, by_content=args.by_content)
         except (OSError, ValueError, TypeError, RuntimeError, RecursionError) as error:
             fmt_utils.error("Incremental selection", str(error))
             exit(1)
         args.rst_files = selection.changed
         removed_sources = selection.removed
-        for source, reason in selection.reasons.items():
-            print("Incremental extraction: " + source + ": " + reason)
+        if args.check_unchanged:
+            retained_records = selection.retained_records
+        parser_warnings = selection.warnings
+        if verbose or not args.by_content:
+            for source, reason in selection.reasons.items():
+                print("Incremental extraction: " + source + ": " + reason)
 
     if not os.path.exists(build_dir):
         os.makedirs(build_dir)
@@ -1279,8 +1333,11 @@ if __name__ == "__main__":  # pragma: no cover
 
     if extracted_projects is not None:
         try:
-            ProjectsList(records={}, sources={} if incremental_mode else None).to_json_file(
-                extracted_projects)
+            initial = ProjectsList(records={}, sources={} if incremental_mode else None)
+            if retained_records:
+                initial.records = retained_records
+                initial.refresh_inventory(build_dir)
+            initial.to_json_file(extracted_projects)
         except (OSError, ValueError, TypeError) as error:
             fmt_utils.error(extracted_projects, str(error))
             test_error = True
@@ -1295,9 +1352,27 @@ if __name__ == "__main__":  # pragma: no cover
             fmt_utils.error(source, str(error))
             test_error = True
 
-    for f in args.rst_files:
+    refreshing_sources = frozenset(identities.source_path(f) for f in args.rst_files) if not code_block_at else frozenset()
+    sources = args.rst_files
+    if args.by_content:
+        # Keep positional order for diagnostics, including when a mixture of
+        # retained and freshly parsed sources emits warnings.
+        positions = {path: i for i, path in reversed(list(enumerate(source_scope)))}
+
+        def source_order(name):
+            path = Path(name)
+            return min(positions[p] for p in (path, *path.parents) if p in positions), name
+
+        sources = sorted(set(sources) | parser_warnings.keys(), key=source_order)
+    elif parser_warnings:
+        sources = sorted(set(sources) | parser_warnings.keys())
+    for f in sources:
+        if f in parser_warnings:
+            for message in parser_warnings[f]:
+                print(message)
+            continue
         try:
-            analysis_error = analyze_file(f, extracted_projects)
+            analysis_error = analyze_file(f, extracted_projects, refreshing_sources=refreshing_sources)
         except (OSError, ValueError, TypeError) as error:
             fmt_utils.error(f, str(error))
             analysis_error = True

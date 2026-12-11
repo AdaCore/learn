@@ -323,6 +323,21 @@ class TestCatalogReadOnly:
 # ---------------------------------------------------------------------------
 
 class TestCanonicalEvidence:
+    def test_proof_version_report_survives_publication_and_export(self, tmp_path):
+        store, _, reference, metadata, block = _stored(tmp_path)
+        result = _evidence(block)
+        driver = "GNATprove 16.1"
+        report = driver + "\nWhy3 for gnatprove version 1.8.2\n/bin/z3: Z3 version 4.15.4"
+        result["checks"]["PROVE"].update(version=driver, version_report=report)
+        token = store.catalog.token(reference)
+        assert token is not None
+        store.catalog.publish(reference, result, token, result["fingerprint"])
+        assert store.catalog.query_results(phase="PROVE", version=driver) == [
+            {"reference": reference, "result": result}
+        ]
+        exported = checks.BlockCheck.from_json_file(str(metadata.with_name(constants.BLOCK_CHECKS_FILENAME)))
+        assert exported and exported.checks["PROVE"].version_report == report
+
     @pytest.mark.parametrize("status", [False, True])
     def test_full_evidence_roundtrip_and_separate_process_reopen(
         self, tmp_path, status
@@ -399,6 +414,8 @@ class TestCanonicalEvidence:
             pytest.param(("checks", "BUILD", "status_ok"), "true", id="status"),
             pytest.param(("checks", "BUILD", "returncode"), True, id="returncode"),
             pytest.param(("checks", "BUILD", "version"), [], id="version"),
+            pytest.param(("checks", "PROVE", "version_report"), [], id="proof-report-type"),
+            pytest.param(("checks", "BUILD", "version_report"), "report", id="proof-report-phase"),
             pytest.param(("checks", "BUILD", "cmdline"), {}, id="command"),
             pytest.param(("checks", "BUILD", "logfile"), 1, id="log"),
             pytest.param(("checks", "BUILD", "invented"), "value", id="extra"),

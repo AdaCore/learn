@@ -61,39 +61,22 @@ help:                                                                          #
 		' $(MAKEFILE_LIST)
 
 
-file_found = $(or $(and $(wildcard $(1)),1),0)
+# Resolve hidden files, wildcard matches and directory prefixes once for
+# both the course checks and the source archive.
+hidden_content_entries := $(if $(strip $(HIDDEN_CONTENTS)),$(file <$(HIDDEN_CONTENTS)))
+hidden_paths := $(patsubst %/,%,$(foreach entry,$(hidden_content_entries),$(wildcard $(CONTENT_DIR)/$(entry))))
+hidden_patterns := $(hidden_paths) $(addsuffix /%,$(hidden_paths))
 
-rst_hidden_files = \
-	$(foreach fr,$(shell cat $(1)),$(shell find $(CONTENT_DIR)/$(fr) -type f))
-
-filter_rst_files = \
-	$(eval RST_HIDDEN_FILES := $(call rst_hidden_files,$(1)) ) \
-	$(foreach f,$(2),\
-		$(if $(findstring $(f),$(RST_HIDDEN_FILES)),,$(f)))
-
-get_filtered_rst_files = \
-	$(if $(findstring 0,$(call file_found,$(1))),\
-		$(2),\
-		$(call filter_rst_files,$(1),$(2)))
-
-get_rst_files = \
-	$(eval DIR_LEVELS := $(2)) \
-	$(if $(findstring 0,$(DIR_LEVELS)),\
-		$(eval ALL_RST_FILES := $(wildcard $(CONTENT_DIR)/$(1)/*.rst)), \
-		$(eval ALL_RST_FILES := $(wildcard $(CONTENT_DIR)/$(1)/**/*.rst)) \
-	) \
-	$(call get_filtered_rst_files,$(HIDDEN_CONTENTS),$(ALL_RST_FILES))
+course_chapter_dir = $(CONTENT_DIR)/courses/$(1)/$(if $(filter advanced-ada,$(1)),parts,chapters)
+course_chapters = $(wildcard $(call course_chapter_dir,$(1))/$(if $(filter advanced-ada,$(1)),*/*.rst,*.rst))
+course_rst_files = $(filter-out $(hidden_patterns),$(call course_chapters,$(1)))
+RST_FILES = $(call course_rst_files,$(COURSE))
 
 define test_content
-	$(eval MAX_SRC_COLUMNS := $(1))
-	$(eval DIR_LEVELS := $(2))
-	$(eval CONTENT_CHAPTERS := $(3))
-	$(if $(findstring 1,$(strip $(TEST_LAMBDA))), \
-		$(eval TEST_OPTIONS_EXT := $(TEST_OPTIONS)), \
-		$(eval TEST_OPTIONS_EXT := $(TEST_OPTIONS) --max-columns $(MAX_SRC_COLUMNS)) \
-	)
-	$(eval RST_FILES := $(call get_rst_files,$(CONTENT_CHAPTERS),$(DIR_LEVELS)))
-	@$(TEST_DRIVER) $(TEST_OPTIONS_EXT) $(RST_FILES)
+	$(eval COURSE := $(patsubst test_content_courses_%,%,$@))
+	$(if $(wildcard $(call course_chapter_dir,$(COURSE))/.),,$(error Missing chapters directory for $(COURSE)))
+	@$(call retire_course_chapters,$(COURSE))
+	@$(if $(strip $(RST_FILES)),$(TEST_DRIVER) $(TEST_OPTIONS) $(if $(filter 1,$(strip $(TEST_LAMBDA))),,--max-columns $(1)) $(RST_FILES),echo "No visible chapters in $(COURSE).")
 	@echo ""
 endef
 
@@ -101,109 +84,110 @@ endef
 test_content_courses_intro-to-ada:                                             ## Test course: Intro to Ada.
 	@echo "===== INTRO TO ADA ====="
 	$(eval MAX_SRC_COLUMNS := 50)
-	$(eval DIR_LEVELS := 0)
-	$(eval CONTENT_CHAPTERS := courses/intro-to-ada/chapters)
-	$(call test_content,$(MAX_SRC_COLUMNS),$(DIR_LEVELS),$(CONTENT_CHAPTERS))
+	$(call test_content,$(MAX_SRC_COLUMNS))
 
 test_content_courses_intro-to-spark:                                           ## Test course: Intro to SPARK.
 	@echo "===== INTRO TO SPARK ====="
 	$(eval MAX_SRC_COLUMNS := 80)
-	$(eval DIR_LEVELS := 0)
-	$(eval CONTENT_CHAPTERS := courses/intro-to-spark/chapters)
-	$(call test_content,$(MAX_SRC_COLUMNS),$(DIR_LEVELS),$(CONTENT_CHAPTERS))
+	$(call test_content,$(MAX_SRC_COLUMNS))
 
 test_content_courses_intro-to-embedded-sys-prog:                               ## Test course: Intro to Embedded System Programming.
 	@echo "===== INTRO TO EMBEDDED SYS PROG ====="
 	$(eval MAX_SRC_COLUMNS := 80)
-	$(eval DIR_LEVELS := 0)
-	$(eval CONTENT_CHAPTERS := courses/intro-to-embedded-sys-prog/chapters)
-	$(call test_content,$(MAX_SRC_COLUMNS),$(DIR_LEVELS),$(CONTENT_CHAPTERS))
+	$(call test_content,$(MAX_SRC_COLUMNS))
 
 test_content_courses_advanced-ada:                                             ## Test course: Advanced Ada.
 	@echo "===== ADVANCED ADA ====="
 	$(eval MAX_SRC_COLUMNS := 50)
-	$(eval DIR_LEVELS := 1)
-	$(eval CONTENT_CHAPTERS := courses/advanced-ada/parts)
-	$(call test_content,$(MAX_SRC_COLUMNS),$(DIR_LEVELS),$(CONTENT_CHAPTERS))
+	$(call test_content,$(MAX_SRC_COLUMNS))
 
 test_content_courses_advanced-spark:                                           ## Test course: Advanced SPARK.
 	@echo "===== ADVANCED SPARK ====="
 	$(eval MAX_SRC_COLUMNS := 80)
-	$(eval DIR_LEVELS := 0)
-	$(eval CONTENT_CHAPTERS := courses/advanced-spark/chapters)
-	$(call test_content,$(MAX_SRC_COLUMNS),$(DIR_LEVELS),$(CONTENT_CHAPTERS))
+	$(call test_content,$(MAX_SRC_COLUMNS))
 
 test_content_courses_ada-in-practice:                                          ## Test course: Ada In Practice.
 	@echo "===== ADA IN PRACTICE ====="
 	$(eval MAX_SRC_COLUMNS := 80)
-	$(eval DIR_LEVELS := 0)
-	$(eval CONTENT_CHAPTERS := courses/ada-in-practice/chapters)
-	$(call test_content,$(MAX_SRC_COLUMNS),$(DIR_LEVELS),$(CONTENT_CHAPTERS))
+	$(call test_content,$(MAX_SRC_COLUMNS))
 
 test_content_courses_whats-new-in-ada-2022:                                    ## Test course: What's New in Ada 2022.
 	@echo "===== WHAT'S NEW IN ADA 2022 ====="
 	$(eval MAX_SRC_COLUMNS := 80)
-	$(eval DIR_LEVELS := 0)
-	$(eval CONTENT_CHAPTERS := courses/whats-new-in-ada-2022/chapters)
-	$(call test_content,$(MAX_SRC_COLUMNS),$(DIR_LEVELS),$(CONTENT_CHAPTERS))
+	$(call test_content,$(MAX_SRC_COLUMNS))
 
 test_content_courses_SPARK_for_the_MISRA_C_Developer:                          ## Test course: SPARK for the MISRA-C Developer.
 	@echo "===== SPARK FOR MISRA C DEV ====="
 	$(eval MAX_SRC_COLUMNS := 80)
-	$(eval DIR_LEVELS := 0)
-	$(eval CONTENT_CHAPTERS := courses/SPARK_for_the_MISRA_C_Developer/chapters)
-	$(call test_content,$(MAX_SRC_COLUMNS),$(DIR_LEVELS),$(CONTENT_CHAPTERS))
+	$(call test_content,$(MAX_SRC_COLUMNS))
 
 test_content_courses_Ada_For_The_CPP_Java_Developer:                           ## Test course: Ada for the C++/Java Developer.
 	@echo "===== ADA FOR THE CPP JAVA DEV ====="
 	$(eval MAX_SRC_COLUMNS := 80)
-	$(eval DIR_LEVELS := 0)
-	$(eval CONTENT_CHAPTERS := courses/Ada_For_The_CPP_Java_Developer/chapters)
-	$(call test_content,$(MAX_SRC_COLUMNS),$(DIR_LEVELS),$(CONTENT_CHAPTERS))
+	$(call test_content,$(MAX_SRC_COLUMNS))
 
 test_content_courses_Ada_For_The_Embedded_C_Developer:                         ## Test course: Ada for the Embedded C Developer.
 	@echo "===== ADA FOR THE EMBEDDED C DEV ====="
 	$(eval MAX_SRC_COLUMNS := 80)
-	$(eval DIR_LEVELS := 0)
-	$(eval CONTENT_CHAPTERS := courses/Ada_For_The_Embedded_C_Developer/chapters)
-	$(call test_content,$(MAX_SRC_COLUMNS),$(DIR_LEVELS),$(CONTENT_CHAPTERS))
+	$(call test_content,$(MAX_SRC_COLUMNS))
 
 test_content_courses_GNAT_Toolchain_Intro:                                     ## Test course: Intro to the GNAT Toolchain.
 	@echo "===== GNAT TOOLCHAIN INTRO ====="
 	$(eval MAX_SRC_COLUMNS := 80)
-	$(eval DIR_LEVELS := 0)
-	$(eval CONTENT_CHAPTERS := courses/GNAT_Toolchain_Intro/chapters)
-	$(call test_content,$(MAX_SRC_COLUMNS),$(DIR_LEVELS),$(CONTENT_CHAPTERS))
+	$(call test_content,$(MAX_SRC_COLUMNS))
 
 ##@ Test source-code examples of various courses
 test_content_courses:                                                          ## Test all published courses.
-test_content_courses:  \
-	test_content_courses_intro-to-ada \
-	test_content_courses_intro-to-spark \
-	test_content_courses_intro-to-embedded-sys-prog \
-	test_content_courses_advanced-ada \
-	test_content_courses_whats-new-in-ada-2022 \
-	test_content_courses_SPARK_for_the_MISRA_C_Developer \
-	test_content_courses_Ada_For_The_CPP_Java_Developer \
-	test_content_courses_Ada_For_The_Embedded_C_Developer \
-	test_content_courses_GNAT_Toolchain_Intro
+example_courses := intro-to-ada intro-to-spark intro-to-embedded-sys-prog \
+	advanced-ada advanced-spark ada-in-practice whats-new-in-ada-2022 SPARK_for_the_MISRA_C_Developer \
+	Ada_For_The_CPP_Java_Developer Ada_For_The_Embedded_C_Developer GNAT_Toolchain_Intro
+hidden_books := $(if $(strip $(HIDDEN_BOOKS)),$(file <$(HIDDEN_BOOKS)))
+hidden_book_dirs := $(abspath $(foreach book,$(hidden_books),$(wildcard $(CONTENT_DIR)/$(book))))
+hidden_courses := $(patsubst $(abspath $(CONTENT_DIR))/courses/%,%,$(hidden_book_dirs))
+published_courses = $(filter-out $(hidden_courses),$(example_courses))
+
+retire_chapters = python3 tests/retire_missing_chapters.py \
+	--build-dir "$(SRC_TEST_DIR)" --courses-dir "$(CONTENT_DIR)/courses" \
+	$(if $(strip $(HIDDEN_CONTENTS)),--hidden-contents "$(HIDDEN_CONTENTS)",--include-hidden)
+
+# argparse accepts both --option=value and abbreviated option names.
+test_option_names := $(foreach opt,$(filter --%,$(TEST_OPTIONS)),\
+	$(firstword $(subst =, ,$(opt))))
+partial_course_options := $(filter $(addsuffix %,$(test_option_names)),\
+	--code-block-at --changed-files --since-commit)
+skip_chapter_cleanup := $(strip \
+	$(filter 1,$(TEST_LAMBDA)) \
+	$(filter-out file,$(origin RST_FILES)) \
+	$(partial_course_options))
+
+ifndef skip_chapter_cleanup
+retire_course_chapters = $(retire_chapters) --chapter-dir "$(call course_chapter_dir,$(1))"
+endif
+
+# A full local build with the default course list shares one cleanup.
+skip_shared_cleanup := $(strip $(skip_chapter_cleanup) $(filter-out file,$(origin example_courses)))
+shared_cleanup_goals := $(if $(skip_shared_cleanup),,$(MAKECMDGOALS))
+ifneq ($(filter test_all_content,$(shared_cleanup_goals)),)
+course_checks := $(addprefix test_content_courses_,$(example_courses))
+$(course_checks): private retire_course_chapters :=
+$(course_checks): | retire_missing_chapters
+
+.PHONY: retire_missing_chapters
+retire_missing_chapters:
+	@$(retire_chapters) --all-courses $(foreach c,$(example_courses),--chapter-dir "$(call course_chapter_dir,$(c))")
+endif
+
+test_content_courses: $(addprefix test_content_courses_,$(published_courses))
 	@echo ""
 
+# A changed visibility file must take effect even if all examples are cached.
+published_rst_files = $(foreach c,$(published_courses),$(call course_rst_files,$(c)))
+
 test_content: test_content_courses                                             ## Test all published courses and create source-code zip file.
-	@cd $(SRC_TEST_DIR) \
-		&& zip -9 -r $(COMPLETE_SITE_BOOK)_code.zip . \
-			-x "*extracted_projects*.json" \
-			-x "*block_checks*.json" \
-			-x ".rst_pipeline/*" \
-			-x "*/.rst_pipeline/*" \
-			-x "*/gnatprove/*" \
-			-x "*.log" -x "*/latest*"
-	@mkdir -p $(BUILDDIR)/zip
-	@mv $(SRC_TEST_DIR)/$(COMPLETE_SITE_BOOK)_code.zip $(BUILDDIR)/zip
+	@python3 tests/archive_examples.py "$(SRC_TEST_DIR)" "$(BUILDDIR)/zip/$(COMPLETE_SITE_BOOK)_code.zip" $(published_rst_files)
 
 test_hidden_content:                                                           ## Test all hidden courses.
-test_hidden_content: \
-	test_content_courses_advanced-spark
+test_hidden_content: $(addprefix test_content_courses_,$(filter $(hidden_courses),$(example_courses)))
 	@echo ""
 
 test_all_content: test_content test_hidden_content                             ## Test all (published and hidden) courses.

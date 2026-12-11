@@ -1083,6 +1083,8 @@ class TestRetainedOwnership:
                 "accumulated_text_hash_short": block.accumulated_text_hash_short,
             }
         }
+        if not legacy:
+            owner["block"]["effective_sources"] = {SOURCE_NAME: _sha((path.parent / SOURCE_NAME).read_bytes())}
         evidence = {p: p.read_bytes() for p in path.parent.iterdir() if p.is_file()}
         if legacy:
             store = legacy_store(store, [source])

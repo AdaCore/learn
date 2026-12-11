@@ -1,6 +1,7 @@
 """Effective-input identities and completed-result validation."""
 
 import copy
+import os
 from pathlib import Path
 from typing import Any
 
@@ -75,6 +76,16 @@ def inputs(tmp_path, monkeypatch):
 
     for name in TOOL_NAMES:
         (binaries / name).write_text("executable identity")
+        (binaries / name).chmod(0o755)
+    (binaries / "gnatprove").write_bytes(b"\x7fELFfixture")
+    config = tmp_path / "share/spark/config/gnatprove.conf"
+    config.parent.mkdir(parents=True)
+    config.write_text("test configuration")
+    backends = tmp_path / "libexec/spark/bin"
+    backends.mkdir(parents=True)
+    for name in ("gnat2why", "gnatwhy3", "why3", "spark_report", "z3"):
+        (backends / name).write_text("installed backend")
+        (backends / name).chmod(0o755)
 
     monkeypatch.setattr(
         toolchain_setup,
@@ -196,6 +207,54 @@ def test_checking_column_limit_changes_identity(inputs):
 # Tool versions and executable paths
 # ---------------------------------------------------------------------------
 
+def test_proof_backend_changes_while_driver_version_stays_fixed(inputs):
+    block, versions = inputs
+    before = cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions)
+    assert before is not None
+    backend = Path.cwd() / "libexec/spark/bin/gnat2why"
+    backend.write_text("changed translator")
+    assert cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions) != before
+    backend.write_text("installed backend")
+    restored = cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions)
+    assert restored is not None
+    helper = backend.with_name("another-report-helper")
+    helper.write_text("report generator")
+    assert cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions) != restored
+    helper.unlink()
+    assert cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions) == restored
+    backend.unlink()
+    assert cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions) is None
+
+
+@pytest.mark.parametrize("damage", ["missing-config", "directory-cycle", "named-pipe", "empty-boot-id"])
+def test_unidentifiable_proof_installation_disables_only_proof_reuse(inputs, monkeypatch, damage):
+    block, versions = inputs
+    syntax_block = _block(buttons=[])
+    syntax_before = cache.input_fingerprint(syntax_block, DEFAULT_COLUMN_LIMIT, versions)
+    assert syntax_before is not None
+    assert cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions) is not None
+
+    spark = Path.cwd() / "share/spark"
+    if damage == "missing-config":
+        (spark / "config/gnatprove.conf").unlink()
+    elif damage == "directory-cycle":
+        (spark / "loop").symlink_to(spark, target_is_directory=True)
+    elif damage == "named-pipe":
+        os.mkfifo(spark / "pipe")
+    else:
+        read_text = Path.read_text
+
+        def empty_boot_id(path, *args, **kwargs):
+            if path == Path("/proc/sys/kernel/random/boot_id"):
+                return "\n"
+            return read_text(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", empty_boot_id)
+
+    assert cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions) is None
+    assert cache.input_fingerprint(syntax_block, DEFAULT_COLUMN_LIMIT, versions) == syntax_before
+
+
 @pytest.mark.parametrize("tool", TOOL_NAMES)
 def test_each_relevant_tool_version_changes_identity(inputs, tool):
     block, versions = inputs
@@ -260,6 +319,9 @@ def test_unused_optional_tools_do_not_disable_syntax_cache(
 
     monkeypatch.setattr(toolchain_setup, "executable", selected)
 
+    # This assertion isolates tool selection from source preprocessing.
+    if language == "c":
+        block.source_files = []
     assert cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions) is not None
     assert set(calls) == expected
 
@@ -293,7 +355,9 @@ def test_unserializable_declaration_disables_reuse(inputs):
     "dependency",
     [
         "cache.py",
+        "compiler_inputs.py",
         "check_code_block.py",
+        "chapter_checks.py",
         "checks.py",
         "constants.py",
         "toolchain_setup.py",
@@ -687,3 +751,70 @@ def test_actual_nonzero_expected_compiler_outcome_can_suppress_run(returncode):
     record.completed_checks = sorted(record.checks)
 
     assert cache.can_reuse(record, SAVED_FINGERPRINT, block)
+
+
+@pytest.mark.toolchain
+def test_c_header_search_rechecks_nested_and_shadowed_inputs(tmp_path, monkeypatch):
+    from shutil import which
+
+    compiler = which("gcc")
+    if compiler is None:
+        pytest.skip("requires GCC")
+    early, late = tmp_path / "early headers", tmp_path / "late headers"
+    early.mkdir()
+    late.mkdir()
+    (tmp_path / "main.c").write_text("#include <outer.h>\nint value = ANSWER;\n")
+    (late / "outer.h").write_text("#include <inner.h>\n")
+    (late / "inner.h").write_text("#define ANSWER 1\n")
+    monkeypatch.chdir(tmp_path)
+    block = _block(language="c", source_files=["main.c"], buttons=["compile"])
+    env = dict(os.environ, CPATH=os.pathsep.join(map(str, (early, late))))
+    first = cache._external_inputs(block, compiler, env)
+    assert first is not None
+    assert cache._external_inputs(block, compiler, env) == first
+    (early / "inner.h").write_text("#define ANSWER 2\n")
+    changed = cache._external_inputs(block, compiler, env)
+    assert changed is not None and changed != first
+    (early / "inner.h").write_text("#error broken header\n")
+    assert cache._external_inputs(block, compiler, env) is None
+
+
+@pytest.mark.parametrize("kind", ["-gnatec", "-gnatec="])
+def test_external_ada_input_contents_at_a_fixed_path(inputs, tmp_path, kind):
+    block, versions = inputs
+    dependency = tmp_path / "external" / "custom.adc"
+    dependency.parent.mkdir()
+    env = {}
+    block.compiler_switches.append(kind + str(dependency))
+    dependency.write_text("before")
+    before = cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions, env)
+    assert before is not None
+    dependency.write_text("after")
+    after = cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions, env)
+    assert after is not None and after != before
+    dependency.unlink()
+    assert cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions, env) is None
+
+def test_external_project_can_supply_unknown_compiler_inputs(inputs, tmp_path):
+    block, versions = inputs
+    config = tmp_path / "custom.cgpr"
+    config.write_text("configuration project Custom is end Custom;")
+    assert cache.input_fingerprint(block, DEFAULT_COLUMN_LIMIT, versions,
+                                   {"GPR_CONFIG": str(config)}) is None
+
+
+@pytest.mark.toolchain
+def test_selected_precompiled_header_requires_a_real_check(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+
+    compiler = shutil.which("gcc")
+    if compiler is None:
+        pytest.skip("requires GCC")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "header.h").write_text("#define ANSWER 1\n")
+    (tmp_path / "main.c").write_text('#include "header.h"\nint value = ANSWER;\n')
+    block = _block(language="c", source_files=["main.c"], buttons=["no"])
+    assert cache._external_inputs(block, compiler, os.environ) is not None
+    subprocess.run([compiler, "-x", "c-header", "header.h", "-o", "header.h.gch"], check=True)
+    assert cache._external_inputs(block, compiler, os.environ) is None

@@ -474,9 +474,9 @@ class TestPersistentSourceLifetime:
         parsed = []
         original = blocks.Block.get_blocks_from_rst
 
-        def parse(filename, text):
+        def parse(filename, text, **kwargs):
             parsed.append(filename)
-            return original(filename, text)
+            return original(filename, text, **kwargs)
 
         monkeypatch.setattr(blocks.Block, "get_blocks_from_rst", parse)
         monkeypatch.chdir(build)
@@ -689,7 +689,7 @@ class TestInventoryFailureVisibility:
         before = inventory.Inventory(build).path.read_bytes()
         reached = []
 
-        def parse(*args):
+        def parse(*args, **kwargs):
             reached.append("parse")
             raise ValueError("source parse failed")
 
@@ -754,7 +754,7 @@ class TestInventoryFailureVisibility:
                 expected = OSError
             elif failure == "parse":
 
-                def invalid(*args):
+                def invalid(*args, **kwargs):
                     raise ValueError("cannot parse current source")
 
                 fault.setattr(blocks.Block, "get_blocks_from_rst", invalid)
@@ -1036,7 +1036,7 @@ class TestRetainedOwnershipLifetime:
             ]
 
             assert set(retained) == {"block"}
-            assert set(retained["block"]) == {
+            fields = {
                 "rst_file",
                 "project",
                 "line_start",
@@ -1044,6 +1044,12 @@ class TestRetainedOwnershipLifetime:
                 "accumulated_text_hash",
                 "accumulated_text_hash_short",
             }
+            if not legacy:
+                fields.add("effective_sources")
+                assert retained["block"]["effective_sources"] == {
+                    SOURCE_NAME: hashlib.sha512((obsolete.parent / SOURCE_NAME).read_bytes()).hexdigest()
+                }
+            assert set(retained["block"]) == fields
             assert _bytes(obsolete.parent) == original_bytes
 
         source.write_text(

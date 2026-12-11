@@ -75,6 +75,33 @@ class Diag(object):
         return "{}:{}:{}: {}".format(self.file, self.line, self.col, self.msg)
 
 
+def required_commands(block: blocks.CodeBlock) -> tuple[str, ...]:
+    commands = []
+    if block.language in ("ada", "c"):
+        commands.append("gcc")
+    if block.language == "ada":
+        commands.append("gnat")
+        if block.project_filename is not None:
+            commands.extend(("gprclean", "gnatprove"))
+        if block.compile_it:
+            commands.append("gprbuild")
+        if block.prove_it:
+            commands.append("gnatprove")
+    return tuple(commands)
+
+
+def report_diagnostic(event: dict, block: blocks.CodeBlock, all_diagnostics: bool) -> None:
+    """Render a fresh or saved diagnostic at the current occurrence's location."""
+    kind = event["kind"]
+    if kind == "error":
+        location = f"at {block.rst_file}:{block.line_start} (code block hash: {block.accumulated_text_hash_short})"
+        fmt_utils.error(location, event["message"])
+    elif kind == "output":
+        print(event["message"])
+    elif kind == "diagnostic" or all_diagnostics:
+        print(Diag(block.rst_file, block.line_start + event["line"], event["column"], event["message"]))
+
+
 def check_block(block: blocks.CodeBlock,
                 json_file: str,
                 verbose: bool = verbose,
@@ -99,15 +126,11 @@ def check_block(block: blocks.CodeBlock,
     fresh on each invocation so diagnostics are reported again. A no-check
     block with this error reports it without running tools or saving a result.
 
-    Before capturing the current catalog record with
-    [inventory.CheckSession](inventory.py), the helper reports run classes
-    naming another language. It carries these errors into the returned flag
-    even when it reuses a result or returns after syntax-only checking. When a
-    catalog exists, the session also compares the supplied block's serialized
-    fields with its current metadata before tool probes. The helper then
-    collects tool versions and an input digest. [cache.can_reuse()](cache.py)
-    decides whether a loaded result can supply the outcome. A compatible saved
-    failure makes this function return True. No result, unknown saved times,
+    With a catalog, [inventory.CheckSession](inventory.py) compares the supplied
+    declarations with current metadata before the helper probes tool versions
+    and computes the checking fingerprint. A saved result with diagnostics
+    must pass [cache.can_reuse()](cache.py) before its messages and status can be
+    reused. A compatible saved failure reports its diagnostics and returns True. No result, unknown saved times,
     incompatible or incomplete results, or an unavailable input digest cause
     fresh checks. Catalog errors propagate rather than falling back to JSON;
     handled errors while loading standalone JSON instead permit fresh checks.
@@ -121,7 +144,7 @@ def check_block(block: blocks.CodeBlock,
     fails as expected also prevents execution. Proof checking is independent of
     the build. Finally, the helper checks for unmet expected failures and
     missing required buttons. That final declaration phase also includes any
-    wrong-language errors already reported before the session was opened.
+    wrong-language errors reported for this block.
 
     Args:
         block (blocks.CodeBlock): The example's declarations and extracted source
@@ -210,19 +233,8 @@ def check_block(block: blocks.CodeBlock,
         return bool(block.accumulation_failures)
     json_file = os.path.abspath(json_file)
     caller_directory = os.getcwd()
-    commands = []
-    if block.language in ("ada", "c"):
-        commands.append("gcc")
-    if block.language == "ada":
-        commands.append("gnat")
-        if block.project_filename is not None:
-            commands.extend(("gprclean", "gnatprove"))
-        if block.compile_it:
-            commands.append("gprbuild")
-        if block.prove_it:
-            commands.append("gnatprove")
     try:
-        with execution.check_record(json_file), toolchain_setup.environment(block, tuple(commands)) as env:
+        with execution.check_record(json_file), toolchain_setup.environment(block, required_commands(block)) as env:
             return _check_block(
                 block, json_file, verbose, all_diagnostics, max_columns,
                 force_checks, env,
@@ -288,7 +300,7 @@ def _check_block(block: blocks.CodeBlock,
         versions = []
         for tool in ("gcc", "gnat", "gnatprove", "gprbuild"):
             try:
-                versions.append(run(tool, "--version").partition('\n')[0])
+                versions.append(run(tool, "--version").rstrip())
             except (OSError, S.CalledProcessError):
                 versions.append("<unknown>")
         return versions
@@ -312,16 +324,22 @@ def _check_block(block: blocks.CodeBlock,
 
     all_output = []
 
-    def print_diags():
-        diags = extract_diagnostics(all_output)
-        for diag in diags:
-            diag.line = diag.line + block.line_start
-            diag.file = block.rst_file
-            print(diag)
+    diagnostics = []
 
-    def print_error(*error_args):
-        fmt_utils.error(*error_args)
+    def report(event):
+        diagnostics.append(event)
+        report_diagnostic(event, block, all_diagnostics)
+
+    def print_diags(kind="diagnostic"):
+        for diag in extract_diagnostics(all_output):
+            report({"kind": kind, "line": diag.line, "column": diag.col, "message": diag.msg})
+
+    def print_error(message):
+        report({"kind": "error", "message": message})
         print_diags()
+
+    def print_output(output):
+        report({"kind": "output", "message": str(output)})
 
     def cleanup_project(language, project_filename, main_file):
         #
@@ -334,16 +352,15 @@ def _check_block(block: blocks.CodeBlock,
                     run("gprclean", "-P", project_filename)
                 except S.CalledProcessError as e:
                     out = str(e.output.decode("utf-8"))
-                    print_error(loc, "Failed to clean-up example")
-                    print(out)
+                    print_error("Failed to clean-up example")
+                    print_output(out)
 
                 try:
                     run("gnatprove", "-P", project_filename, "--clean")
                 except S.CalledProcessError as e:
                     out = str(e.output.decode("utf-8"))
-                    print_error(loc,
-                                "Failed to clean-up example (gnatprove --clean)")
-                    print(out)
+                    print_error("Failed to clean-up example (gnatprove --clean)")
+                    print_output(out)
         elif language == "c":
             try:
                 cmd = ["rm", "-f"] + glob.glob('*.o') + glob.glob('*.gch')
@@ -351,8 +368,8 @@ def _check_block(block: blocks.CodeBlock,
                     cmd.append(P.splitext(main_file)[0])
                 out = run(*cmd)
             except S.CalledProcessError as e:
-                print_error(loc, "Failed to clean-up example")
-                print(e.output)
+                print_error("Failed to clean-up example")
+                print_output(e.output)
 
     project_block_dir = os.path.dirname(json_file)
     os.chdir(project_block_dir)
@@ -369,23 +386,11 @@ def _check_block(block: blocks.CodeBlock,
         if constants.RUN_CLASS_LANGUAGES.get(code_class) not in (
             None, block.language)]
 
-    for code_class in wrong_language_classes:
-        print_error(loc,
-                    "Wrong language selected for run class '{}'".format(
-                        code_class))
-
     check_session = inventory.CheckSession(json_file, expected_block=block,
                                            defer_inventory_for=defer_inventory_for)
-    gcc_version, gnat_version, gnat_prove_version, gprbuild_version = set_versions()
-    fingerprint = cache.input_fingerprint(block, max_columns, {
-        "gcc": gcc_version, "gnat": gnat_version,
-        "gnatprove": gnat_prove_version, "gprbuild": gprbuild_version,
-    }, env=env)
-
     accumulation_error = bool(block.accumulation_failures)
+    ref_block_check = None
     if reuse_previous and not accumulation_error:
-        ref_block_check = None
-
         try:
             ref_block_check = check_session.load()
         except catalog.CatalogError:
@@ -393,19 +398,25 @@ def _check_block(block: blocks.CodeBlock,
         except Exception:
             pass
 
-        if (ref_block_check is not None and not force_checks and
-                cache.can_reuse(ref_block_check, fingerprint, block)):
-            has_error = not ref_block_check.status_ok
-            if verbose:
-                print("Code block {} already checked. Skipping...".format(loc))
-            if __name__ == '__main__':  # pragma: no cover
-                print("WARNING: Code block {} already checked: use '--force' to re-run the check. Skipping...".format(loc))
-            if has_error:
-                print_error(
-                    loc, "Previous check of example has failed"
-                )
-            check_session.save(ref_block_check, fingerprint, reused=True)
-            return has_error or bool(wrong_language_classes)
+    banners = set_versions()
+    gcc_version, gnat_version, gnat_prove_version, gprbuild_version = (
+        banner.partition("\n")[0] for banner in banners)
+    fingerprint = cache.input_fingerprint(block, max_columns, {
+        "gcc": gcc_version, "gnat": gnat_version,
+        "gnatprove": banners[2], "gprbuild": gprbuild_version,
+    }, env=env)
+
+    if (ref_block_check is not None and ref_block_check.diagnostics is not None and not force_checks and
+            cache.can_reuse(ref_block_check, fingerprint, block)):
+        has_error = not ref_block_check.status_ok
+        if verbose:
+            print("Code block {} already checked. Skipping...".format(loc))
+        if __name__ == '__main__':  # pragma: no cover
+            print("WARNING: Code block {} already checked: use '--force' to re-run the check. Skipping...".format(loc))
+        for event in ref_block_check.diagnostics:
+            report_diagnostic(event, block, all_diagnostics)
+        check_session.save(ref_block_check, fingerprint, reused=True)
+        return has_error or bool(wrong_language_classes)
 
     if verbose:
         print(fmt_utils.header("Checking code block {}".format(loc)))
@@ -425,11 +436,15 @@ def _check_block(block: blocks.CodeBlock,
         print("Specified GNATprove version {}".format(block.gnatprove_version))
         print("Specified GPRbuild version {}".format(block.gprbuild_version))
 
+    for code_class in wrong_language_classes:
+        print_error(f"Wrong language selected for run class '{code_class}'")
+
     block_check = checks.BlockCheck(text_hash=block.text_hash,
                                    text_hash_short=block.text_hash_short,
                                    accumulated_text_hash=block.accumulated_text_hash,
                                    accumulated_text_hash_short=block.accumulated_text_hash_short,
                                    fingerprint=fingerprint)
+    block_check.diagnostics = diagnostics
     block_check.status_ok = True
     if accumulation_error:
         block_check.add_check("ACCUMULATION", checks.CodeCheck(status_ok=False))
@@ -453,10 +468,10 @@ def _check_block(block: blocks.CodeBlock,
                     out = run("gcc", "-c", source_file)
 
                 if out:
-                    print_error(loc, "Failed to syntax check example")
+                    print_error("Failed to syntax check example")
                     check_error = True
             except S.CalledProcessError:
-                print_error(loc, "Failed to syntax check example")
+                print_error("Failed to syntax check example")
                 check_error = True
 
         code_check = checks.CodeCheck(version=gcc_version,
@@ -493,8 +508,8 @@ def _check_block(block: blocks.CodeBlock,
                 run(*cmdline)
             except S.CalledProcessError as e:
                 out = str(e.output.decode("utf-8"))
-                print_error(loc, "Failed to clean-up example")
-                print(out)
+                print_error("Failed to clean-up example")
+                print_output(out)
 
             try:
                 cmdline = ["gprbuild", "-q", "-P", block.project_filename]
@@ -505,8 +520,8 @@ def _check_block(block: blocks.CodeBlock,
                 if constants.CLASS_ADA_EXPECT_COMPILE_ERROR in block.classes:
                     compile_error = True
                 else:
-                    print_error(loc, "Failed to compile example")
-                    print(e.output)
+                    print_error("Failed to compile example")
+                    print_output(e.output)
                     check_error = True
                 out = str(e.output.decode("utf-8"))
 
@@ -528,7 +543,7 @@ def _check_block(block: blocks.CodeBlock,
         elif block.language == "c":
             cmdline = None
             try:
-                sources = glob.glob('*.c')
+                sources = sorted(glob.glob('*.c'))
                 if block.project_main_file is not None:
                     cmdline = ["gcc", "-o",
                                P.splitext(block.project_main_file)[0]] + sources
@@ -545,8 +560,8 @@ def _check_block(block: blocks.CodeBlock,
                 if constants.CLASS_C_EXPECT_COMPILE_ERROR in block.classes:
                     compile_error = True
                 else:
-                    print_error(loc, "Failed to compile example")
-                    print(e.output)
+                    print_error("Failed to compile example")
+                    print_output(e.output)
                     check_error = True
                 out = str(e.output.decode("utf-8"))
             with open("build.log", u"w") as logfile:
@@ -576,9 +591,7 @@ def _check_block(block: blocks.CodeBlock,
                     out = run(*cmdline)
 
                     if constants.CLASS_ADA_RUN_EXPECT_FAILURE in block.classes:
-                        print_error(
-                            loc, "Running of example should have failed"
-                        )
+                        print_error("Running of example should have failed")
                         check_error = True
 
                 except S.CalledProcessError as e:
@@ -586,12 +599,12 @@ def _check_block(block: blocks.CodeBlock,
                         if verbose:
                             print("Running of example expectedly failed")
                     else:
-                        print_error(loc, "Running of example failed")
+                        print_error("Running of example failed")
                         check_error = True
 
                     out = str(e.output.decode("utf-8"))
                 except FileNotFoundError as e:
-                    print_error(loc, "Running of example failed: "
+                    print_error("Running of example failed: "
                                      "no executable to run")
                     check_error = True
                     out = str(e)
@@ -607,9 +620,7 @@ def _check_block(block: blocks.CodeBlock,
                     out = run(*cmdline)
 
                     if constants.CLASS_C_RUN_EXPECT_FAILURE in block.classes:
-                        print_error(
-                            loc, "Running of example should have failed"
-                        )
+                        print_error("Running of example should have failed")
                         check_error = True
 
                 except S.CalledProcessError as e:
@@ -617,11 +628,11 @@ def _check_block(block: blocks.CodeBlock,
                         if verbose:
                             print("Running of example expectedly failed")
                     else:
-                        print_error(loc, "Running of example failed")
+                        print_error("Running of example failed")
                         check_error = True
                     out = str(e.output.decode("utf-8"))
                 except FileNotFoundError as e:
-                    print_error(loc, "Running of example failed: "
+                    print_error("Running of example failed: "
                                      "no executable to run")
                     check_error = True
                     out = str(e)
@@ -678,14 +689,22 @@ def _check_block(block: blocks.CodeBlock,
 
             line.extend(extra_args)
 
+            proof_command = ["gnatprove", "-P", block.spark_project_filename, "--clean"]
             try:
-                out = run(*line)
+                run(*proof_command)
+                proof_command = line
+                out = run(*proof_command)
             except S.CalledProcessError as e:
-                if is_prove_error_class:
+                if proof_command != line:
+                    print_error("Failed to clean proof products before proving example")
+                    check_error = True
+                    fingerprint = None
+                    block_check.fingerprint = None
+                elif is_prove_error_class:
                     prove_error = True
                 else:
-                    print_error(loc, "Failed to prove example")
-                    print(e.output)
+                    print_error("Failed to prove example")
+                    print_output(e.output)
                     check_error = True
                 out = str(e.output.decode("utf-8"))
 
@@ -693,15 +712,17 @@ def _check_block(block: blocks.CodeBlock,
             with open("prove.log", u"w") as logfile:
                 logfile.write(out)
 
+            version_report = banners[2] if gnat_prove_version not in ("", "<unknown>") else None
             code_check = checks.CodeCheck(version=gnat_prove_version,
+                                          version_report=version_report,
                                           status_ok=(not check_error),
                                           logfile="prove.log",
-                                          cmdline=str(line))
+                                          cmdline=str(proof_command))
 
             block_check.add_check("PROVE", code_check)
 
         else:
-            print_error(loc, "Wrong language selected for prove button")
+            print_error("Wrong language selected for prove button")
             check_error = True
 
             code_check = checks.CodeCheck(status_ok=(not check_error))
@@ -714,14 +735,14 @@ def _check_block(block: blocks.CodeBlock,
     check_error = False
 
     if len(block.buttons) == 0:
-        print_error(loc, "Expected at least 'no_button' indicator, got none!")
+        print_error("Expected at least 'no_button' indicator, got none!")
         check_error = True
 
     if ((block.gnat_version[0] == 'selected' or
          block.gnatprove_version[0] == 'selected' or
          block.gprbuild_version[0] == 'selected') and
         block.buttons != ['no']):
-        print_error(loc, "Only 'no_button' is allowed when selecting a specific toolchain!")
+        print_error("Only 'no_button' is allowed when selecting a specific toolchain!")
         check_error = True
 
     if constants.CLASS_ADA_EXPECT_COMPILE_ERROR in block.classes:
@@ -729,10 +750,10 @@ def _check_block(block: blocks.CodeBlock,
                  any(c in [constants.CLASS_ADA_COMPILE,
                            constants.CLASS_ADA_RUN]
                      for c in block.classes))):
-            print_error(loc, "Expected compile or run button/class, got none!")
+            print_error("Expected compile or run button/class, got none!")
             check_error = True
         if not compile_error:
-            print_error(loc, "Expected compile error, got none!")
+            print_error("Expected compile error, got none!")
             check_error = True
 
     # The C spelling is checked on its own rather than beside the Ada one,
@@ -742,17 +763,17 @@ def _check_block(block: blocks.CodeBlock,
     # for an expectation that went unmet is the same test.
     if constants.CLASS_C_EXPECT_COMPILE_ERROR in block.classes:
         if not compile_error:
-            print_error(loc, "Expected compile error, got none!")
+            print_error("Expected compile error, got none!")
             check_error = True
 
     if constants.CLASS_ADA_EXPECT_PROVE_ERROR in block.classes:
         if not block.prove_it:
-            print_error(loc, "Expected prove button, got none!")
+            print_error("Expected prove button, got none!")
             check_error = True
 
     if block.prove_it:
         if is_prove_error_class and not prove_error:
-            print_error(loc, "Expected prove error, got none!")
+            print_error("Expected prove error, got none!")
             check_error = True
 
     if (any (c in [constants.CLASS_ADA_RUN_EXPECT_FAILURE,
@@ -760,11 +781,10 @@ def _check_block(block: blocks.CodeBlock,
                 for c in block.classes)
         and not ('run' in block.buttons or
                  constants.CLASS_ADA_RUN in block.classes)):
-        print_error(loc, "Expected run button, got none!")
+        print_error("Expected run button, got none!")
         check_error = True
 
-    # Already reported above, before the recorded result was consulted; this
-    # only carries it into the record the code block leaves behind.
+    # Include the class errors reported above in the saved button check.
     if wrong_language_classes:
         check_error = True
 
@@ -780,8 +800,7 @@ def _check_block(block: blocks.CodeBlock,
                     block.project_filename,
                     block.project_main_file)
 
-    if all_diagnostics:
-        print_diags()
+    print_diags("all-diagnostics")
 
     block_check.status_ok = not has_error
     check_session.save(block_check, fingerprint)

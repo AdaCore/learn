@@ -10,9 +10,10 @@ directories as source scope. Put scope before --changed-files and its path
 list, or use --since-commit to compare a Git commit with the current working
 tree. Present sources discovered in scope are also refreshed when their saved
 baseline is missing, incomplete, or incompatible, even if no change hint names
-them.
+them. The checker also receives retained examples in scope so it can
+recheck them when compiler inputs change.
 
-Each run passes a distinct selection filename to extraction. If extraction
+Each run keeps its selection in a private temporary directory until checking finishes. If extraction
 creates that file, the wrapper checks only the records listed in it.
 Successfully emitted records can still be checked after handled extraction
 errors. If extraction creates no selection file, the wrapper skips checking.
@@ -31,20 +32,14 @@ import argparse
 import os
 import shutil
 import subprocess
-from uuid import uuid4
-from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import rst_code_example_pipeline.fmt_utils as fmt_utils
 from rst_code_example_pipeline.workers import positive_jobs
 
-EXTRACTED_PROJECTS_JSON = "extracted_projects_TIMESTAMP.json"
-USE_TIMESTAMP = True
 
 if __name__ == "__main__":
-    CALL_SCRIPTS = True
-    RUN_PROJECT_EXTRACTION = True
-    RUN_PROJECT_CHECK = True
-
     test_error = False
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -83,49 +78,46 @@ if __name__ == "__main__":
     if (os.path.exists(args.build_dir) and not preserve_files):
         shutil.rmtree(args.build_dir)
 
-    if USE_TIMESTAMP:
-        extracted_projects_json = \
-            os.path.abspath(args.build_dir) + "/" + \
-            EXTRACTED_PROJECTS_JSON.replace("TIMESTAMP",
-                                            datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + uuid4().hex)
-    else:
-        extracted_projects_json = \
-            os.path.abspath(args.build_dir) + "/" + \
-            EXTRACTED_PROJECTS_JSON.replace("TIMESTAMP", uuid4().hex)
+    with TemporaryDirectory(prefix="learn-examples-") as directory:
+        extracted_projects_json = str(Path(directory) / "selection.json")
+        if args.verbose:
+            print("Storing this run's selection in " + extracted_projects_json)
 
-    if args.verbose:
-        print("Storing list of project in " + extracted_projects_json)
+        cmd_extract_projects = [
+            "extract-code", "--build-dir", os.path.abspath(args.build_dir),
+            "--extracted_projects", extracted_projects_json]
+        if args.verbose:
+            cmd_extract_projects.append("--verbose")
+        if args.all_diagnostics:
+            cmd_extract_projects.append("--all-diagnostics")
+        if args.code_block_at:
+            cmd_extract_projects.extend(["--code-block-at", str(args.code_block_at)])
+        if args.max_columns:
+            cmd_extract_projects.extend(["--max-columns", str(args.max_columns)])
+        if args.force_extraction:
+            cmd_extract_projects.append("--force-extraction")
+        if args.keep_files and not incremental_mode and not args.code_block_at:
+            cmd_extract_projects.append("--by-content")
+        if preserve_files and not args.code_block_at:
+            cmd_extract_projects.append("--check-unchanged")
+        cmd_extract_projects.extend(args.rst_files)
+        if args.changed_files is not None:
+            cmd_extract_projects.extend(["--changed-files", *args.changed_files])
+        elif args.since_commit is not None:
+            cmd_extract_projects.extend(["--since-commit", args.since_commit])
+        try:
+            ret_value = subprocess.run(cmd_extract_projects).returncode
+        except OSError as error:
+            fmt_utils.error("extract-code", str(error))
+            ret_value = 1
+        test_error = ret_value != 0
 
-    if CALL_SCRIPTS:
-        if RUN_PROJECT_EXTRACTION:
-            cmd_extract_projects = [
-                "extract-code", "--build-dir", os.path.abspath(args.build_dir),
-                "--extracted_projects", extracted_projects_json]
-            if args.verbose:
-                cmd_extract_projects.append("--verbose")
-            if args.all_diagnostics:
-                cmd_extract_projects.append("--all-diagnostics")
-            if args.code_block_at:
-                cmd_extract_projects.extend(["--code-block-at", str(args.code_block_at)])
-            if args.max_columns:
-                cmd_extract_projects.extend(["--max-columns", str(args.max_columns)])
-            if args.force_extraction:
-                cmd_extract_projects.append("--force-extraction")
-            cmd_extract_projects.extend(args.rst_files)
-            if args.changed_files is not None:
-                cmd_extract_projects.extend(["--changed-files", *args.changed_files])
-            elif args.since_commit is not None:
-                cmd_extract_projects.extend(["--since-commit", args.since_commit])
-            try:
-                ret_value = subprocess.run(cmd_extract_projects).returncode
-            except OSError as error:
-                fmt_utils.error("extract-code", str(error))
-                ret_value = 1
-            test_error = ret_value != 0
-
-        if RUN_PROJECT_CHECK and os.path.isfile(extracted_projects_json):
-            cmd_check_projects = ["check-code", "--extracted_projects",
+        if os.path.isfile(extracted_projects_json):
+            cmd_check_projects = ["check-code", "--build-dir", os.path.abspath(args.build_dir),
+                                  "--extracted_projects",
                                   extracted_projects_json]
+            if preserve_files and not args.code_block_at:
+                cmd_check_projects.append("--reuse-chapters")
             if args.jobs != 1:
                 cmd_check_projects.extend(["--jobs", str(args.jobs)])
             if args.verbose:
@@ -140,10 +132,6 @@ if __name__ == "__main__":
                 fmt_utils.error("check-code", str(error))
                 ret_value = 1
             test_error = test_error or ret_value != 0
-
-    else:
-        # NOT IMPLEMENTED!
-        exit(1)
 
     # Incremental runs and explicit retention keep output after checking too.
     if (os.path.exists(args.build_dir) and not preserve_files):

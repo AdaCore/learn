@@ -604,6 +604,8 @@ class TestIncrementalInstalledHistory:
         [
             "revision",
             "both_modes",
+            "check_unchanged_full",
+            "check_unchanged_without_selection",
             "targeted",
             "empty_hint",
             "missing_scope",
@@ -622,7 +624,13 @@ class TestIncrementalInstalledHistory:
         inputs.extract_cli(source, build, selection)
         inputs.commit(repo)
         scope, options = source, ["--since-commit", "HEAD"]
-        if failure == "revision":
+        handoff = ["--extracted_projects", selection]
+        if failure == "check_unchanged_full":
+            options = ["--check-unchanged"]
+        elif failure == "check_unchanged_without_selection":
+            handoff = []
+            options.append("--check-unchanged")
+        elif failure == "revision":
             options = ["--since-commit", inputs.UNKNOWN_REVISION]
         elif failure == "both_modes":
             options += ["--changed-files", str(source)]
@@ -644,8 +652,7 @@ class TestIncrementalInstalledHistory:
             "extract-code",
             "--build-dir",
             build,
-            "--extracted_projects",
-            selection,
+            *handoff,
             scope,
             *options,
             cwd=repo
@@ -696,6 +703,89 @@ class TestIncrementalInstalledHistory:
         inputs.assert_evidence_unchanged(before)
 
         assert set(inputs.evidence(build)) - set(before) == {current}
+
+    def test_by_content_replays_saved_parser_warning_while_reporting_missing_input(self, tmp_path):
+        source, missing = tmp_path / "chapter.rst", tmp_path / "removed.rst"
+        chapter = inputs.program().split("Explanation.")[0].rstrip() + "\n"
+        source.write_text(chapter)
+        missing.write_text("Previously extracted prose.\n")
+        build = tmp_path / "build"
+        selection = build / "selection.json"
+
+        def run_extraction():
+            return inputs.instrumented_extract(source, build, selection, missing,
+                                              "--by-content", "--check-unchanged", cwd=tmp_path)
+
+        first, _ = run_extraction()
+        assert first.returncode == 0, first.stdout + first.stderr
+        warnings = [line for line in first.stdout.splitlines() if "explanatory section" in line]
+        assert len(warnings) == 1
+        missing.unlink()
+        repeated, counts = run_extraction()
+        assert repeated.returncode == 1
+        assert [line for line in repeated.stdout.splitlines() if "explanatory section" in line] == warnings
+        assert str(missing) in repeated.stdout
+        assert counts == inputs.UNCHANGED_COUNTS
+        entry = inventory.Inventory(build).sources[str(source)]
+        assert entry["parser_warnings"] == warnings
+        with pytest.raises(ValueError, match="Invalid parser warnings"):
+            inventory.validate_sources({str(source): {**entry, "parser_warnings": warnings[0]}})
+
+    def test_by_content_parses_only_changed_chapters_outside_git(self, tmp_path):
+        chapters = tmp_path / "chapters"
+        chapters.mkdir()
+        a, b = chapters / "a.rst", chapters / "b.rst"
+        a.write_text(inputs.program(project="First"))
+        b.write_text(inputs.program(project="Second"))
+        build = tmp_path / "build"
+        selection = build / "selection.json"
+
+        def run_extraction():
+            result, counts = inputs.instrumented_extract(
+                chapters, build, selection, "--by-content", "--check-unchanged", cwd=tmp_path)
+            assert result.returncode == 0, result.stdout + result.stderr
+            selected = ep.ProjectsList.from_json_file(str(selection))
+            assert selected is not None and selected.records is not None
+            assert set(selected.records) == {str(a), str(b)}
+            return counts
+
+        assert run_extraction()["parse"] == 2
+        assert run_extraction() == inputs.UNCHANGED_COUNTS
+        a.write_text(inputs.program(project="First", result=7))
+        assert run_extraction() == {"parse": 1, "manual": 1, "compiler": 0}
+
+    @pytest.mark.parametrize("mode", ["changed", "since"])
+    def test_check_unchanged_selects_in_scope_records_without_extracting_them(
+        self, tmp_path, mode
+    ):
+        repo, build = tmp_path / inputs.REPOSITORY_NAME, tmp_path / inputs.BUILD_NAME
+        inputs.repository(repo)
+        source = repo / inputs.LESSON_NAME
+        outside = repo / "outside.rst"
+        hint = repo / "hint.rst"
+        hint.write_text("Prose only.")
+        source.write_text(inputs.program(result=1))
+        outside.write_text(inputs.program(project="Outside"))
+        inputs.extract_cli(source, build, build / "seed.json")
+        inputs.extract_cli(outside, build, build / "outside.json")
+        inputs.extract_cli(hint, build, build / "hint.json")
+        inputs.commit(repo)
+        args = ([hint, "--changed-files", hint] if mode == "changed" else
+                ["--since-commit", "HEAD"])
+        selection = build / "selected.json"
+        result, counts = inputs.instrumented_extract(
+            source, build, selection, *args, "--check-unchanged", cwd=repo)
+        assert result.returncode == 0, result.stdout + result.stderr
+        current = ep.ProjectsList.from_json_file(str(selection))
+        assert current is not None
+        original = ep.ProjectsList.from_json_file(str(build / "seed.json"))
+        assert original is not None
+        assert current.records is not None and original.records is not None
+        assert current.records[str(source)] == original.records[str(source)]
+        assert str(outside) not in current.records
+        expected_counts = dict(inputs.UNCHANGED_COUNTS, parse=int(mode == "changed"))
+        assert counts == expected_counts
+        assert run("check-code", "--extracted_projects", selection, cwd=repo).returncode == 1
 
     def test_same_occurrence_and_accumulated_context_match_fresh_actual_checking(
         self, tmp_path
