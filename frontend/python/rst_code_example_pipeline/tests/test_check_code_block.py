@@ -1090,7 +1090,7 @@ end Main;
             os.path.join(info.TOOLCHAIN_PATH["root"], "gnatprove",
                          pinned_version, "bin", "gnatprove"),
             "--version",
-        ], text=True).partition("\n")[0]
+        ], text=True).rstrip()
 
         block = _make_block(
             buttons=["no"],
@@ -1115,8 +1115,9 @@ end Main;
 
         recorded = json.loads(
             _check_record(work_dir, json_file).read_text())["checks"]
-        assert recorded["PROVE"]["version"] == expected_banner, \
+        assert recorded["PROVE"]["version"] == expected_banner.partition("\n")[0], \
             "The proof must use the selected GNATprove version"
+        assert recorded["PROVE"]["version_report"] == expected_banner
         proved_with = ast.literal_eval(recorded["PROVE"]["cmdline"])
         assert "--function-sandboxing=off" in proved_with, \
             "the supported command line must disable function sandboxing: " \
