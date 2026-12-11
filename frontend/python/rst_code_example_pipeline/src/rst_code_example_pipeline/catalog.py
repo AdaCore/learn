@@ -190,6 +190,7 @@ def validate_result(value: Any) -> dict[str, Any]:
     strings). Missing or None legacy values remain unknown where accepted.
     A phase can contain timestamp, Boolean status_ok, integer returncode, and
     string version, cmdline, and logfile fields, with None for unknown values.
+    A PROVE phase can also include the version_report string from GNATprove.
     Known timestamps must pass [_time()](catalog.py). Unknown field names or
     invalid known types raise [CatalogError](catalog.py).
 
@@ -230,7 +231,8 @@ def validate_result(value: Any) -> dict[str, Any]:
                 phase.get("returncode") is not None and type(phase["returncode"]) is not int or
                 any(phase.get(field) is not None and not isinstance(phase[field], str)
                     for field in ("version", "cmdline", "logfile")) or
-                set(phase) - {"timestamp", "status_ok", "returncode", "version", "cmdline", "logfile"}):
+                "version_report" in phase and (name != "PROVE" or not isinstance(phase["version_report"], str)) or
+                set(phase) - {"timestamp", "status_ok", "returncode", "version", "cmdline", "logfile", "version_report"}):
             raise CatalogError("Invalid catalog phase evidence: " + str(name))
     if set(value) - {"text_hash", "text_hash_short",
                      "accumulated_text_hash", "accumulated_text_hash_short",
