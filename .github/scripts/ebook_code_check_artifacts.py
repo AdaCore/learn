@@ -8,6 +8,7 @@ and always start clean. The checker validates each result against current inputs
 
 import argparse
 import hashlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -54,7 +55,10 @@ def api(path: str) -> dict:
         "X-GitHub-Api-Version": "2022-11-28",
     })
     with urlopen(request, timeout=20) as response:
-        return json.load(response)
+        metadata = json.load(response)
+    if not isinstance(metadata, dict):
+        raise ValueError("Expected a JSON object in GitHub API response")
+    return metadata
 
 
 def parent_commit_is_ancestor(repository: str, parent_sha: str, head_sha: str) -> bool:
@@ -62,7 +66,7 @@ def parent_commit_is_ancestor(repository: str, parent_sha: str, head_sha: str) -
     try:
         comparison = api(f"/repos/{repository}/compare/{parent_sha}...{head_sha}?per_page=1")
         return comparison["status"] in ("ahead", "identical")
-    except (OSError, ValueError, KeyError) as error:
+    except (OSError, HTTPException, ValueError, KeyError) as error:
         print(f"::warning::Cannot verify parent commit {parent_sha}; skipping its artifact: {error}")
         return False
 
@@ -95,9 +99,19 @@ def find_artifact(name: str) -> dict | None:
     while True:
         query = urlencode({"name": name, "per_page": 100, "page": page})
         batch = api(f"/repos/{repository}/actions/artifacts?{query}")["artifacts"]
+        if not isinstance(batch, list):
+            raise ValueError("Expected a list in the GitHub artifacts response")
         for item in batch:
+            if not isinstance(item, dict) or item.get("expired") is not False:
+                continue
             run = item.get("workflow_run")
-            if item["expired"] or not run or str(run["id"]) == os.environ["GITHUB_RUN_ID"]:
+            if not isinstance(run, dict):
+                continue
+            if (type(item.get("id")) is not int or type(run.get("id")) is not int
+                    or type(run.get("head_repository_id")) is not int
+                    or not isinstance(item.get("created_at"), str)
+                    or not isinstance(run.get("head_branch"), str)
+                    or str(run["id"]) == os.environ["GITHUB_RUN_ID"]):
                 continue
             branch = (str(run["head_repository_id"]), run["head_branch"])
             if branch in by_branch:
@@ -142,7 +156,7 @@ def select(root: Path) -> None:
         return
     try:
         item = find_artifact(name)
-    except (OSError, ValueError, KeyError) as error:
+    except (OSError, HTTPException, ValueError, KeyError) as error:
         print(f"::warning::Cannot look up saved examples; rebuilding all examples: {error}")
         return
     if item is None:
