@@ -70,11 +70,12 @@ hidden_patterns := $(hidden_paths) $(addsuffix /%,$(hidden_paths))
 course_chapter_dir = $(CONTENT_DIR)/courses/$(1)/$(if $(filter advanced-ada,$(1)),parts,chapters)
 course_chapters = $(wildcard $(call course_chapter_dir,$(1))/$(if $(filter advanced-ada,$(1)),*/*.rst,*.rst))
 course_rst_files = $(filter-out $(hidden_patterns),$(call course_chapters,$(1)))
+RST_FILES = $(call course_rst_files,$(COURSE))
 
 define test_content
 	$(eval COURSE := $(patsubst test_content_courses_%,%,$@))
 	$(if $(wildcard $(call course_chapter_dir,$(COURSE))/.),,$(error Missing chapters directory for $(COURSE)))
-	$(eval RST_FILES := $(call course_rst_files,$(COURSE)))
+	@$(call retire_course_chapters,$(COURSE))
 	@$(if $(strip $(RST_FILES)),$(TEST_DRIVER) $(TEST_OPTIONS) $(if $(filter 1,$(strip $(TEST_LAMBDA))),,--max-columns $(1)) $(RST_FILES),echo "No visible chapters in $(COURSE).")
 	@echo ""
 endef
@@ -144,6 +145,38 @@ hidden_books := $(if $(strip $(HIDDEN_BOOKS)),$(file <$(HIDDEN_BOOKS)))
 hidden_book_dirs := $(abspath $(foreach book,$(hidden_books),$(wildcard $(CONTENT_DIR)/$(book))))
 hidden_courses := $(patsubst $(abspath $(CONTENT_DIR))/courses/%,%,$(hidden_book_dirs))
 published_courses = $(filter-out $(hidden_courses),$(example_courses))
+
+retire_chapters = python3 tests/retire_missing_chapters.py \
+	--build-dir "$(SRC_TEST_DIR)" --courses-dir "$(CONTENT_DIR)/courses" \
+	$(if $(strip $(HIDDEN_CONTENTS)),--hidden-contents "$(HIDDEN_CONTENTS)",--include-hidden)
+
+# argparse accepts both --option=value and abbreviated option names.
+test_option_names := $(foreach opt,$(filter --%,$(TEST_OPTIONS)),\
+	$(firstword $(subst =, ,$(opt))))
+partial_course_options := $(filter $(addsuffix %,$(test_option_names)),\
+	--code-block-at --changed-files --since-commit)
+skip_chapter_cleanup := $(strip \
+	$(filter 1,$(TEST_LAMBDA)) \
+	$(filter-out file,$(origin RST_FILES)) \
+	$(partial_course_options))
+
+ifndef skip_chapter_cleanup
+retire_course_chapters = $(retire_chapters) --chapter-dir "$(call course_chapter_dir,$(1))"
+endif
+
+# A full local build with the default course list shares one cleanup.
+skip_shared_cleanup := $(strip $(skip_chapter_cleanup) $(filter-out file,$(origin example_courses)))
+shared_cleanup_goals := $(if $(skip_shared_cleanup),,$(MAKECMDGOALS))
+ifneq ($(filter test_all_content,$(shared_cleanup_goals)),)
+course_checks := $(addprefix test_content_courses_,$(example_courses))
+$(course_checks): private retire_course_chapters :=
+$(course_checks): | retire_missing_chapters
+
+.PHONY: retire_missing_chapters
+retire_missing_chapters:
+	@$(retire_chapters) --all-courses $(foreach c,$(example_courses),--chapter-dir "$(call course_chapter_dir,$(c))")
+endif
+
 test_content_courses: $(addprefix test_content_courses_,$(published_courses))
 	@echo ""
 

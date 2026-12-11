@@ -198,6 +198,29 @@ Pass `--check-unchanged` to extraction to include their records for checking.
 See the [incremental extraction][incremental] section for details.
 
 
+### After renaming a course directory
+
+A retained build records which chapter produced each example. After a course
+directory moves, the catalog still refers to its old paths. CI's full
+`test_all_content` build cleans them up automatically. To clean up one course
+manually, run the following in Bash from the repository root with the pipeline
+installed.
+
+```bash
+old_course=spark-basics
+old_chapter_dir="content/courses/$old_course/chapters"
+
+python3 frontend/tests/retire_missing_chapters.py --chapter-dir "$old_chapter_dir"
+```
+
+The script removes catalog entries and verified example output for missing
+chapters under `old_chapter_dir`. If the course used `parts/`, pass its former
+`parts/` path. The default build directory is `frontend/dist/test_output` and
+the default courses root is `content/courses`. Use `--build-dir` or
+`--courses-dir` to override either path. By default, cleanup respects
+`hidden_contents.txt` alongside the courses root.
+
+
 ### Recovering missing JSON exports
 
 If `.rst_pipeline/inventory.json` or an example's `block_checks.json` is
