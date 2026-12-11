@@ -541,13 +541,11 @@ values from `str(text).encode("utf-8")`. A missing accumulated value stays
 `None` until extraction prepares the complete example and calculates its
 hashes.
 
-The `text_hash_short` and `accumulated_text_hash_short` values contain 32
-lowercase hexadecimal characters. The `text_hash` and
-`accumulated_text_hash` values contain 128. Internal file digests, metadata
-digests, cache keys, and fingerprints also contain 128 lowercase hexadecimal
-characters. Directory names and displayed references use
-`accumulated_text_hash_short`; complete-input verification uses
-`accumulated_text_hash`.
+Both `text_hash_short` and `accumulated_text_hash_short` contain 32
+lowercase hexadecimal characters. Their full counterparts, `text_hash`
+and `accumulated_text_hash`, contain 128. The pipeline uses
+`accumulated_text_hash_short` in directory names and displayed references.
+It uses `accumulated_text_hash` to verify the complete example.
 
 For the parsed `Hello` block, `text_hash_short` is
 `2ac95659bea65632333f6a740d7ada36`. After extraction, the example's
@@ -617,7 +615,13 @@ containing:
   [gnatchop executable](
   https://docs.adacore.com/gnat_ugn-docs/html/gnat_ugn/gnat_ugn/the_gnat_compilation_model.html#renaming-files-with-gnatchop)
   path. The extractor runs `gnatchop --version` and keeps the first line of its
-  output.
+  output. A `-gnatec` switch can name a file of configuration pragmas
+  that affects how `gnatchop` splits the block. The `configuration_pragmas`
+  mapping pairs the absolute path with a hash of the file's contents, so
+  an edit at the same path changes the key. If the extractor cannot read
+  the file, the path is relative, or it cannot identify the inputs to a
+  switch, it splits the block again. Manual splitting leaves this mapping
+  empty.
 - A `revision` mapping containing hashes of tracked package files. These
   make changes to the implementation and bundled configuration part of the
   cache compatibility check.
@@ -4359,20 +4363,26 @@ test_output/
 |   |-- catalog.sqlite3
 |   |-- inventory.json
 |   `-- extraction/
-|       `-- <splitting-key>.json
+|       `-- 234fd191462cded1c1aad00b26f07ab8ea91d009148b8d139267783708331496d81fe40af11511364069dc399776b1f4540e637d6ae1f0248749e6ec17a58372.json
 `-- projects/
     `-- Greeting_Demo/
         `-- 627e9167b788d0aec02e1ec5fdd6eec2/
             `-- block_info.json
 ```
 
-The database and inventory export cover the build directory as a whole.
-`inventory.json` has the [source-entry structure shown
-above](#information-recorded-for-each-document). Each cache file contains the
-[filenames and source contents extracted from one code
-block](#reusing-source-extraction). The per-example `block_info.json` describes
-just one extracted example. After checking, its directory also receives
-`block_checks.json` and logs, as shown under [saved results](#saved-results).
+Follow `simple_decl.rst` down the two branches of the tree. Under
+`.rst_pipeline/`, the database and its `inventory.json` export cover the
+whole build directory. You can find the chapter's entry in the export
+using the [source path shown earlier](#information-recorded-for-each-document).
+The JSON file under `extraction/` whose name begins with `234fd191` holds
+the two source files split from this block, `greeting.ads` and
+`show_greeting.adb`. The [source extraction cache](#reusing-source-extraction)
+keeps their names and contents together.
+
+Now follow the branch under `projects/Greeting_Demo/`. The
+`block_info.json` there describes the complete example that will be
+checked. After checking, you can find its result in `block_checks.json`
+and its logs beside that file, as shown under [saved results](#saved-results).
 
 Extraction and checking reach this database through different objects.
 [analyze_file()](src/rst_code_example_pipeline/extract_projects.py) uses
@@ -4964,21 +4974,19 @@ and gives the corresponding cache entry and validation rules.
 
 ### Reusing the message example
 
-In [Updating previously extracted
-examples](#updating-previously-extracted-examples), we replace `"First"` with
-`"Updated"` in the first package declaration in `message_versions.rst`. That
-section shows how the edit affects the complete example directories.
+Earlier, in [Updating previously extracted
+examples](#updating-previously-extracted-examples), we changed the first
+declaration in `message_versions.rst` from `"First"` to `"Updated"`.
+That edit gave the first client a new example directory. Some of the
+files the extractor needed for that directory were already in its cache.
+We can follow those files through the same edit.
 
-Here, the same edit shows which files extraction can reuse from the cache. Start
-by extracting the [original four
-blocks](#repeating-a-client-after-changing-the-package) into `test_output`. That
-run can cache the two package declarations and a single shared copy of the
-client file.
-
-The first client (second code block) keeps the same ReST text, so extraction
-can reuse its cached `print_message.adb`. It combines that file with the
-updated `message.ads` to assemble the client's complete example. The four
-blocks below show the document after the edit.
+Start by extracting the [original four
+blocks](#repeating-a-client-after-changing-the-package) into `test_output`
+and keep that directory. That run lets the extractor save one cache entry
+for each package declaration. It can also save the procedure that appears
+in both client blocks. Make the same edit to the first declaration as
+before. Here is the document after the edit.
 
 ```rst
 Two versions of a message
@@ -5025,8 +5033,15 @@ The client text is repeated without changes.
 Each client must use the declaration that precedes it.
 ```
 
-From the directory containing the edited document, extract it twice and
-then check the examples.
+Now look at the two client blocks. Both still contain exactly the same
+`Print_Message` procedure. The difference is in the `message.ads` file
+beside each copy of the procedure. The extractor gives each client the
+declaration that precedes it in the chapter. For the first client, the
+second code block, that declaration now says `"Updated"`. For the last
+client, the fourth block, it still says `"Second"`.
+
+From the directory containing the edited document, run extraction twice
+using the build directory you kept, then check the examples.
 
 ```sh
 extract-code --build-dir test_output message_versions.rst
@@ -5034,77 +5049,68 @@ extract-code --build-dir test_output message_versions.rst
 check-code --build-dir test_output
 ```
 
-On the first extraction after the edit, one cache entry can already
-supply `print_message.adb` to both clients. The unchanged `"Second"`
-declaration can also use its earlier cache entry. The extractor splits the
-updated declaration if its entry is absent. On the second extraction, all
-four blocks can reuse cached splitting results. Both runs still assemble
-complete examples.
+After checking, open `run.log` in each client's directory. The first
+client printed `Updated` and the last printed `Second`. On the first
+extraction after the edit, the extractor could already load
+`print_message.adb` from the cache for both clients. It could also load
+the version of `message.ads` containing `"Second"`. If the version
+containing `"Updated"` was missing, the extractor had to split just that
+declaration. By the second extraction, it could reuse splitting results
+for all four blocks. It still assembled the complete examples on each run.
 
-When the splitting inputs stay the same, the `key` inside `extraction`
-in either client's `block_info.json` should match between runs. It
-identifies the [same client cache file](#loading-and-validating-a-cache-entry).
-Fresh splitting with the same inputs also gives the same key. The command
-does not save whether it loaded the entry on a particular run.
-`SourceCache.prepare()` sets `reused` on its returned object when it
-loads a validated entry.
+To find the cache entry shared by the two client blocks, look for `key`
+inside the `extraction` object in each client's `block_info.json`. When
+the splitting inputs stay the same between runs, the key identifies the
+[same cache file](#loading-and-validating-a-cache-entry). Fresh splitting
+also gives the same key for the same inputs. To tell which happened on a
+particular run, a caller can inspect `reused` on the object returned by
+`SourceCache.prepare()`. The command does not save that flag.
 
-The updated first code block needs `message.ads` containing `"Updated"`.
-Extraction loads compatible contents cached for that version, or splits
-the block again if none are available.
-
-The clients in the second and fourth code blocks have identical text and
-splitting settings, so both can use the same cached `print_message.adb`
-filename and contents. Extraction combines that client file with
-`message.ads` containing `"Updated"` for the second code block and `"Second"`
-for the fourth. Their `run.log` files therefore contain `Updated` and
-`Second`, respectively.
-
-The cache can also retain the earlier `message.ads` contents containing
-`"First"`. After extracting the original document and then its updated
-version, the cache can contain these four entries from this example:
+The cache can still contain the original `"First"` declaration even
+though neither client uses it now. After extracting both versions of
+the document, the four cache entries for this example can sit side by
+side in the build directory.
 
 ```text
 test_output/.rst_pipeline/extraction/
-|-- <first-declaration-key>.json
-|-- <second-declaration-key>.json
-|-- <updated-declaration-key>.json
-`-- <client-key>.json
+|-- 44ba6d37423fef39b9a460a94d1d2d7b42b7e428480674ba4a3ba8879a3fa1d0916bb647266be962e72b18ff8b7952ed9933afdc4eb01ebf6882ee4f11ea99f3.json
+|-- fcef53b66e352c1188f1d7180c2ec3d9011c36710154c6b8c014cd8a5aeb764c699ca337ca5e9ca24c6e21f6ae256092e3117be6f57a48c6bb6a6f149f5e2649.json
+|-- f1cd020da9445dc95092a07e0817a58e5341ad79215aa62c1c998305b359529e329c7cfd61ea32bca5cff0c167930d5d24cb3f86849d6c8332e5ee26e5685a25.json
+`-- 881443f4902d84139a5322941d9e5a95290aef7e16e5845b0914309a6edd3c52684b804891753c64c1ea609e948411d07445abdd1827c82a4aa78dfdc3f98b7b.json
 ```
 
-The declaration labels refer to the `"First"`, `"Second"`, and `"Updated"`
-versions of `message.ads`. Each label stands for a computed cache key. The two
-clients share one cache entry even though their complete example directories
-contain different package versions. Each cache file stores the splitting inputs
-and the filenames and source contents extracted from one code block, as shown in
-the [cache record below](#loading-and-validating-a-cache-entry).
+The first three files above hold the `"First"`, `"Second"`, and
+`"Updated"` versions of `message.ads`, in that order. The fourth file,
+whose name begins with `881443f4`, holds `print_message.adb`. The
+extractor can read that procedure from the same file for both clients.
+Let's open it and see exactly what they share.
 
 ### Loading and validating a cache entry
 
-The two client blocks above share one source-extraction cache file in
-`test_output/.rst_pipeline/extraction/`. Its filename is the cache `key`
-followed by `.json`. For the extraction shown here, the file is:
+The filename below is the splitting key for the shared client, followed
+by `.json`. Keep that filename in view as you read the cache entry.
 
 ```text
 test_output/.rst_pipeline/extraction/
-`-- 174f74f0c5001aeb99d16028815734ff2610a041e2e54a911b29ffdfe3a25af88616b186d29dfb7e686b35a6ff76e010276e94f74d86c537ad4cae5ac282f22d.json
+`-- 881443f4902d84139a5322941d9e5a95290aef7e16e5845b0914309a6edd3c52684b804891753c64c1ea609e948411d07445abdd1827c82a4aa78dfdc3f98b7b.json
 ```
 
-The following JSON excerpt shows the contents of this cache file, produced
-using the bundled configuration and GNATCHOP 16.1.0. Its `key` is the complete
-value from that run. The `revision` and `configuration` mappings are omitted
-from `inputs` here; calculating this key also requires those mappings.
+Here is what the extractor saved when it split the client with
+GNATCHOP 16.1.0. You can already see the filename, without `.json`,
+in the `key` field. The excerpt omits the `revision` and `configuration`
+mappings from `inputs`. Both also contributed to the key.
 
 ```json
 {
     "schema": 1,
-    "key": "174f74f0c5001aeb99d16028815734ff2610a041e2e54a911b29ffdfe3a25af88616b186d29dfb7e686b35a6ff76e010276e94f74d86c537ad4cae5ac282f22d",
+    "key": "881443f4902d84139a5322941d9e5a95290aef7e16e5845b0914309a6edd3c52684b804891753c64c1ea609e948411d07445abdd1827c82a4aa78dfdc3f98b7b",
     "inputs": {
         "schema": 1,
         "text_hash": "ed837604a54aca3c20d3cac003b961e3af665f69f55c5720103f3d463637ca2e83ee545a68dce69bb55f6a43eb66c0d76153b88675fd440ead3439d1c6ff91f4",
         "language": "ada",
         "manual_chop": false,
         "compiler_switches": ["-gnata"],
+        "configuration_pragmas": {},
         "gnat_selection": ["default", "16.1.0-1"],
         "tool": {
             "path": "/opt/ada/gnat/16.1.0-1/bin/gnatchop",
@@ -5121,35 +5127,38 @@ from `inputs` here; calculating this key also requires those mappings.
 }
 ```
 
-The `sources` list holds only the client's `print_message.adb` filename and
-contents. Each client's `message.ads` comes from the preceding package
-block when the complete example is assembled.
+Look at the single entry in `sources`. It gives the filename
+`print_message.adb` and the contents of the procedure. The `message.ads`
+that determines what the client prints comes from the preceding package
+block. The extractor adds that file later, when it assembles the complete
+example.
 
-The `text_hash` in `inputs` describes the UTF-8 bytes of the parsed
-block body, including a newline after `end Print_Message;`. The
-`content_hash` in the source entry describes the cached `content`, which
-ends at the semicolon. The two values differ because they describe
-different bytes.
+There is one small difference between the block text and the cached
+source that is easy to miss here. The parsed block body has a newline
+after `end Print_Message;`. The cached `content` ends at the semicolon.
+That final newline is why `text_hash` in `inputs` and `content_hash` in
+the source entry describe different bytes.
 
-Extraction also keeps a record of the cache information in each client's
-`block_info.json`. The last client's copy is in
+You can follow the same key back from either client. For the last client,
+open `block_info.json` in
 `test_output/projects/Messages/2b15bdec61fb4a59827edeac72c29312/`.
-The following excerpt shows the `key` inside its `extraction` object. The
-`inputs` mapping and all other fields are omitted:
+The excerpt below shows where to look. It leaves out the `inputs` mapping
+and the other fields so you can compare the key with the one above.
 
 ```json
 {
     "extraction": {
-        "key": "174f74f0c5001aeb99d16028815734ff2610a041e2e54a911b29ffdfe3a25af88616b186d29dfb7e686b35a6ff76e010276e94f74d86c537ad4cae5ac282f22d"
+        "key": "881443f4902d84139a5322941d9e5a95290aef7e16e5845b0914309a6edd3c52684b804891753c64c1ea609e948411d07445abdd1827c82a4aa78dfdc3f98b7b"
     }
 }
 ```
 
-In both files, the field is named `key`: it is a top-level field in the
-cache file and a field inside the `extraction` object in `block_info.json`.
-Both fields contain the same value. The `extraction` object also holds the
-full `inputs` mapping. The source contents remain in the separate cache
-file named by that key.
+Compare the `key` inside this client's `extraction` object with the
+top-level `key` in the cache entry above. Both contain the value beginning
+with `881443f4`. The extractor saves the full splitting inputs alongside
+that key in each client's `block_info.json`. To find the actual contents of
+`print_message.adb`, follow the key to its JSON file in
+`.rst_pipeline/extraction/`.
 
 The concrete key shown above depends on the full splitting inputs. A
 different toolchain installation or package revision can therefore produce
