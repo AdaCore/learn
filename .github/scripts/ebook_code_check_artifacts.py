@@ -15,6 +15,7 @@ import platform
 import sys
 import tarfile
 import tempfile
+from time import monotonic
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -88,6 +89,8 @@ def find_artifact(name: str) -> dict | None:
         by_branch.setdefault((repository_id, parent_name), [])
     by_branch.setdefault(main_branch, [])
 
+    branches = ", ".join(f"{branch} (repository {repo_id})" for repo_id, branch in by_branch)
+    print(f"Looking for {name}. Branches in order of preference: {branches}.", flush=True)
     page = 1
     while True:
         query = urlencode({"name": name, "per_page": 100, "page": page})
@@ -128,6 +131,8 @@ def find_artifact(name: str) -> dict | None:
 
 def select(root: Path) -> None:
     """Write artifact action inputs, or leave restoration disabled for a cold run."""
+    print(f"Runner image: {os.environ.get('ImageOS', 'unknown')} "
+          f"(revision {os.environ.get('ImageVersion', 'unknown')}).", flush=True)
     name = artifact_name(root)
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         output.write(f"artifact_name={name}\n")
@@ -146,11 +151,15 @@ def select(root: Path) -> None:
     run = item["workflow_run"]
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         output.write(f"artifact_id={item['id']}\nrun_id={run['id']}\n")
-    print(f"Quick e-book build: reuse results from {run['head_branch']} (run {run['id']}).")
+    print(f"Selected artifact {item['id']} from {run['head_branch']} "
+          f"(repository {run['head_repository_id']}, run {run['id']}) for download.")
 
 
 def restore(archive: Path, destination: Path) -> None:
     """Restore a complete snapshot, or discard it and allow a cold rebuild."""
+    print(f"Restoring saved code-example results from {archive.name} to {destination} ...",
+          flush=True)
+    started = monotonic()
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.exists():
         raise ValueError("Restore results only after cleaning the build directory")
@@ -168,6 +177,8 @@ def restore(archive: Path, destination: Path) -> None:
             restored.rename(destination)
     except (OSError, ValueError, tarfile.TarError) as error:
         print(f"::warning::Cannot restore saved examples; rebuilding all examples: {error}")
+    else:
+        print(f"Restored saved code-example results to {destination} in {monotonic() - started:.1f} s.")
 
 
 def main() -> None:
@@ -184,9 +195,15 @@ def main() -> None:
     elif args.command == "restore":
         restore(args.archive, build)
     else:
+        print(f"Packing saved code-example results from {build.relative_to(root)} ...", flush=True)
+        started = monotonic()
         # Tar retains hidden pipeline state and file modes inside the artifact.
         with tarfile.open(args.archive, "w") as archive:
             archive.add(build, arcname="test_output")
+            files = sum(member.isfile() or member.islnk() for member in archive.getmembers())
+        size_mib = args.archive.stat().st_size / (1024 ** 2)
+        print(f"Created {args.archive.name} ({size_mib:,.1f} MiB, {files:,} files) "
+              f"in {monotonic() - started:.1f} s.")
 
 
 if __name__ == "__main__":
