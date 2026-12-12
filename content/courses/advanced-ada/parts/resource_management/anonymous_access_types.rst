@@ -2565,7 +2565,7 @@ in the case of named access types because of their accessibility levels.
 
 Let's adapt a previous code example to make use of access parameters:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Resource_Management.Access_Types.Accessibility_Levels_Rules_Introduction.Accessibility_Checks_Parameters
+.. code:: ada run_button project=Courses.Advanced_Ada.Resource_Management.Anonymous_Access_Types.Accessibility_Levels_Rules_Introduction.Accessibility_Checks_Parameters
 
     package Names is
 
