@@ -4,7 +4,7 @@ Strongly typed language
 Colors
 ~~~~~~
 
-.. code:: ada lab=Solutions.Strongly_Typed.Colors
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Strongly_Typed_Language.Colors
 
     --  START LAB IO BLOCK
     in 0:HTML_Color_Range
@@ -119,7 +119,7 @@ Colors
 Integers
 ~~~~~~~~
 
-.. code:: ada lab=Solutions.Strongly_Typed.Integers
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Strongly_Typed_Language.Integers
 
     --  START LAB IO BLOCK
     in 0:I_100_Range
@@ -317,7 +317,7 @@ Integers
 Temperatures
 ~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Strongly_Typed.Temperatures
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Strongly_Typed_Language.Temperatures
 
     --  START LAB IO BLOCK
     in 0:Celsius_Range

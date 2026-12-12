@@ -46,7 +46,7 @@ vice-versa.
     #. You can find the functions that you'll need for the calculation in the
        :ada:`Ada.Numerics.Elementary_Functions` package.
 
-.. code:: ada lab=Standard_Library.Decibel_Factor
+.. code:: ada lab=Labs.Intro_To_Ada.Standard_Library.Numerics.Decibel_Factor
 
     --  START LAB IO BLOCK
     in 0:Db_Chk 3.0
@@ -185,7 +185,7 @@ of values.
         #. You can optimize the algorithm above by combining steps #1 and #2
            into a single step.
 
-.. code:: ada lab=Standard_Library.Root_Mean_Square
+.. code:: ada lab=Labs.Intro_To_Ada.Standard_Library.Numerics.Root_Mean_Square
 
     --  START LAB IO BLOCK
     in 0:Sine_Signal_Chk
@@ -403,7 +403,7 @@ circle after rotation.
                whose arg is the radian angle to be rotated:
                :math:`Z = e^\frac{2 \pi}{N}`
 
-.. code:: ada lab=Standard_Library.Rotation
+.. code:: ada lab=Labs.Intro_To_Ada.Standard_Library.Numerics.Rotation
 
     --  START LAB IO BLOCK
     in 0:Rotation_Chk 4

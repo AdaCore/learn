@@ -4,7 +4,7 @@ Standard library: Containers
 Simple todo list
 ~~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Standard_Library.Simple_Todo_List
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Standard_Library.Containers.Simple_Todo_List
 
     --  START LAB IO BLOCK
     in 0:Todo_List_Chk
@@ -93,7 +93,7 @@ Simple todo list
 List of unique integers
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Standard_Library.List_of_Unique_Integers
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Standard_Library.Containers.List_of_Unique_Integers
 
     --  START LAB IO BLOCK
     in 0:Get_Unique_Set_Chk 5 6 3 3 5 2

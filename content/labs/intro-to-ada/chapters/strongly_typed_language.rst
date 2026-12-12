@@ -84,7 +84,7 @@ corresponding names.
 
 #. For function :ada:`To_Integer`, you may use a :ada:`case` for this.
 
-.. code:: ada lab=Strongly_Typed.Colors
+.. code:: ada lab=Labs.Intro_To_Ada.Strongly_Typed_Language.Colors
 
     --  START LAB IO BLOCK
     in 0:HTML_Color_Range
@@ -261,7 +261,7 @@ Integers
    :ada:`S_50` to :ada:`I_100`. However, we skip this here because explicit
    conversions are not needed for subtypes.
 
-.. code:: ada lab=Strongly_Typed.Integers
+.. code:: ada lab=Labs.Intro_To_Ada.Strongly_Typed_Language.Integers
 
     --  START LAB IO BLOCK
     in 0:I_100_Range
@@ -543,7 +543,7 @@ Temperatures
    :ada:`Celsius`), you may use a variable of floating-point type
    (:ada:`Float`) for intermediate values.
 
-.. code:: ada lab=Strongly_Typed.Temperatures
+.. code:: ada lab=Labs.Intro_To_Ada.Strongly_Typed_Language.Temperatures
 
     --  START LAB IO BLOCK
     in 0:Celsius_Range

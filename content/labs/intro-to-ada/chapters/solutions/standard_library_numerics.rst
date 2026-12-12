@@ -4,7 +4,7 @@ Standard library: Numerics
 Decibel Factor
 ~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Standard_Library.Decibel_Factor
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Standard_Library.Numerics.Decibel_Factor
 
     --  START LAB IO BLOCK
     in 0:Db_Chk 3.0
@@ -104,7 +104,7 @@ Decibel Factor
 Root-Mean-Square
 ~~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Standard_Library.Root_Mean_Square
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Standard_Library.Numerics.Root_Mean_Square
 
     --  START LAB IO BLOCK
     in 0:Sine_Signal_Chk
@@ -240,7 +240,7 @@ Root-Mean-Square
 Rotation
 ~~~~~~~~
 
-.. code:: ada lab=Solutions.Standard_Library.Rotation
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Standard_Library.Numerics.Rotation
 
     --  START LAB IO BLOCK
     in 0:Rotation_Chk 4
