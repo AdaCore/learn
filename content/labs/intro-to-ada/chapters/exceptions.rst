@@ -40,7 +40,7 @@ Uninitialized Value
     #. In this exercise, we employ exceptions as a mechanism to avoid the use
        of uninitialized values for a certain type.
 
-.. code:: ada lab=Exceptions.Uninitialized_Value
+.. code:: ada lab=Labs.Intro_To_Ada.Exceptions.Uninitialized_Value
 
     --  START LAB IO BLOCK
     in 0:Options_Chk
@@ -135,7 +135,7 @@ Numerical Exception
     #. You can use the :ada:`Exception_Message` function to retrieve the
        message associated with an exception.
 
-.. code:: ada lab=Exceptions.Numerical_Exception
+.. code:: ada lab=Labs.Intro_To_Ada.Exceptions.Numerical_Exception
 
     --  START LAB IO BLOCK
     in 0:Exception_1_Chk
@@ -266,7 +266,7 @@ Re-raising Exceptions
         #. Naturally, you can use the code for the :ada:`Check_Exception`
            procedure from the previous exercise as a starting point.
 
-.. code:: ada lab=Exceptions.Exception_Reraise
+.. code:: ada lab=Labs.Intro_To_Ada.Exceptions.Exception_Reraise
 
     --  START LAB IO BLOCK
     in 0:Exception_1_Chk

@@ -4,7 +4,7 @@ Generics
 Display Array
 ~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Generics.Display_Array
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Generics.Display_Array
 
     --  START LAB IO BLOCK
     in 0:Int_Array_Chk
@@ -105,7 +105,7 @@ Display Array
 Average of Array of Float
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Generics.Average_Array_Of_Float
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Generics.Average_Array_Of_Float
 
     --  START LAB IO BLOCK
     in 0:Float_Array_Chk
@@ -193,7 +193,7 @@ Average of Array of Float
 Average of Array of Any Type
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Generics.Average_Any
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Generics.Average_Any
 
     --  START LAB IO BLOCK
     in 0:Item_Array_Chk
@@ -300,7 +300,7 @@ Average of Array of Any Type
 Generic list
 ~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Generics.Gen_List
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Generics.Gen_List
 
     --  START LAB IO BLOCK
     in 0:Int_Chk

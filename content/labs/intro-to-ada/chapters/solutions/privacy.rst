@@ -4,7 +4,7 @@ Privacy
 Directions
 ~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Privacy.Directions
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Privacy.Directions
 
     --  START LAB IO BLOCK
     in 0:Direction_Chk
@@ -127,7 +127,7 @@ Directions
 Limited Strings
 ~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Privacy.Limited_Strings
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Privacy.Limited_Strings
 
     --  START LAB IO BLOCK
     in 0:Lim_String_Chk

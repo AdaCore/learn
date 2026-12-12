@@ -47,7 +47,7 @@ a previous implementation.
            consistency.
 
 
-.. code:: ada lab=Privacy.Directions
+.. code:: ada lab=Labs.Intro_To_Ada.Privacy.Directions
 
     --  START LAB IO BLOCK
     in 0:Direction_Chk
@@ -266,7 +266,7 @@ Limited Strings
             #. A good design would have better handling of access types, for
                example.
 
-.. code:: ada lab=Privacy.Limited_Strings
+.. code:: ada lab=Labs.Intro_To_Ada.Privacy.Limited_Strings
 
     --  START LAB IO BLOCK
     in 0:Lim_String_Chk

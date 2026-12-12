@@ -55,7 +55,7 @@ Aggregate Initialization
 
         #. all elements are initialized with the value 5.
 
-.. code:: ada lab=More_About_Types.Aggregate_Initialization
+.. code:: ada lab=Labs.Intro_To_Ada.More_About_Types.Aggregate_Initialization
 
     --  START LAB IO BLOCK
     in 0:Default_Rec_Chk
@@ -544,7 +544,7 @@ Price list
    component of the record and use the discriminant in the component
    declaration.
 
-.. code:: ada lab=More_About_Types.Price_List
+.. code:: ada lab=Labs.Intro_To_Ada.More_About_Types.Price_List
 
     --  START LAB IO BLOCK
     in 0:Price_Type_Chk

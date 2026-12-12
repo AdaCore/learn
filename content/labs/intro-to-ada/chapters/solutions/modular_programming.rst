@@ -4,7 +4,7 @@ Modular Programming
 Months
 ~~~~~~
 
-.. code:: ada lab=Solutions.Modular_Programming.Months
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Modular_Programming.Months
 
     --  START LAB IO BLOCK
     in 0:Months_Chk
@@ -85,7 +85,7 @@ Months
 Operations
 ~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Modular_Programming.Operations
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Modular_Programming.Operations
 
     --  START LAB IO BLOCK
     in 0:Operations_Chk

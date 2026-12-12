@@ -25,7 +25,7 @@ Hello World
     #. The part that you have to modify is indicated by the
        :ada:`--  Implement the application here!` comment in the source code.
 
-.. code:: ada lab=Imperative_Language.Hello_World
+.. code:: ada lab=Labs.Intro_To_Ada.Imperative_Language.Hello_World
 
     --  START LAB IO BLOCK
     in 0:
@@ -64,7 +64,7 @@ Greetings
     #. The part that you have to modify is indicated by the
        :ada:`--  Implement the application here!` comment in the source code.
 
-.. code:: ada lab=Imperative_Language.Greetings
+.. code:: ada lab=Labs.Intro_To_Ada.Imperative_Language.Greetings
 
     --  START LAB IO BLOCK
     in 0:John
@@ -144,7 +144,7 @@ Positive Or Negative
            :ada:`--  Implement the application here!` comment in the source
            code.
 
-.. code:: ada lab=Imperative_Language.Positive_Or_Negative
+.. code:: ada lab=Labs.Intro_To_Ada.Imperative_Language.Positive_Or_Negative
 
     --  START LAB IO BLOCK
     in 0:0
@@ -220,7 +220,7 @@ Numbers
            :ada:`--  Implement the application here!` comment in the source
            code.
 
-.. code:: ada lab=Imperative_Language.Numbers
+.. code:: ada lab=Labs.Intro_To_Ada.Imperative_Language.Numbers
 
     --  START LAB IO BLOCK
     in 0:1 5

@@ -4,7 +4,7 @@ Imperative Language
 Hello World
 ~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Imperative_Language.Hello_World
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Imperative_Language.Hello_World
 
     --  START LAB IO BLOCK
     in 0:
@@ -21,7 +21,7 @@ Hello World
 Greetings
 ~~~~~~~~~
 
-.. code:: ada lab=Solutions.Imperative_Language.Greetings
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Imperative_Language.Greetings
 
     --  START LAB IO BLOCK
     in 0:John
@@ -54,7 +54,7 @@ Greetings
 Positive Or Negative
 ~~~~~~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Imperative_Language.Positive_Or_Negative
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Imperative_Language.Positive_Or_Negative
 
     --  START LAB IO BLOCK
     in 0:0
@@ -107,7 +107,7 @@ Positive Or Negative
 Numbers
 ~~~~~~~
 
-.. code:: ada lab=Solutions.Imperative_Language.Numbers
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Imperative_Language.Numbers
 
     --  START LAB IO BLOCK
     in 0:1 5

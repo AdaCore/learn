@@ -4,7 +4,7 @@ Object-oriented programming
 Simple type extension
 ~~~~~~~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Object_Oriented_Programming.Simple_Type_Extension
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Object_Oriented_Programming.Simple_Type_Extension
 
     --  START LAB IO BLOCK
     in 0:Type_Extension_Chk
@@ -118,7 +118,7 @@ Simple type extension
 Online Store
 ~~~~~~~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Object_Oriented_Programming.Online_Store
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Object_Oriented_Programming.Online_Store
 
     --  START LAB IO BLOCK
     in 0:Type_Chk

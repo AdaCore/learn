@@ -4,7 +4,7 @@ Design by contracts
 Price Range
 ~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Contracts.Price_Range
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Contracts.Price_Range
 
     --  START LAB IO BLOCK
     in 0:Price_Range_Chk
@@ -280,7 +280,7 @@ Pythagorean Theorem: Precondition
 Pythagorean Theorem: Postcondition
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Contracts.Pythagoras_Postcondition
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Contracts.Pythagoras_Postcondition
 
     --  START LAB IO BLOCK
     in 0:Triangle_8_6_Pass_Chk
@@ -388,7 +388,7 @@ Pythagorean Theorem: Postcondition
 Pythagorean Theorem: Type Invariant
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Contracts.Pythagoras_Type_Invariant
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Contracts.Pythagoras_Type_Invariant
 
     --  START LAB IO BLOCK
     in 0:Triangle_8_6_Pass_Chk
@@ -505,7 +505,7 @@ Pythagorean Theorem: Type Invariant
 Primary Colors
 ~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Contracts.Primary_Colors
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Contracts.Primary_Colors
 
     --  START LAB IO BLOCK
     in 0:HTML_Color_Red_Chk

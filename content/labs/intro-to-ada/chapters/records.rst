@@ -40,7 +40,7 @@ Directions
        This includes the actual geometric angle and the corresponding direction
        (North, South, Northwest, and so on).
 
-.. code:: ada lab=Records.Directions
+.. code:: ada lab=Labs.Intro_To_Ada.Records.Directions
 
     --  START LAB IO BLOCK
     in 0:Direction_Chk
@@ -229,7 +229,7 @@ hexadecimal form.
     #. We use the exercise on HTML colors from the previous lab on
        :doc:`./strongly_typed_language` as a starting point.
 
-.. code:: ada lab=Records.Colors
+.. code:: ada lab=Labs.Intro_To_Ada.Records.Colors
 
     --  START LAB IO BLOCK
     in 0:HTML_Color_To_RGB
@@ -416,7 +416,7 @@ keep track of assets.
            accumulate the total value of each item's inventory, the result of
            multiplying the item quantity and its price.
 
-.. code:: ada lab=Records.Inventory
+.. code:: ada lab=Labs.Intro_To_Ada.Records.Inventory
 
     --  START LAB IO BLOCK
     in 0:Inventory_Chk

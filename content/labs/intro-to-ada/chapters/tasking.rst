@@ -32,7 +32,7 @@ Display Service
     #. When a message is received via a :ada:`Display` entry, it must be
        displayed immediately to the user.
 
-.. code:: ada lab=Tasking.Display_Service
+.. code:: ada lab=Labs.Intro_To_Ada.Tasking.Display_Service
 
     --  START LAB IO BLOCK
     in 0:Display_Service_Chk
@@ -128,7 +128,7 @@ Event Manager
     #. Note that the test application below creates an array of event managers
        with different delays.
 
-.. code:: ada lab=Tasking.Event_Manager
+.. code:: ada lab=Labs.Intro_To_Ada.Tasking.Event_Manager
 
     --  START LAB IO BLOCK
     in 0:Event_Manager_Chk
@@ -245,7 +245,7 @@ Generic Protected Queue
            tasks: :ada:`T_Producer` and :ada:`T_Consumer`. They make use of the
            queue concurrently.
 
-.. code:: ada lab=Tasking.Generic_Protected_Queue
+.. code:: ada lab=Labs.Intro_To_Ada.Tasking.Generic_Protected_Queue
 
     --  START LAB IO BLOCK
     in 0:Simple_Queue_Chk
