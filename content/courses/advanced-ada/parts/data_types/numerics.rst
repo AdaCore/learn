@@ -5194,7 +5194,7 @@ fixed-point types such as :ada:`Decimal`, :ada:`Long_Decimal`, and
 In terms of syntax, the main difference between the declaration of a custom
 floating-point type and a decimal fixed-point type is the delta specification:
 
-.. code:: ada compile_button project=Courses.Advanced_Ada.Decimal_Fixed_Point_Types.Decimal_Vs_Floating_Point_Type_Declarations
+.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Numerics.Decimal_Fixed_Point_Types.Decimal_Vs_Floating_Point_Type_Declarations
 
     package Decimal_Vs_Float_Type_Decl is
 
@@ -5232,7 +5232,7 @@ compiler, and it's always equal to the *delta*.
 Let's look at a small, practical example showing the conversion between two
 currencies |mdash| in this case, between euros and yen:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Decimal_Fixed_Point_Types.Currency_Conversion
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Numerics.Decimal_Fixed_Point_Types.Currency_Conversion
 
     package Currencies is
 
@@ -5307,7 +5307,7 @@ precision.
 In the example below, we declare two data types: :ada:`T3_D3` and :ada:`T6_D3`.
 For both types, the *delta* is the same: 0.001.
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Decimal_Fixed_Point_Types.Decimal_Precision
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Numerics.Decimal_Fixed_Point_Types.Decimal_Precision
 
     with Ada.Text_IO; use Ada.Text_IO;
 
@@ -5347,7 +5347,7 @@ result of a multiplication or division using decimal fixed-point types is
 smaller than the delta value required for the context, the actual result will
 be zero. For example:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Decimal_Fixed_Point_Types.Decimal_Fixed_Point_Smaller
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Numerics.Decimal_Fixed_Point_Types.Decimal_Fixed_Point_Smaller
 
     with Ada.Text_IO; use Ada.Text_IO;
 
@@ -5405,7 +5405,7 @@ the specific target platform.
 Although we might commonly see positive values or zero for the scale |mdash| in
 some cases, the :ada:`N` scale might even be negative. For example:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Decimal_Fixed_Point_Types.Positive_Scale
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Numerics.Decimal_Fixed_Point_Types.Positive_Scale
 
     with Ada.Text_IO; use Ada.Text_IO;
 
@@ -6470,7 +6470,7 @@ for the number of significant decimal digits is one.
 If we consider a delta of 0.01, which we might typically encounter in financial
 applications, we can calculate the corresponding largest range:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Decimal_Fixed_Point_Types.Max_Decimal_Digits_Financial
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Numerics.Decimal_Fixed_Point_Types.Max_Decimal_Digits_Financial
 
     with Ada.Text_IO; use Ada.Text_IO;
     with Ada.Decimal; use Ada.Decimal;
@@ -6506,7 +6506,7 @@ that, in this case, :ada:`Max_Fin_Decimal` is a 128-bit data type.)
     we get the largest possible numbers we can represent with decimal
     fixed-point types:
 
-    .. code:: ada run_button project=Courses.Advanced_Ada.Decimal_Fixed_Point_Types.Max_Decimal_Digits_Min_Scale
+    .. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Numerics.Decimal_Fixed_Point_Types.Max_Decimal_Digits_Min_Scale
 
         with Ada.Text_IO; use Ada.Text_IO;
         with Ada.Decimal; use Ada.Decimal;
@@ -6539,7 +6539,7 @@ that, in this case, :ada:`Max_Fin_Decimal` is a 128-bit data type.)
     we get the smallest possible number we can represent with decimal
     fixed-point types:
 
-    .. code:: ada run_button project=Courses.Advanced_Ada.Decimal_Fixed_Point_Types.Max_Decimal_Digits_Max_Scale
+    .. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Numerics.Decimal_Fixed_Point_Types.Max_Decimal_Digits_Max_Scale
 
         with Ada.Text_IO; use Ada.Text_IO;
         with Ada.Decimal; use Ada.Decimal;
