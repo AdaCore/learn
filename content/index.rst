@@ -51,7 +51,7 @@
     Try Ada Now:
     -------------
 
-    .. code:: ada run_button project=Introduction main=learn.adb
+    .. code:: ada run_button project=Index.Introduction main=learn.adb
 
         with Ada.Text_IO; use Ada.Text_IO;
 
