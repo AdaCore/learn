@@ -2436,7 +2436,7 @@ Address attribute
 The :ada:`Address` attribute allows us to get the address of an object.
 For example:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Addresses.Address_Attribute
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Addresses.Address_Attribute
 
     with System; use System;
 
@@ -2463,7 +2463,7 @@ Here, we're assigning the address of the :ada:`I` object to the :ada:`A` address
     We can use this function to display the address in a user message, for
     example:
 
-    .. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Addresses.Show_Address_Attribute
+    .. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Addresses.Show_Address_Attribute
         :class: ada-run-expect-variable-output
 
         with Ada.Text_IO; use Ada.Text_IO;
@@ -2493,7 +2493,7 @@ an object with the :ada:`Address` aspect. In this case, the compiler won't
 select an address automatically, but use the address that we're specifying. For
 example:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Addresses.Address_Aspect
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Addresses.Address_Aspect
     :class: ada-run-expect-variable-output
 
     with System; use System;
@@ -2522,7 +2522,7 @@ Overlays
 
 This approach allows us to create an overlay. For example:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Addresses.Simple_Overlay
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Addresses.Simple_Overlay
 
     with Ada.Text_IO; use Ada.Text_IO;
 
@@ -2554,7 +2554,7 @@ the :ada:`I` variable).
     We could call the GNAT-specific :ada:`System'To_Address` attribute when using
     the :ada:`Address` aspect:
 
-    .. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Addresses.Show_Access_Address
+    .. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Addresses.Show_Access_Address
 
         with System;
 
@@ -2595,7 +2595,7 @@ Address comparison
 
 We can compare addresses using the common comparison operators. For example:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Addresses.Address_Aspect
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Addresses.Address_Aspect
     :class: ada-run-expect-variable-output
 
     with System; use System;
@@ -2646,7 +2646,7 @@ We can convert between the :ada:`Address` and :ada:`Integer_Address` types by
 using the :ada:`To_Address` and :ada:`To_Integer` functions. Let's see an
 example:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Addresses.Pointer_Arith_Ada
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Addresses.Pointer_Arith_Ada
     :class: ada-run-expect-variable-output
 
     with System;      use System;
@@ -2701,7 +2701,7 @@ which includes operators such as :ada:`+` and :ada:`-` for addresses. Let's see
 a code example where we iterate over an array by incrementing an address that
 *points* to each component in memory:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Addresses.Pointer_Arith_Ada
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Addresses.Pointer_Arith_Ada
     :class: ada-run-expect-variable-output
 
     with System;      use System;
@@ -2772,7 +2772,7 @@ see the section on
 
     The code example above corresponds (more or less) to the following C code:
 
-    .. code:: c manual_chop run_button main=main.c project=Courses.Advanced_Ada.Data_Types.Type_Representation.Addresses.Pointer_Arith_C
+    .. code:: c manual_chop run_button main=main.c project=Courses.Advanced_Ada.Data_Types.Types_Representation.Addresses.Pointer_Arith_C
         :class: ada-run-expect-variable-output
 
         !main.c
