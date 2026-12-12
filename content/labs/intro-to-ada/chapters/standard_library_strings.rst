@@ -199,7 +199,7 @@ List of events
     #. We use the lab on the list of events from the previous chapter
        (:doc:`./standard_library_dates_times`) as a starting point.
 
-.. code:: ada lab=Standard_Library_Dates_Times.List_of_Events
+.. code:: ada lab=Standard_Library_Strings.List_of_Events
 
     --  START LAB IO BLOCK
     in 0:Unbounded_String_Chk
