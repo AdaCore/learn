@@ -1340,7 +1340,7 @@ Indefinite subtypes as discriminants
 As we already implied, we cannot use indefinite subtypes as discriminants. For
 example, the following code won't compile:
 
-.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Types.Definite_Indefinite_Subtypes.Indefinite_Types_Error
+.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Records.Definite_Indefinite_Subtypes.Indefinite_Types_Error
     :class: ada-expect-compile-error
 
     package Unconstrained_Types is
@@ -1364,7 +1364,7 @@ use it as the discriminant in the declaration of :ada:`Simple_Record`.
 We could, however, have a correct declaration by using discriminants as
 access values:
 
-.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Types.Definite_Indefinite_Subtypes.Indefinite_Types_Error
+.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Records.Definite_Indefinite_Subtypes.Indefinite_Types_Error
 
     package Unconstrained_Types is
 
@@ -2565,7 +2565,7 @@ Because the type is indefinite, it requires explicit initialization |mdash| we
 can do this by introducing a subprogram that initializes the type. In our
 code example, we can implement a simple :ada:`Init` function for this type:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Resource_Management.Limited_Types.Discriminants.Object_Declaration
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Records.Discriminants.Object_Declaration
 
     package Unknown_Discriminants is
 
