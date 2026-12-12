@@ -4,7 +4,7 @@ Standard library: Strings
 Concatenation
 ~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Standard_Library.Strings.Concatenation
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Standard_Library.Strings.Concatenation
 
     --  START LAB IO BLOCK
     in 0:Unbounded_Concat_No_Trim_No_WS_Chk
@@ -142,7 +142,7 @@ Concatenation
 List of events
 ~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Standard_Library.Strings.List_of_Events
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Standard_Library.Strings.List_of_Events
 
     --  START LAB IO BLOCK
     in 0:Unbounded_String_Chk

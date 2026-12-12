@@ -68,7 +68,7 @@ Price Range
 Pythagorean Theorem: Predicate
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Contracts.Pythagoras_Predicate
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Contracts.Pythagoras_Predicate
 
     --  START LAB IO BLOCK
     in 0:Triangle_8_6_Pass_Chk
@@ -174,7 +174,7 @@ Pythagorean Theorem: Predicate
 Pythagorean Theorem: Precondition
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Contracts.Pythagoras_Precondition
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Contracts.Pythagoras_Precondition
 
     --  START LAB IO BLOCK
     in 0:Triangle_8_6_Pass_Chk

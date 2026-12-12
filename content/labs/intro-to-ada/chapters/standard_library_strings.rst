@@ -44,7 +44,7 @@ Concatenation
     #. You can use the :ada:`Trim` function from the
        :ada:`Ada.Strings.Unbounded` package.
 
-.. code:: ada lab=Standard_Library.Strings.Concatenation
+.. code:: ada lab=Labs.Intro_To_Ada.Standard_Library.Strings.Concatenation
 
     --  START LAB IO BLOCK
     in 0:Unbounded_Concat_No_Trim_No_WS_Chk
@@ -199,7 +199,7 @@ List of events
     #. We use the lab on the list of events from the previous chapter
        (:doc:`./standard_library_dates_times`) as a starting point.
 
-.. code:: ada lab=Standard_Library.Strings.List_of_Events
+.. code:: ada lab=Labs.Intro_To_Ada.Standard_Library.Strings.List_of_Events
 
     --  START LAB IO BLOCK
     in 0:Unbounded_String_Chk

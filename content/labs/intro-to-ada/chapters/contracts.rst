@@ -112,7 +112,7 @@ Pythagorean Theorem: Predicate
        states that the square of the hypotenuse of a right triangle is equal to
        the sum of the squares of the other two sides.
 
-.. code:: ada lab=Contracts.Pythagoras_Predicate
+.. code:: ada lab=Labs.Intro_To_Ada.Contracts.Pythagoras_Predicate
 
     --  START LAB IO BLOCK
     in 0:Triangle_8_6_Pass_Chk
@@ -240,7 +240,7 @@ Pythagorean Theorem: Precondition
         #. The precondition is applied to the :ada:`Init` function, not to the
            :ada:`Right_Triangle` type.
 
-.. code:: ada lab=Contracts.Pythagoras_Precondition
+.. code:: ada lab=Labs.Intro_To_Ada.Contracts.Pythagoras_Precondition
 
     --  START LAB IO BLOCK
     in 0:Triangle_8_6_Pass_Chk

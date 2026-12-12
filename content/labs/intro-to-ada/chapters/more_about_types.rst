@@ -213,7 +213,7 @@ Versioning
        of the :ada:`Image_Trim` function, as indicated in the source-code below
        |mdash| see package body of :ada:`Versioning`.
 
-.. code:: ada lab=More_About_Types.Versioning
+.. code:: ada lab=Labs.Intro_To_Ada.More_About_Types.Versioning
 
     --  START LAB IO BLOCK
     in 0:Ver_String_Chk
@@ -357,7 +357,7 @@ Simple todo list
     #. We use access types and unconstrained arrays in the implementation of
        the :ada:`Todo_Lists` package.
 
-.. code:: ada lab=More_About_Types.Simple_Todo_List
+.. code:: ada lab=Labs.Intro_To_Ada.More_About_Types.Simple_Todo_List
 
     --  START LAB IO BLOCK
     in 0:Todo_List_Chk
