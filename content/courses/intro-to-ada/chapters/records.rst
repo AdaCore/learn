@@ -168,7 +168,7 @@ using the :ada:`Year` component of :ada:`Some_Day`.
 
 Let's look at a complete example:
 
-.. code:: ada run_button project=Courses.Intro_To_Ada.Arrays.Record_Component_Renaming
+.. code:: ada run_button project=Courses.Intro_To_Ada.Records.Record_Component_Renaming
 
     package Dates is
 
