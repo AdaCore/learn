@@ -83,7 +83,7 @@ Do you know that `'5'+3` in JavaScript is `53`?
 Now we can get the same result in Ada! But before we do, we need to
 define a custom :ada:`+` operator:
 
-.. code:: ada run_button project=Courses.Ada_2022_Whats_New.User_Defined_Literals_JS switches=Compiler(-gnat2022);
+.. code:: ada run_button project=Courses.Ada_2022_Whats_New.User_Defined_Literals.User_Defined_Literals_JS switches=Compiler(-gnat2022);
 
    with Ada.Characters.Conversions;
 
