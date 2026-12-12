@@ -4,7 +4,7 @@ Standard library: Dates & Times
 Holocene calendar
 ~~~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Standard_Library_Dates_Times.Holocene_Calendar
+.. code:: ada lab=Solutions.Standard_Library.Dates_Times.Holocene_Calendar
 
     --  START LAB IO BLOCK
     in 0:Holocene_Chk
@@ -59,7 +59,7 @@ Holocene calendar
 List of events
 ~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Standard_Library_Dates_Times.List_of_Events
+.. code:: ada lab=Solutions.Standard_Library.Dates_Times.List_of_Events
 
     --  START LAB IO BLOCK
     in 0:Event_List_Chk
