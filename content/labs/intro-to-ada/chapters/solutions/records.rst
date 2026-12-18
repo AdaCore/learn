@@ -4,7 +4,7 @@ Records
 Directions
 ~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Records.Directions
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Records.Directions
 
     --  START LAB IO BLOCK
     in 0:Direction_Chk
@@ -112,7 +112,7 @@ Directions
 Colors
 ~~~~~~
 
-.. code:: ada lab=Solutions.Records.Colors
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Records.Colors
 
     --  START LAB IO BLOCK
     in 0:HTML_Color_To_RGB
@@ -263,7 +263,7 @@ Colors
 Inventory
 ~~~~~~~~~
 
-.. code:: ada lab=Solutions.Records.Inventory
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Records.Inventory
 
     --  START LAB IO BLOCK
     in 0:Inventory_Chk

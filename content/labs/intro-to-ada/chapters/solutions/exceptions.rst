@@ -4,7 +4,7 @@ Exceptions
 Uninitialized Value
 ~~~~~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Exceptions.Uninitialized_Value
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Exceptions.Uninitialized_Value
 
     --  START LAB IO BLOCK
     in 0:Options_Chk
@@ -81,7 +81,7 @@ Uninitialized Value
 Numerical Exception
 ~~~~~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Exceptions.Numerical_Exception
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Exceptions.Numerical_Exception
 
     --  START LAB IO BLOCK
     in 0:Exception_1_Chk
@@ -185,7 +185,7 @@ Numerical Exception
 Re-raising Exceptions
 ~~~~~~~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Exceptions.Exception_Reraise
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Exceptions.Exception_Reraise
 
     --  START LAB IO BLOCK
     in 0:Exception_1_Chk

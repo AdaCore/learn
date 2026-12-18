@@ -4,7 +4,7 @@ More About Types
 Aggregate Initialization
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.More_About_Types.Aggregate_Initialization
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.More_About_Types.Aggregate_Initialization
 
     --  START LAB IO BLOCK
     in 0:Default_Rec_Chk
@@ -125,7 +125,7 @@ Aggregate Initialization
 Versioning
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.More_About_Types.Versioning
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.More_About_Types.Versioning
 
     --  START LAB IO BLOCK
     in 0:Ver_String_Chk
@@ -209,7 +209,7 @@ Versioning
 Simple todo list
 ~~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.More_About_Types.Simple_Todo_List
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.More_About_Types.Simple_Todo_List
 
     --  START LAB IO BLOCK
     in 0:Todo_List_Chk
@@ -302,7 +302,7 @@ Simple todo list
 Price list
 ~~~~~~~~~~
 
-.. code:: ada lab=Solutions.More_About_Types.Price_List
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.More_About_Types.Price_List
 
     --  START LAB IO BLOCK
     in 0:Price_Type_Chk

@@ -24,7 +24,7 @@ Date and time handling
 The :ada:`Ada.Calendar` package supports handling of dates and times. Let's
 look at a simple example:
 
-.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Display_Current_Time
+.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Dates_Times.Display_Current_Time
     :class: ada-run-expect-variable-output
 
     with Ada.Text_IO;  use Ada.Text_IO;
@@ -45,7 +45,7 @@ call to the :ada:`Clock` function. We call the function :ada:`Image` from the
 date and time. We could instead retrieve each component using the :ada:`Split`
 function. For example:
 
-.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Display_Current_Year
+.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Dates_Times.Display_Current_Year
 
     with Ada.Text_IO;  use Ada.Text_IO;
     with Ada.Calendar; use Ada.Calendar;
@@ -81,7 +81,7 @@ You can delay an application so that it restarts at a specific date and
 time. We saw something similar in the chapter on tasking.  You do this
 using a :ada:`delay until` statement. For example:
 
-.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Display_Delay_Next_Specific_Time
+.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Dates_Times.Display_Delay_Next_Specific_Time
 
     with Ada.Text_IO;  use Ada.Text_IO;
     with Ada.Calendar; use Ada.Calendar;
@@ -137,7 +137,7 @@ We could achieve a similar result by initializing :ada:`Next` with a
 :ada:`String`. We can do this with a call to :ada:`Value` from the
 :ada:`Ada.Calendar.Formatting` package. This is the modified code:
 
-.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Display_Delay_Next_Specific_Time
+.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Dates_Times.Display_Delay_Next_Specific_Time
 
     with Ada.Text_IO;  use Ada.Text_IO;
     with Ada.Calendar; use Ada.Calendar;
@@ -173,7 +173,7 @@ Just like we saw in the tasking chapter, we could instead specify the
 delay relative to the current time. For example, we could delay by 5
 seconds, using the current time:
 
-.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Display_Delay_Next
+.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Dates_Times.Display_Delay_Next
 
     with Ada.Calendar; use Ada.Calendar;
     with Ada.Text_IO;  use Ada.Text_IO;
@@ -214,7 +214,7 @@ In the previous section, we used the :ada:`Time` type from the
 application by 5 seconds. We could have used the :ada:`Ada.Real_Time`
 package instead. Let's modify that example:
 
-.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Display_Delay_Next_Real_Time
+.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Dates_Times.Display_Delay_Next_Real_Time
 
     with Ada.Text_IO;   use Ada.Text_IO;
     with Ada.Real_Time; use Ada.Real_Time;
@@ -243,7 +243,7 @@ One interesting application using the :ada:`Ada.Real_Time` package is
 benchmarking. We've used that package before in a previous section when
 discussing tasking. Let's look at an example of benchmarking:
 
-.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Display_Benchmarking
+.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Dates_Times.Display_Benchmarking
     :class: ada-run-expect-variable-output
 
     with Ada.Text_IO;   use Ada.Text_IO;
@@ -283,7 +283,7 @@ A similar application is benchmarking of CPU time.  We can implement this
 using the :ada:`Execution_Time` package. Let's modify the previous example
 to measure CPU time:
 
-.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Display_Benchmarking_CPU_Time
+.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Dates_Times.Display_Benchmarking_CPU_Time
     :class: ada-run-expect-variable-output
 
     with Ada.Text_IO;        use Ada.Text_IO;
@@ -324,7 +324,7 @@ different if we change the implementation of
 :ada:`Computational_Intensive_App` to use a mathematical function in a long
 loop. For example:
 
-.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Display_Benchmarking_Math
+.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Dates_Times.Display_Benchmarking_Math
     :class: ada-run-expect-variable-output
 
     with Ada.Text_IO;        use Ada.Text_IO;

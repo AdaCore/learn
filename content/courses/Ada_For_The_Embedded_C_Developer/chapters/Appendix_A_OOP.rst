@@ -83,7 +83,7 @@ Let's start with an implementation in C for the system described above:
 
 [C]
 
-.. code:: c manual_chop run_button project=Courses.Ada_For_Embedded_C_Dev.HandsOnOOP.System_AB_C
+.. code:: c manual_chop run_button project=Courses.Ada_For_Embedded_C_Dev.Appendix_A_OOP.System_AB_C
 
     !system_a.h
     typedef struct {
@@ -272,7 +272,7 @@ The direct implementation in Ada is:
 
 [Ada]
 
-.. code:: ada run_button project=Courses.Ada_For_Embedded_C_Dev.HandsOnOOP.System_AB_Ada
+.. code:: ada run_button project=Courses.Ada_For_Embedded_C_Dev.Appendix_A_OOP.System_AB_Ada
 
     package System_A is
 
@@ -487,7 +487,7 @@ This is an update to the implementation that addresses all the points above:
 
 [Ada]
 
-.. code:: ada run_button project=Courses.Ada_For_Embedded_C_Dev.HandsOnOOP.System_AB_Ada_Enhanced
+.. code:: ada run_button project=Courses.Ada_For_Embedded_C_Dev.Appendix_A_OOP.System_AB_Ada_Enhanced
 
     package Simple
       with Pure
@@ -935,7 +935,7 @@ Finally, this is the complete source-code example:
 
 [Ada]
 
-.. code:: ada run_button project=Courses.Ada_For_Embedded_C_Dev.HandsOnOOP.System_AB_Ada_OOP_1
+.. code:: ada run_button project=Courses.Ada_For_Embedded_C_Dev.Appendix_A_OOP.System_AB_Ada_OOP_1
 
     package Simple is
 
@@ -1361,7 +1361,7 @@ Finally, this is the complete updated source-code example:
 
 [Ada]
 
-.. code:: ada run_button project=Courses.Ada_For_Embedded_C_Dev.HandsOnOOP.System_AB_Ada_OOP_2
+.. code:: ada run_button project=Courses.Ada_For_Embedded_C_Dev.Appendix_A_OOP.System_AB_Ada_OOP_2
 
     package Simple is
 

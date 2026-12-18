@@ -55,7 +55,7 @@ Constrained Array
 
         #. 42 for all other elements.
 
-.. code:: ada lab=Arrays.Constrained_Array
+.. code:: ada lab=Labs.Intro_To_Ada.Arrays.Constrained_Array
 
     --  START LAB IO BLOCK
     in 0:Range_Chk
@@ -251,7 +251,7 @@ lookup table.
         | Darkblue    | ``#00`` | ``#00`` | ``#8B`` |
         +-------------+---------+---------+---------+
 
-.. code:: ada lab=Arrays.Colors_Lookup_Table
+.. code:: ada lab=Labs.Intro_To_Ada.Arrays.Colors_Lookup_Table
 
     --  START LAB IO BLOCK
     in 0:Color_Table_Chk
@@ -476,7 +476,7 @@ Unconstrained Array
     #. Alternatively, you can use the :ada:`A'First` and :ada:`A'Last`
        attributes in an array declaration.
 
-.. code:: ada lab=Arrays.Unconstrained_Array
+.. code:: ada lab=Labs.Intro_To_Ada.Arrays.Unconstrained_Array
 
     --  START LAB IO BLOCK
     in 0:Init_Chk
@@ -666,7 +666,7 @@ Product info
            :ada:`Float` type, so a conversion is necessary in calculations
            using those types.
 
-.. code:: ada lab=Arrays.Product_Info
+.. code:: ada lab=Labs.Intro_To_Ada.Arrays.Product_Info
 
     --  START LAB IO BLOCK
     in 0:Total_Func_Chk
@@ -825,7 +825,7 @@ String_10
     #. You can use :ada:`Integer'Min` to calculate the minimum of two integer
        values.
 
-.. code:: ada lab=Arrays.String_10
+.. code:: ada lab=Labs.Intro_To_Ada.Arrays.String_10
 
     --  START LAB IO BLOCK
     in 0:String_10_Long_Chk
@@ -988,7 +988,7 @@ List of Names
         #. Take a moment to reflect on which additional subprograms could be
            useful as well.
 
-.. code:: ada lab=Arrays.List_Of_Names
+.. code:: ada lab=Labs.Intro_To_Ada.Arrays.List_Of_Names
 
     --  START LAB IO BLOCK
     in 0:Names_Ages_Chk

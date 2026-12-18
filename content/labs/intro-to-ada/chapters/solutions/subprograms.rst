@@ -4,7 +4,7 @@ Subprograms
 Subtract Procedure
 ~~~~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Subprograms.Subtract_Proc
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Subprograms.Subtract_Proc
 
     --  START LAB IO BLOCK
     in 0:Sub_10_1_Chk
@@ -71,7 +71,7 @@ Subtract Procedure
 Subtract Function
 ~~~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Subprograms.Subtract_Func
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Subprograms.Subtract_Func
 
     --  START LAB IO BLOCK
     in 0:Sub_10_1_Chk
@@ -136,7 +136,7 @@ Subtract Function
 Equality function
 ~~~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Subprograms.Equality_Func
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Subprograms.Equality_Func
 
     --  START LAB IO BLOCK
     in 0:Equal_Chk
@@ -206,7 +206,7 @@ Equality function
 States
 ~~~~~~
 
-.. code:: ada lab=Solutions.Subprograms.States_1
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Subprograms.States_1
 
     --  START LAB IO BLOCK
     in 0:0
@@ -258,7 +258,7 @@ States
 States #2
 ~~~~~~~~~
 
-.. code:: ada lab=Solutions.Subprograms.States_2
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Subprograms.States_2
 
     --  START LAB IO BLOCK
     in 0:0
@@ -303,7 +303,7 @@ States #2
 States #3
 ~~~~~~~~~
 
-.. code:: ada lab=Solutions.Subprograms.States_3
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Subprograms.States_3
 
     --  START LAB IO BLOCK
     in 0:0
@@ -356,7 +356,7 @@ States #3
 States #4
 ~~~~~~~~~
 
-.. code:: ada lab=Solutions.Subprograms.States_4
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Subprograms.States_4
 
     --  START LAB IO BLOCK
     in 0:0

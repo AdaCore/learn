@@ -4,7 +4,7 @@ Tasking
 Display Service
 ~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Tasking.Display_Service
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Tasking.Display_Service
 
     --  START LAB IO BLOCK
     in 0:Display_Service_Chk
@@ -79,7 +79,7 @@ Display Service
 Event Manager
 ~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Tasking.Event_Manager
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Tasking.Event_Manager
 
     --  START LAB IO BLOCK
     in 0:Event_Manager_Chk
@@ -159,7 +159,7 @@ Event Manager
 Generic Protected Queue
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Tasking.Generic_Protected_Queue
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Tasking.Generic_Protected_Queue
 
     --  START LAB IO BLOCK
     in 0:Simple_Queue_Chk

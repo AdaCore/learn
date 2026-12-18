@@ -73,7 +73,7 @@ Display Array
         #. a function :ada:`Image` that converts a variable of :ada:`T_Element`
            type to a :ada:`String`.
 
-.. code:: ada lab=Generics.Display_Array
+.. code:: ada lab=Labs.Intro_To_Ada.Generics.Display_Array
 
     --  START LAB IO BLOCK
     in 0:Int_Array_Chk
@@ -195,7 +195,7 @@ of floating-point elements.
 
     #. You should use the :ada:`Float` type for the accumulator.
 
-.. code:: ada lab=Generics.Average_Array_Of_Float
+.. code:: ada lab=Labs.Intro_To_Ada.Generics.Average_Array_Of_Float
 
     --  START LAB IO BLOCK
     in 0:Float_Array_Chk
@@ -389,7 +389,7 @@ of elements of any arbitrary type.
            :ada:`To_Float` function and calculate the average using a
            floating-point variable.
 
-.. code:: ada lab=Generics.Average_Any
+.. code:: ada lab=Labs.Intro_To_Ada.Generics.Average_Any
 
     --  START LAB IO BLOCK
     in 0:Item_Array_Chk
@@ -557,7 +557,7 @@ Generic list
         - In this exercise, you have to abstract those implementations to
           create the generic :ada:`Gen_List` package.
 
-.. code:: ada lab=Generics.Gen_List
+.. code:: ada lab=Labs.Intro_To_Ada.Generics.Gen_List
 
     --  START LAB IO BLOCK
     in 0:Int_Chk

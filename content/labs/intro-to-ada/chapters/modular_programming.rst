@@ -36,7 +36,7 @@ Months
            the code below, so that it becomes a package specification and a
            package body.
 
-.. code:: ada lab=Modular_Programming.Months
+.. code:: ada lab=Labs.Intro_To_Ada.Modular_Programming.Months
 
     --  START LAB IO BLOCK
     in 0:Months_Chk
@@ -147,7 +147,7 @@ Operations
            the parent (:ada:`Operations`) package as indicated by the template
            in the code below.
 
-.. code:: ada lab=Modular_Programming.Operations
+.. code:: ada lab=Labs.Intro_To_Ada.Modular_Programming.Operations
 
     --  START LAB IO BLOCK
     in 0:Operations_Chk

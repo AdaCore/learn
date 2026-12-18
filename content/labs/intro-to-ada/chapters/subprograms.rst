@@ -16,7 +16,7 @@ Subtract procedure
 
     #. :ada:`Subtract` performs the operation :ada:`A - B`.
 
-.. code:: ada lab=Subprograms.Subtract_Proc
+.. code:: ada lab=Labs.Intro_To_Ada.Subprograms.Subtract_Proc
 
     --  START LAB IO BLOCK
     in 0:Sub_10_1_Chk
@@ -95,7 +95,7 @@ Subtract function
     #. :ada:`Subtract` performs the operation :ada:`A - B` and returns the
        result.
 
-.. code:: ada lab=Subprograms.Subtract_Func
+.. code:: ada lab=Labs.Intro_To_Ada.Subprograms.Subtract_Func
 
     --  START LAB IO BLOCK
     in 0:Sub_10_1_Chk
@@ -176,7 +176,7 @@ Equality function
     #. The flag must indicate whether the values are equal (flag is
        :ada:`True`) or not (flag is :ada:`False`).
 
-.. code:: ada lab=Subprograms.Equality_Func
+.. code:: ada lab=Labs.Intro_To_Ada.Subprograms.Equality_Func
 
     --  START LAB IO BLOCK
     in 0:Equal_Chk
@@ -277,7 +277,7 @@ States
 
     #. You can use a case statement to implement this procedure.
 
-.. code:: ada lab=Subprograms.States_1
+.. code:: ada lab=Labs.Intro_To_Ada.Subprograms.States_1
 
     --  START LAB IO BLOCK
     in 0:0
@@ -337,7 +337,7 @@ States #2
     #. You can implement a function returning a string by simply using quotes in
        a return statement. For example:
 
-        .. code:: ada run_button project=Subprograms.States_2_Example
+        .. code:: ada run_button project=Labs.Intro_To_Ada.Subprograms.States_2_Example
 
             function Get_Hello return String;
 
@@ -361,7 +361,7 @@ States #2
         #. For values that do not correspond to a state, you can simply
            return an empty string (:ada:`""`).
 
-.. code:: ada lab=Subprograms.States_2
+.. code:: ada lab=Labs.Intro_To_Ada.Subprograms.States_2
 
     --  START LAB IO BLOCK
     in 0:0
@@ -431,7 +431,7 @@ States #3
 
     #. You can implement both subprograms using if expressions.
 
-.. code:: ada lab=Subprograms.States_3
+.. code:: ada lab=Labs.Intro_To_Ada.Subprograms.States_3
 
     --  START LAB IO BLOCK
     in 0:0
@@ -520,7 +520,7 @@ States #4
 
     #. You can use an if expression to implement :ada:`Set_Next`.
 
-.. code:: ada lab=Subprograms.States_4
+.. code:: ada lab=Labs.Intro_To_Ada.Subprograms.States_4
 
     --  START LAB IO BLOCK
     in 0:0

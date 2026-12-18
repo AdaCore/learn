@@ -25,7 +25,7 @@ must, however, increase for each enumeration.
 
 We can rewrite the previous example using a representation clause:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Enumeration_Representation_Clauses.Enumeration_Values
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Enumeration_Representation_Clauses.Enumeration_Values
 
     package Days is
 
@@ -68,7 +68,7 @@ basically viewing the integer value as a bit-field and assigning one bit for
 each enumeration. As long as we maintain an increasing order, we can use
 totally arbitrary values as well. For example:
 
-.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Enumeration_Representation_Clauses.Enumeration_Values
+.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Enumeration_Representation_Clauses.Enumeration_Values
 
     package Days is
 
@@ -164,7 +164,7 @@ Before we discuss the size attributes, however, we briefly look into the
 When we define a type, the compiler selects the most appropriate size for
 that data type. For example:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Data_Representation.Size_Aspect
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Data_Representation.Size_Aspect
 
     package Custom_Types is
 
@@ -195,7 +195,7 @@ Depending on the requirements of your target system, however, you might have to
 request the compiler to select a specific size for your data type. You can do
 this by using the :ada:`Size` aspect. For example:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Data_Representation.Size_Aspect
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Data_Representation.Size_Aspect
 
     package Custom_Types is
 
@@ -248,7 +248,7 @@ used on the target platform.
 
 Let's start with a code example using the :ada:`Size` attribute:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Data_Representation.Sizes
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Data_Representation.Sizes
 
     package Custom_Types is
 
@@ -327,7 +327,7 @@ Component size
 Let's continue our discussion on sizes with an example that makes use of the
 :ada:`Component_Size` attribute:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Data_Representation.Sizes
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Data_Representation.Sizes
 
     package Custom_Types is
 
@@ -448,7 +448,7 @@ Storage size
 To complete our discussion on sizes, let's look at this example of storage
 sizes:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Data_Representation.Sizes
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Data_Representation.Sizes
 
     package Custom_Types is
 
@@ -541,7 +541,7 @@ dereferencing it |mdash| in our example, we do this by writing
 Now, let's use the :ada:`Storage_Size` aspect to actually reserve memory for
 this data type:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Data_Representation.Sizes
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Data_Representation.Sizes
     :class: ada-run-expect-failure
 
     package Custom_Types is
@@ -639,7 +639,7 @@ For many algorithms, it's important to ensure that we're using the appropriate
 alignment. This can be done by using the :ada:`Alignment` attribute and the
 :ada:`Alignment` aspect. Let's look at this example:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Data_Representation.Alignment
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Data_Representation.Alignment
 
     package Custom_Types is
 
@@ -735,7 +735,7 @@ bits instead of 8 bits as for the :ada:`UInt_7` type.
 Note that you can also retrieve the alignment associated with a class using
 :ada:`S'Class'Alignment`. For example:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Data_Representation.Class_Alignment
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Data_Representation.Class_Alignment
 
     with Ada.Text_IO; use Ada.Text_IO;
 
@@ -800,7 +800,7 @@ objects is related to each other:
 
 Let's look at this example:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Data_Representation.Overlapping_Storage
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Data_Representation.Overlapping_Storage
 
     package Int_Array_Processing is
 
@@ -941,7 +941,7 @@ and forth. We'll come back to this point later.
 The situation is even worse when implementing bit-fields, which can be
 declared as an array of :ada:`Boolean` components. For example:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Data_Representation.Non_Packed_Flags
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Data_Representation.Non_Packed_Flags
 
     package Flag_Definitions is
 
@@ -988,7 +988,7 @@ improve memory usage. This is actually possible by using the :ada:`Pack`
 aspect. For example, we could extend the previous example and declare a
 :ada:`Packed_Flags` type that makes use of this aspect:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Data_Representation.Packed_Flags
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Data_Representation.Packed_Flags
 
     package Flag_Definitions is
 
@@ -1051,7 +1051,7 @@ conversion.
 
 Let's modify the previous example and introduce this type conversion:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Data_Representation.Flag_Conversion
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Data_Representation.Flag_Conversion
 
     package Flag_Definitions is
 
@@ -1155,7 +1155,7 @@ our target architecture.
 
 Let's see a simple example:
 
-.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Record_Representation_Storage_Clauses.Rep_Clauses_1
+.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Record_Representation_Storage_Clauses.Rep_Clauses_1
 
     package P is
 
@@ -1198,7 +1198,7 @@ using representation clauses, as you can see in the code starting at the
 :ada:`for R use record` line in the code example below |mdash| we'll discuss
 the syntax and further details right after this example.
 
-.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Record_Representation_Storage_Clauses.Rep_Clauses_2
+.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Record_Representation_Storage_Clauses.Rep_Clauses_2
 
     package P is
 
@@ -1279,7 +1279,7 @@ not with record types.
 We can revisit the previous example and verify how the compiler represents the
 :ada:`R` type in memory:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Record_Representation_Storage_Clauses.Storage_Place_Attributes
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Record_Representation_Storage_Clauses.Storage_Place_Attributes
 
     package P is
 
@@ -1373,7 +1373,7 @@ before component :ada:`B`:
 
 This is the code that implements that:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Record_Representation_Storage_Clauses.Rep_Clauses_Empty_Byte
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Record_Representation_Storage_Clauses.Rep_Clauses_Empty_Byte
 
     package P is
 
@@ -1411,7 +1411,7 @@ As we've mentioned in the previous section, we can use aspects to request a
 specific size to the compiler. In this case, we could use the
 :ada:`Object_Size` aspect:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Record_Representation_Storage_Clauses.Rep_Clauses_Empty_Byte
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Record_Representation_Storage_Clauses.Rep_Clauses_Empty_Byte
 
     package P is
 
@@ -1460,7 +1460,7 @@ matter. In this case, we could simply derive :ada:`R` as :ada:`R_New` and use a
 representation clause for :ada:`R_New`. This is exactly what we do in the
 specification of the child package :ada:`P.Rep`:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Record_Representation_Storage_Clauses.Derived_Rep_Clauses_Empty_Byte
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Record_Representation_Storage_Clauses.Derived_Rep_Clauses_Empty_Byte
 
     package P is
 
@@ -1528,7 +1528,7 @@ contains a value. Due to the fact that we can use representation clauses to
 describe individual bits of a register as records, the implementation becomes
 as simple as this:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Record_Representation_Storage_Clauses.Rep_Clauses_Simple_Reg
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Record_Representation_Storage_Clauses.Rep_Clauses_Simple_Reg
 
     package P is
 
@@ -1568,7 +1568,7 @@ represents a field from our register, and it has a fixed location (which
 matches the register representation we see in the graph above). Any operation
 on the register is as simple as accessing the record component. For example:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Record_Representation_Storage_Clauses.Rep_Clauses_Simple_Reg
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Record_Representation_Storage_Clauses.Rep_Clauses_Simple_Reg
 
     with Ada.Text_IO; use Ada.Text_IO;
 
@@ -1619,7 +1619,7 @@ A powerful feature of Ada is the ability to specify the exact data layout. This
 is particularly important when you have an external device or program that
 requires a very specific format. Some examples are:
 
-.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Changing_Data_Representation.Com_Packet
+.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Changing_Data_Representation.Com_Packet
 
     package Communication is
 
@@ -1641,7 +1641,7 @@ which lays out the fields of a record, and in the case of :ada:`Val`, forces a
 biased representation in which all zero bits represents 100. Another example
 is:
 
-.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Changing_Data_Representation.Array_Rep
+.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Changing_Data_Representation.Array_Rep
 
     package Array_Representation is
 
@@ -1655,7 +1655,7 @@ is:
 which forces the components to take only 3 bits, crossing byte boundaries as
 needed. A final example is:
 
-.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Changing_Data_Representation.Enum_Rep
+.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Changing_Data_Representation.Enum_Rep
 
     package Enumeration_Representation is
 
@@ -1688,7 +1688,7 @@ The idea is to use type derivation, where one type has the specified format and
 the other has the normal default format. For instance for the array case above,
 we would write:
 
-.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Changing_Data_Representation.Array_Rep
+.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Changing_Data_Representation.Array_Rep
 
     package Array_Representation is
 
@@ -1703,7 +1703,7 @@ we would write:
 Now we read and write the data using the :ada:`External_Arr` type. When we want
 to convert to the efficient form, :ada:`Arr`, we simply use a type conversion.
 
-.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Changing_Data_Representation.Array_Rep
+.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Changing_Data_Representation.Array_Rep
 
     with Array_Representation;
     use  Array_Representation;
@@ -1734,7 +1734,7 @@ Similar code can be used in the record and enumeration type cases. It is even
 possible to specify two different representations for the two types, and
 convert from one form to the other, as in:
 
-.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Changing_Data_Representation.Enum_Rep
+.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Changing_Data_Representation.Enum_Rep
 
     package Enumeration_Representation is
 
@@ -1764,7 +1764,7 @@ All the representation clauses that are interesting from the point of view of
 change of representation are "type related", so for example, the following
 sequence would be illegal:
 
-.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Changing_Data_Representation.Array_Rep_2
+.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Changing_Data_Representation.Array_Rep_2
     :class: ada-expect-compile-error
 
     package Array_Representation is
@@ -1849,7 +1849,7 @@ representation. Let's have a look at how type derivation works when there are
 primitive subprograms defined at the point of derivation. Consider this
 example:
 
-.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Changing_Data_Representation.My_Int
+.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Changing_Data_Representation.My_Int
 
     package My_Ints is
 
@@ -1881,7 +1881,7 @@ which :ada:`My_Int_2` replaces :ada:`My_Int_1`, but that would be impractical
 and expensive. The actual mechanism avoids the need to do this by use of
 implicit type conversions. Suppose after the above declarations, we write:
 
-.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Changing_Data_Representation.My_Int
+.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Changing_Data_Representation.My_Int
 
     with My_Ints; use My_Ints;
 
@@ -1899,7 +1899,7 @@ implicit type conversions. Suppose after the above declarations, we write:
 
 The compiler translates this as:
 
-.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Changing_Data_Representation.My_Int
+.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Changing_Data_Representation.My_Int
 
     with My_Ints; use My_Ints;
 
@@ -1971,7 +1971,7 @@ In the next example, we show an application that
 
 The mock-up data includes valid and invalid states.
 
-.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Valid_Attribute.Valid_States
+.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Valid_Attribute.Valid_States
     :class: ada-run
 
     procedure Create_Test_File (File_Name : String);
@@ -2134,7 +2134,7 @@ another chapter.)
 The :ada:`State_Or_Integer` declaration in the :ada:`States` package below is
 an example of a variant record:
 
-.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Unchecked_Union.State_Or_Integer
+.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Unchecked_Union.State_Or_Integer
 
     package States is
 
@@ -2181,7 +2181,7 @@ exception is raised as expected because :ada:`Use_Enum` is set to :ada:`True`,
 so that the :ada:`I` component is invalid |mdash| only the :ada:`S` component
 is valid in this case.
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Unchecked_Union.State_Or_Integer
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Unchecked_Union.State_Or_Integer
     :class: ada-run-expect-failure
 
     with States; use States;
@@ -2197,7 +2197,7 @@ In addition to not being able to read the value of a component that isn't
 valid, assigning a value to a component that isn't valid also raises an
 exception at runtime. In this example, we cannot assign to :ada:`V.I`:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Unchecked_Union.State_Or_Integer
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Unchecked_Union.State_Or_Integer
     :class: ada-run-expect-failure
 
     with States; use States;
@@ -2215,7 +2215,7 @@ For example, we can derive a new type from :ada:`State_Or_Integer` and use
 this aspect in its declaration. We do this in the declaration of the
 :ada:`Unchecked_State_Or_Integer` type below.
 
-.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Unchecked_Union.Unchecked_State_Or_Integer
+.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Unchecked_Union.Unchecked_State_Or_Integer
 
     package States is
 
@@ -2262,7 +2262,7 @@ Because we now use the :ada:`Unchecked_State_Or_Integer` type for the input
 parameter of the :ada:`Display_State_Value` procedure, no exception is raised
 at runtime, as both components are now accessible. For example:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Unchecked_Union.Unchecked_State_Or_Integer
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Unchecked_Union.Unchecked_State_Or_Integer
 
     with States; use States;
 
@@ -2282,7 +2282,7 @@ Also, we can assign to any of the components of a record that has the
 :ada:`Unchecked_Union` aspect. In our example, we can now assign to both the
 :ada:`S` and the :ada:`I` components of the :ada:`V` record:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Unchecked_Union.Unchecked_State_Or_Integer
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Unchecked_Union.Unchecked_State_Or_Integer
 
     with States; use States;
 
@@ -2301,7 +2301,7 @@ In the example above, we're using an aggregate in the assignments to :ada:`V`. B
 doing so, we avoid that :ada:`Use_Enum` is set to the *wrong* component. For
 example:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Unchecked_Union.Unchecked_State_Or_Integer
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Unchecked_Union.Unchecked_State_Or_Integer
     :class: ada-run-expect-failure
 
     with States; use States;
@@ -2331,7 +2331,7 @@ with 3, which is a valid integer value, but results in an invalid value for
 the :ada:`S` component, as the value 3 cannot be mapped to the representation
 of the :ada:`State` type.
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Unchecked_Union.Unchecked_State_Or_Integer
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Unchecked_Union.Unchecked_State_Or_Integer
     :class: ada-run-expect-failure
 
     with States; use States;
@@ -2349,7 +2349,7 @@ discussed in the previous section |mdash| for the :ada:`S` component before
 trying to use its value in the implementation of the :ada:`Display_State_Value`
 procedure:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Unchecked_Union.Unchecked_State_Or_Integer
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Unchecked_Union.Unchecked_State_Or_Integer
 
     with Ada.Text_IO; use Ada.Text_IO;
 
@@ -2436,7 +2436,7 @@ Address attribute
 The :ada:`Address` attribute allows us to get the address of an object.
 For example:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Addresses.Address_Attribute
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Addresses.Address_Attribute
 
     with System; use System;
 
@@ -2463,7 +2463,7 @@ Here, we're assigning the address of the :ada:`I` object to the :ada:`A` address
     We can use this function to display the address in a user message, for
     example:
 
-    .. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Addresses.Show_Address_Attribute
+    .. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Addresses.Show_Address_Attribute
         :class: ada-run-expect-variable-output
 
         with Ada.Text_IO; use Ada.Text_IO;
@@ -2493,7 +2493,7 @@ an object with the :ada:`Address` aspect. In this case, the compiler won't
 select an address automatically, but use the address that we're specifying. For
 example:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Addresses.Address_Aspect
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Addresses.Address_Aspect
     :class: ada-run-expect-variable-output
 
     with System; use System;
@@ -2522,7 +2522,7 @@ Overlays
 
 This approach allows us to create an overlay. For example:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Addresses.Simple_Overlay
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Addresses.Simple_Overlay
 
     with Ada.Text_IO; use Ada.Text_IO;
 
@@ -2554,7 +2554,7 @@ the :ada:`I` variable).
     We could call the GNAT-specific :ada:`System'To_Address` attribute when using
     the :ada:`Address` aspect:
 
-    .. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Addresses.Show_Access_Address
+    .. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Addresses.Show_Access_Address
 
         with System;
 
@@ -2595,7 +2595,7 @@ Address comparison
 
 We can compare addresses using the common comparison operators. For example:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Addresses.Address_Aspect
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Addresses.Address_Aspect
     :class: ada-run-expect-variable-output
 
     with System; use System;
@@ -2646,7 +2646,7 @@ We can convert between the :ada:`Address` and :ada:`Integer_Address` types by
 using the :ada:`To_Address` and :ada:`To_Integer` functions. Let's see an
 example:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Addresses.Pointer_Arith_Ada
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Addresses.Pointer_Arith_Ada
     :class: ada-run-expect-variable-output
 
     with System;      use System;
@@ -2701,7 +2701,7 @@ which includes operators such as :ada:`+` and :ada:`-` for addresses. Let's see
 a code example where we iterate over an array by incrementing an address that
 *points* to each component in memory:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Addresses.Pointer_Arith_Ada
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Addresses.Pointer_Arith_Ada
     :class: ada-run-expect-variable-output
 
     with System;      use System;
@@ -2772,7 +2772,7 @@ see the section on
 
     The code example above corresponds (more or less) to the following C code:
 
-    .. code:: c manual_chop run_button main=main.c project=Courses.Advanced_Ada.Data_Types.Type_Representation.Addresses.Pointer_Arith_C
+    .. code:: c manual_chop run_button main=main.c project=Courses.Advanced_Ada.Data_Types.Types_Representation.Addresses.Pointer_Arith_C
         :class: ada-run-expect-variable-output
 
         !main.c
@@ -2817,7 +2817,7 @@ As we know, we can use the :ada:`Image` attribute of a type to get a string
 associated with this type. This is useful for example when we want to display a
 user message for an enumeration type:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Discarding_Names.Enumeration_Image
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Discarding_Names.Enumeration_Image
 
     with Ada.Text_IO; use Ada.Text_IO;
 
@@ -2836,7 +2836,7 @@ user message for an enumeration type:
 
 This is similar to having this code:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Discarding_Names.Enumeration_Image
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Discarding_Names.Enumeration_Image
 
     with Ada.Text_IO; use Ada.Text_IO;
 
@@ -2885,7 +2885,7 @@ with the type. Here, we can use the :ada:`Discard_Names` aspect to request the
 compiler to reduce |mdash| as much as possible |mdash| the amount of storage
 used for storing names for this type. Let's see an example:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Discarding_Names.Discard_Names
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Types_Representation.Discarding_Names.Discard_Names
 
     procedure Show_Discard_Names is
        pragma Warnings (Off, "is not referenced");

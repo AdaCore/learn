@@ -137,7 +137,7 @@ Sample Output
     up to you to use the output from the prover to correct these and produce a
     working, fully proved stack!
 
-.. code:: ada lab=MLH_Stack prove_button
+.. code:: ada lab=Labs.Bug-Free-Coding.Stack.MLH_Stack prove_button
 
     --  START LAB IO BLOCK
     in 0:M L H d p d p d p d

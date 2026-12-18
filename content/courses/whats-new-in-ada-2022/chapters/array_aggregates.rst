@@ -19,7 +19,7 @@ In Ada 2022, you can use square brackets in array aggregates. Using
 square brackets simplifies writing both empty aggregates and
 single-element aggregates. Consider this:
 
-.. code:: ada compile_button project=Courses.Ada_2022_Whats_New.Square_Brackets switches=Compiler(-gnat2022,-gnatX);
+.. code:: ada compile_button project=Courses.Ada_2022_Whats_New.Array_Aggregates.Square_Brackets switches=Compiler(-gnat2022,-gnatX);
 
    package Show_Square_Brackets is
 
@@ -87,7 +87,7 @@ years ago!
 
 Complete code snippet:
 
-.. code:: ada run_button project=Courses.Ada_2022_Whats_New.Iterated_Component_Association switches=Compiler(-gnat2022,-gnatX);
+.. code:: ada run_button project=Courses.Ada_2022_Whats_New.Array_Aggregates.Iterated_Component_Association switches=Compiler(-gnat2022,-gnatX);
 
    with Ada.Text_IO;
 

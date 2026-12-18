@@ -86,7 +86,7 @@ components.
               should return the string
               :ada:`"{ F =>  8.00000E+00, I =>  8 }"`.
 
-.. code:: ada lab=Object_Oriented_Programming.Simple_Type_Extension
+.. code:: ada lab=Labs.Intro_To_Ada.Object_Oriented_Programming.Simple_Type_Extension
 
     --  START LAB IO BLOCK
     in 0:Type_Extension_Chk
@@ -342,7 +342,7 @@ Online Store
           the last column), member #2 gets a reduced due amount of 90.00
           because of the full membership status.
 
-.. code:: ada lab=Object_Oriented_Programming.Online_Store
+.. code:: ada lab=Labs.Intro_To_Ada.Object_Oriented_Programming.Online_Store
 
     --  START LAB IO BLOCK
     in 0:Type_Chk

@@ -42,7 +42,7 @@ information on the console. However, this procedure also accepts a
 :ada:`File_Type` parameter. For example, you can select between standard
 output and standard error by setting this parameter explicitly:
 
-.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Show_Std_Text_Out
+.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Files_Streams.Show_Std_Text_Out
 
     with Ada.Text_IO; use Ada.Text_IO;
 
@@ -67,7 +67,7 @@ information from the file.
 Let's see an example that writes information into a new text file and then
 reads it back from the same file:
 
-.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Show_Simple_Text_File_IO
+.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Files_Streams.Show_Simple_Text_File_IO
 
     with Ada.Text_IO; use Ada.Text_IO;
 
@@ -92,7 +92,7 @@ In addition to the :ada:`Create` and :ada:`Close` procedures, the standard
 library also includes a :ada:`Reset` procedure, which, as the name implies,
 resets (erases) all the information from the file. For example:
 
-.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Show_Text_File_Reset
+.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Files_Streams.Show_Text_File_Reset
 
     with Ada.Text_IO; use Ada.Text_IO;
 
@@ -126,7 +126,7 @@ specified file isn't found.  Therefore, you should handle exceptions in
 that context. The following example deletes a file and then tries to open
 the same file for reading:
 
-.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Show_Text_File_Input_Except
+.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Files_Streams.Show_Text_File_Input_Except
 
     with Ada.Text_IO; use Ada.Text_IO;
 
@@ -170,7 +170,7 @@ procedures, you'd call the :ada:`Read` and :ada:`Write` procedures.
 In the following example, we instantiate the :ada:`Ada.Sequential_IO`
 package for floating-point types:
 
-.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Show_Seq_Float_IO
+.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Files_Streams.Show_Seq_Float_IO
 
     with Ada.Text_IO;
     with Ada.Sequential_IO;
@@ -207,7 +207,7 @@ We use the same approach to read and write complex information. The
 following example uses a record that includes a Boolean and a
 floating-point value:
 
-.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Show_Seq_Rec_IO
+.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Files_Streams.Show_Seq_Rec_IO
 
     with Ada.Text_IO;
     with Ada.Sequential_IO;
@@ -273,7 +273,7 @@ the :ada:`Ada.Direct_IO` package, we just need to replace the instances of
 the :ada:`Ada.Sequential_IO` package by the :ada:`Ada.Direct_IO`
 package. This is the new source code:
 
-.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Show_Dir_Float_IO
+.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Files_Streams.Show_Dir_Float_IO
 
     with Ada.Text_IO;
     with Ada.Direct_IO;
@@ -314,7 +314,7 @@ To access any position in the file, call the :ada:`Set_Index` procedure to set
 the new position / index.  You can use the :ada:`Index` function to retrieve
 the current index. Let's see an example:
 
-.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Show_Dir_Float_In_Out_File
+.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Files_Streams.Show_Dir_Float_In_Out_File
 
     with Ada.Text_IO;
     with Ada.Direct_IO;
@@ -383,7 +383,7 @@ or writing.
 Let's look at a version of the :ada:`Show_Dir_Float_IO` procedure from the
 previous section that makes use of stream I/O instead of direct I/O:
 
-.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Show_Float_Stream
+.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Files_Streams.Show_Float_Stream
 
     with Ada.Text_IO;
 
@@ -438,7 +438,7 @@ addition to the object's actual data.
 The following example shows file I/O that mixes both strings of
 different lengths and floating-point values:
 
-.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Show_String_Stream
+.. code:: ada run_button project=Courses.Intro_To_Ada.Standard_Library.Files_Streams.Show_String_Stream
 
     with Ada.Text_IO;
 

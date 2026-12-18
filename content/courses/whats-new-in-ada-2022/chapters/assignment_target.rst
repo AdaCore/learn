@@ -20,7 +20,7 @@ subprogram.
 
 As an example, let's calculate some statistics for :ada:`My_Data` array:
 
-.. code:: ada compile_button project=Courses.Ada_2022_Whats_New.Assignment_Tagged_Intro switches=Compiler(-gnat2022);
+.. code:: ada compile_button project=Courses.Ada_2022_Whats_New.Assignment_Target.Assignment_Tagged_Intro switches=Compiler(-gnat2022);
 
    package Statistics is
 
@@ -37,7 +37,7 @@ As an example, let's calculate some statistics for :ada:`My_Data` array:
 
 To do this, we loop over :ada:`My_Data` elements:
 
-.. code:: ada run_button project=Courses.Ada_2022_Whats_New.Assignment_Tagged_2 switches=Compiler(-gnat2022);
+.. code:: ada run_button project=Courses.Ada_2022_Whats_New.Assignment_Target.Assignment_Tagged_2 switches=Compiler(-gnat2022);
 
    with Ada.Text_IO;
 
@@ -66,7 +66,7 @@ Each right hand side is evaluated only once, no matter how many :ada:`@`
 symbols it contains. Let's verify this by introducing a function call that
 prints a line each time it's called:
 
-.. code:: ada run_button project=Courses.Ada_2022_Whats_New.Assignment_Tagged_3 switches=Compiler(-gnat2022);
+.. code:: ada run_button project=Courses.Ada_2022_Whats_New.Assignment_Target.Assignment_Tagged_3 switches=Compiler(-gnat2022);
 
    with Ada.Text_IO;
 

@@ -48,7 +48,7 @@ Simple todo list
         #. You may reuse the code you've already implemented as a starting
            point.
 
-.. code:: ada lab=Standard_Library.Simple_Todo_List
+.. code:: ada lab=Labs.Intro_To_Ada.Standard_Library.Containers.Simple_Todo_List
 
     --  START LAB IO BLOCK
     in 0:Todo_List_Chk
@@ -177,7 +177,7 @@ of elements.
        |mdash| are useful for quickly and easily creating an algorithm that
        removes duplicates from a list of elements.
 
-.. code:: ada lab=Standard_Library.List_of_Unique_Integers
+.. code:: ada lab=Labs.Intro_To_Ada.Standard_Library.Containers.List_of_Unique_Integers
 
     --  START LAB IO BLOCK
     in 0:Get_Unique_Set_Chk 5 6 3 3 5 2

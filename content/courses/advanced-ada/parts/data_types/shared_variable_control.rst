@@ -499,7 +499,7 @@ if a type is neither volatile nor atomic, it cannot be a full-access type.)
 
 Let's see some examples:
 
-.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Shared_Variable_Control.Full_Access_Only_Types switches=Compiler(-gnat2022);
+.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Shared_Variable_Control.Full_Access_Only_Types switches=Compiler(-gnat2022);
 
     package Show_Full_Access_Only_Types is
 
@@ -515,7 +515,7 @@ Let's see some examples:
 
 Likewise, we can define nonatomic and atomic full-access objects:
 
-.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Shared_Variable_Control.Full_Access_Only_Objects switches=Compiler(-gnat2022);
+.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Shared_Variable_Control.Full_Access_Only_Objects switches=Compiler(-gnat2022);
 
     package Show_Full_Access_Only_Objects is
 
@@ -551,7 +551,7 @@ it.
 
 Consider the following example:
 
-.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Shared_Variable_Control.Nonatomic_Full_Access_Register switches=Compiler(-gnat2022);
+.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Shared_Variable_Control.Nonatomic_Full_Access_Register switches=Compiler(-gnat2022);
 
     with System;
 
@@ -636,7 +636,7 @@ that contains window information for a display:
 Let's use the :ada:`Window_Register` type from the :ada:`Registers` package in
 a test application:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Shared_Variable_Control.Nonatomic_Full_Access_Register switches=Compiler(-gnat2022);
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Shared_Variable_Control.Nonatomic_Full_Access_Register switches=Compiler(-gnat2022);
 
     with Registers;   use Registers;
 
@@ -671,7 +671,7 @@ for the update of the record components.
 Note that we could combine these two assignments into a single one using an
 aggregate:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Shared_Variable_Control.Nonatomic_Full_Access_Register switches=Compiler(-gnat2022);
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Shared_Variable_Control.Nonatomic_Full_Access_Register switches=Compiler(-gnat2022);
 
     with Ada.Text_IO; use Ada.Text_IO;
 
@@ -696,7 +696,7 @@ from the memory.
 
 Let's add another statement to the code example:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Shared_Variable_Control.Nonatomic_Full_Access_Register switches=Compiler(-gnat2022);
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Shared_Variable_Control.Nonatomic_Full_Access_Register switches=Compiler(-gnat2022);
 
     with Registers;   use Registers;
 
@@ -737,7 +737,7 @@ changing the remaining components of the record.)
 For example, we might want to update just the vertical count and indicate that
 update via the :ada:`Refresh_Needed` flag, but keep the same horizontal count:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Shared_Variable_Control.Nonatomic_Full_Access_Register switches=Compiler(-gnat2022);
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Shared_Variable_Control.Nonatomic_Full_Access_Register switches=Compiler(-gnat2022);
 
     with Ada.Text_IO; use Ada.Text_IO;
 
@@ -784,7 +784,7 @@ operations.
 Let's adapt the previous example to illustrate this. First, we adapt the type
 in the package:
 
-.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Shared_Variable_Control.Atomic_Full_Access_Register switches=Compiler(-gnat2022);
+.. code:: ada compile_button project=Courses.Advanced_Ada.Data_Types.Shared_Variable_Control.Atomic_Full_Access_Register switches=Compiler(-gnat2022);
 
     with System;
 
@@ -856,7 +856,7 @@ in the package:
 
 We then use the package in our test application:
 
-.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Type_Representation.Shared_Variable_Control.Atomic_Full_Access_Register switches=Compiler(-gnat2022);
+.. code:: ada run_button project=Courses.Advanced_Ada.Data_Types.Shared_Variable_Control.Atomic_Full_Access_Register switches=Compiler(-gnat2022);
 
     with Registers;   use Registers;
 

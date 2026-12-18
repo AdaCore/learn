@@ -4,7 +4,7 @@ Arrays
 Constrained Array
 ~~~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Arrays.Constrained_Array
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Arrays.Constrained_Array
 
     --  START LAB IO BLOCK
     in 0:Range_Chk
@@ -155,7 +155,7 @@ Constrained Array
 Colors: Lookup-Table
 ~~~~~~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Arrays.Colors_Lookup_Table
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Arrays.Colors_Lookup_Table
 
     --  START LAB IO BLOCK
     in 0:Color_Table_Chk
@@ -279,7 +279,7 @@ Colors: Lookup-Table
 Unconstrained Array
 ~~~~~~~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Arrays.Unconstrained_Array
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Arrays.Unconstrained_Array
 
     --  START LAB IO BLOCK
     in 0:Init_Chk
@@ -419,7 +419,7 @@ Unconstrained Array
 Product info
 ~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Arrays.Product_Info
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Arrays.Product_Info
 
     --  START LAB IO BLOCK
     in 0:Total_Func_Chk
@@ -561,7 +561,7 @@ Product info
 String_10
 ~~~~~~~~~
 
-.. code:: ada lab=Solutions.Arrays.String_10
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Arrays.String_10
 
     --  START LAB IO BLOCK
     in 0:String_10_Long_Chk
@@ -639,7 +639,7 @@ String_10
 List of Names
 ~~~~~~~~~~~~~
 
-.. code:: ada lab=Solutions.Arrays.List_Of_Names
+.. code:: ada lab=Labs.Intro_To_Ada.Solutions.Arrays.List_Of_Names
 
     --  START LAB IO BLOCK
     in 0:Names_Ages_Chk

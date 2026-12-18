@@ -32,7 +32,7 @@ Price Range
         #. Interestingly, you can replace ranges by predicates, which is the
            goal of this exercise.
 
-.. code:: ada lab=Contracts.Price_Range
+.. code:: ada lab=Labs.Intro_To_Ada.Contracts.Price_Range
 
     --  START LAB IO BLOCK
     in 0:Price_Range_Chk
@@ -112,7 +112,7 @@ Pythagorean Theorem: Predicate
        states that the square of the hypotenuse of a right triangle is equal to
        the sum of the squares of the other two sides.
 
-.. code:: ada lab=Solutions.Contracts.Pythagoras_Predicate
+.. code:: ada lab=Labs.Intro_To_Ada.Contracts.Pythagoras_Predicate
 
     --  START LAB IO BLOCK
     in 0:Triangle_8_6_Pass_Chk
@@ -240,7 +240,7 @@ Pythagorean Theorem: Precondition
         #. The precondition is applied to the :ada:`Init` function, not to the
            :ada:`Right_Triangle` type.
 
-.. code:: ada lab=Solutions.Contracts.Pythagoras_Precondition
+.. code:: ada lab=Labs.Intro_To_Ada.Contracts.Pythagoras_Precondition
 
     --  START LAB IO BLOCK
     in 0:Triangle_8_6_Pass_Chk
@@ -365,7 +365,7 @@ Pythagorean Theorem: Postcondition
         #. This time, your job is to apply a postcondition instead of a
            precondition to the :ada:`Init` function.
 
-.. code:: ada lab=Contracts.Pythagoras_Postcondition
+.. code:: ada lab=Labs.Intro_To_Ada.Contracts.Pythagoras_Postcondition
 
     --  START LAB IO BLOCK
     in 0:Triangle_8_6_Pass_Chk
@@ -503,7 +503,7 @@ Pythagorean Theorem: Type Invariant
 
         #. Make sure you understand why this is happening.
 
-.. code:: ada lab=Contracts.Pythagoras_Type_Invariant
+.. code:: ada lab=Labs.Intro_To_Ada.Contracts.Pythagoras_Type_Invariant
 
     --  START LAB IO BLOCK
     in 0:Triangle_8_6_Pass_Chk
@@ -709,7 +709,7 @@ colors.
 
             - the last part (``#72``) corresponds to the blue component.
 
-.. code:: ada lab=Contracts.Primary_Colors
+.. code:: ada lab=Labs.Intro_To_Ada.Contracts.Primary_Colors
 
     --  START LAB IO BLOCK
     in 0:HTML_Color_Red_Chk

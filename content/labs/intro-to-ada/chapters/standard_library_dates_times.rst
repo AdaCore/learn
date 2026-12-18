@@ -29,7 +29,7 @@ Holocene calendar
        :ada:`Ada.Calendar` package is limited to years starting with 1901.
 
 
-.. code:: ada lab=Solutions.Standard_Library_Dates_Times.Holocene_Calendar
+.. code:: ada lab=Labs.Intro_To_Ada.Standard_Library.Dates_Times.Holocene_Calendar
 
     --  START LAB IO BLOCK
     in 0:Holocene_Chk
@@ -186,7 +186,7 @@ List of events
                     - Item #2
                     - Item #3
 
-.. code:: ada lab=Solutions.Standard_Library_Dates_Times.List_of_Events
+.. code:: ada lab=Labs.Intro_To_Ada.Standard_Library.Dates_Times.List_of_Events
 
     --  START LAB IO BLOCK
     in 0:Event_List_Chk
