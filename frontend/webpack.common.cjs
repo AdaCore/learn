@@ -1,5 +1,4 @@
 const path = require('path');
-const {CleanWebpackPlugin} = require('clean-webpack-plugin');
 const MiniCssExtractPlugin = require('mini-css-extract-plugin');
 const Chunks2JsonPlugin = require('chunks-2-json-webpack-plugin');
 const ESLintPlugin = require('eslint-webpack-plugin');
@@ -107,6 +106,7 @@ module.exports = function(env) {
   return {
     entry: './src/index.ts',
     output: {
+      clean: true,
       filename: '[name].[contenthash].js',
       path: path.resolve(__dirname, 'dist', 'html', '_static')
     },
@@ -140,7 +140,6 @@ module.exports = function(env) {
     target: 'web',
 
     plugins: [
-      new CleanWebpackPlugin(),
       new MiniCssExtractPlugin({
         filename: '[name].[contenthash].css',
       }),
