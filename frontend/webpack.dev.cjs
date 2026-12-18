@@ -2,7 +2,6 @@ const fs = require('fs');
 const path = require('path');
 const { merge } = require('webpack-merge');
 const exec = require('child_process').exec;
-const WatchPlugin = require('webpack-watch-files-plugin').default;
 const ShellPlugin = require('webpack-shell-plugin-next');
 const common = require('./webpack.common.cjs');
 
@@ -41,7 +40,7 @@ module.exports = function(env) {
     // /vagrant/{content,frontend} are VirtualBox shared folders (vboxsf).
     // vboxsf does not generate inotify events, so webpack's default
     // inotify-based watcher never fires for RST file changes. Force polling
-    // when UNIT is set so WatchPlugin can detect edits made on the host.
+    // when UNIT is set so webpack can detect edits made on the host.
     ...(unit ? { watchOptions: { poll: 1000, ignored: /node_modules/ } } : {}),
     plugins: [
       new ShellPlugin({
@@ -69,14 +68,14 @@ module.exports = function(env) {
       // the ShellPlugin's onBuildExit. Scoped to the target unit when UNIT is
       // set, otherwise watches all content.
       // Polling is used because vboxsf does not generate inotify events.
-      new WatchPlugin({
-        files: [
-          path.join(
-            __dirname, '..', 'content',
-            unit ? `${unit}/**/*.rst` : '**/*.rst'
-          )
-        ]
-      }),
+      (compiler) => {
+        const contentDir = path.join(__dirname, '..', 'content', unit);
+        compiler.hooks.afterCompile.tap('WatchRST', (compilation) => {
+          for (const file of fs.globSync('**/*.rst', { cwd: contentDir })) {
+            compilation.fileDependencies.add(path.join(contentDir, file));
+          }
+        });
+      },
     ]
   };
 

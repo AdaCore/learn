@@ -72,8 +72,7 @@
     "webpack-dev-server": "^6.4.1",
     "webpack-merge": "^6.0.1",
     "webpack-node-externals": "^3.0.0",
-    "webpack-shell-plugin-next": "^2.3.3",
-    "webpack-watch-files-plugin": "^1.2.1"
+    "webpack-shell-plugin-next": "^2.3.3"
   },
   "scripts": {
     "dev": "webpack serve --open --config webpack.dev.cjs --mode=development",
