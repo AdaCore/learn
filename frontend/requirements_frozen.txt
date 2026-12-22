@@ -6,7 +6,7 @@ beautifulsoup4==4.15.0
 certifi==2026.10.23
 charset-normalizer==3.5.2
 coverage==7.17.0
-docutils==0.23
+docutils==0.23.1
 executing==2.3.0
 furo==2025.12.19
 graphviz==0.21
