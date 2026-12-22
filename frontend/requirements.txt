@@ -1,5 +1,5 @@
 coverage==7.17.0
-docutils==0.23
+docutils==0.23.1
 furo==2025.12.19
 graphviz==0.21
 ipython==9.18.0
