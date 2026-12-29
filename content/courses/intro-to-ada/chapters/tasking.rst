@@ -366,7 +366,7 @@ between executions of successive delay statements:
 
 .. code-block:: ada
 
-          while True loop
+          loop
              delay 1.0;
              --    ^ Wait 1.0 seconds
              Computational_Intensive_App;
